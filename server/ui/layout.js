@@ -48,7 +48,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-note{margin:14px 0 0;font-size:.86rem;color:var(--ore-muted)}
 .ore-flow{position:relative;display:grid;grid-template-columns:minmax(0,104px) 22px minmax(0,118px) minmax(230px,1fr);align-items:center;gap:0;padding:22px;border:1px solid var(--ore-line);border-radius:24px;background:radial-gradient(120% 120% at 0% 50%,color-mix(in srgb,var(--accent,#3b82f6) 14%,transparent),transparent 60%),var(--ore-panel);counter-reset:ore-on}
 .ore-src,.ore-hub{display:grid;justify-items:center;gap:3px;text-align:center;padding:12px 8px;border-radius:18px;background:var(--ore-bg);border:1px solid var(--ore-line);min-width:0}
-.ore-src b,.ore-hub b{font-size:.84rem;letter-spacing:-.01em}.ore-src small,.ore-hub small{font-size:.72rem;color:var(--ore-muted);max-width:12ch}
+.ore-src b,.ore-hub b{font-size:.84rem;letter-spacing:-.01em}.ore-src small,.ore-hub small{font-size:.75rem;color:var(--ore-muted);max-width:12ch}
 .ore-src-dot{position:relative;width:12px;height:12px;border-radius:50%;background:#ef4444}
 .ore-src-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(239,68,68,.6);pointer-events:none;animation:ore-rec 1.6s ease-out infinite}
 @keyframes ore-rec{0%{transform:scale(1);opacity:1}70%,100%{transform:scale(2.65);opacity:0}}
@@ -71,7 +71,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 @keyframes ore-flow{to{transform:translateX(36px)}}
 .ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--c)}
 .ore-dest-mark svg{width:24px;height:24px}
-.ore-dest-ov{font-size:.72rem;font-weight:900;color:var(--accent,#3b82f6)}
+.ore-dest-ov{font-size:.75rem;font-weight:900;color:var(--accent,#3b82f6)}
 .ore-dest-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;font-size:.95rem;color:var(--ore-muted);transition:color .2s}
 .ore-dest:has(.ore-dest-in:checked) .ore-dest-name{color:var(--ore-text)}
 .ore-dest:not(:has(.ore-dest-in:checked)) .ore-dest-mark{filter:grayscale(1);opacity:.5}
@@ -90,7 +90,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-stats-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin:18px 0 6px}
 @media (prefers-reduced-motion:reduce){.ore-src-dot::after,.ore-trunk::before,.ore-dest .ore-wire::before{animation:none!important}}
 .ore-tier-grid{margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:1px;border:1px solid var(--ore-line);border-radius:14px;overflow:hidden;background:var(--ore-line)}
-.ore-tier-grid div{padding:12px 16px;background:var(--bg-card,#131c2e)}.ore-tier-grid dt{font-size:.74rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ore-muted)}
+.ore-tier-grid div{padding:12px 16px;background:var(--bg-card,#131c2e)}.ore-tier-grid dt{font-size:.75rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ore-muted)}
 .ore-tier-grid dd{margin:4px 0 0;font-size:.95rem;line-height:1.45}
 .ore-faq details{border-bottom:1px solid var(--ore-line);padding:.75rem 0}.ore-faq details:first-of-type{border-top:1px solid var(--ore-line)}
 .ore-faq summary{cursor:pointer;font-weight:600;list-style-position:inside}.ore-faq summary:hover{color:color-mix(in srgb,var(--accent,#3b82f6) 60%,var(--text-primary,#e6ecf5))}.ore-faq details p{margin:.5rem 0 0;color:var(--ore-muted);max-width:46rem}
