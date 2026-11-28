@@ -49,9 +49,12 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-flow{position:relative;display:grid;grid-template-columns:minmax(0,104px) 22px minmax(0,118px) minmax(230px,1fr);align-items:center;gap:0;padding:22px;border:1px solid var(--ore-line);border-radius:24px;background:radial-gradient(120% 120% at 0% 50%,color-mix(in srgb,var(--accent,#3b82f6) 14%,transparent),transparent 60%),var(--ore-panel);counter-reset:ore-on}
 .ore-src,.ore-hub{display:grid;justify-items:center;gap:3px;text-align:center;padding:12px 8px;border-radius:18px;background:var(--ore-bg);border:1px solid var(--ore-line);min-width:0}
 .ore-src b,.ore-hub b{font-size:.84rem;letter-spacing:-.01em}.ore-src small,.ore-hub small{font-size:.72rem;color:var(--ore-muted);max-width:12ch}
-.ore-src-dot{width:12px;height:12px;border-radius:50%;background:#ef4444;box-shadow:0 0 0 0 rgba(239,68,68,.6);animation:ore-rec 1.6s ease-out infinite}
-@keyframes ore-rec{70%{box-shadow:0 0 0 10px rgba(239,68,68,0)}100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
-.ore-trunk{height:3px;background:repeating-linear-gradient(90deg,var(--accent,#3b82f6) 0 10px,transparent 10px 22px);background-size:44px 3px;animation:ore-flow 1s linear infinite;border-radius:2px}
+.ore-src-dot{position:relative;width:12px;height:12px;border-radius:50%;background:#ef4444}
+.ore-src-dot::after{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(239,68,68,.6);pointer-events:none;animation:ore-rec 1.6s ease-out infinite}
+@keyframes ore-rec{0%{transform:scale(1);opacity:1}70%,100%{transform:scale(2.65);opacity:0}}
+.ore-trunk{position:relative;overflow:hidden;height:3px;border-radius:2px}
+.ore-trunk::before{content:"";position:absolute;top:0;bottom:0;left:-44px;right:0;background:repeating-linear-gradient(90deg,var(--accent,#3b82f6) 0 10px,transparent 10px 22px);animation:ore-flow-44 1.22s linear infinite}
+@keyframes ore-flow-44{to{transform:translateX(44px)}}
 .ore-hub{position:relative;border-color:color-mix(in srgb,var(--accent,#3b82f6) 45%,var(--ore-line))}
 .ore-hub-ring{width:30px;height:30px;border-radius:50%;border:3px solid var(--accent,#3b82f6);box-shadow:0 0 18px color-mix(in srgb,var(--accent,#3b82f6) 60%,transparent)}
 .ore-n::before{content:counter(ore-on)}
@@ -62,9 +65,10 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .ore-dest label{margin:0;color:inherit;font-size:inherit;position:relative;display:grid;grid-template-columns:26px 26px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:42px;padding:0 10px 0 0;border-radius:12px;cursor:pointer}
 .ore-dest-in{position:absolute;opacity:0;pointer-events:none}
 .ore-dest:has(.ore-dest-in:checked){counter-increment:ore-on}
-.ore-wire{height:3px;border-radius:2px;background:color-mix(in srgb,var(--ore-text) 14%,transparent)}
-.ore-dest:has(.ore-dest-in:checked) .ore-wire{background:repeating-linear-gradient(90deg,var(--c) 0 8px,transparent 8px 18px);background-size:36px 3px;animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
-@keyframes ore-flow{to{background-position:36px 0}}
+.ore-wire{position:relative;overflow:hidden;height:3px;border-radius:2px;background:color-mix(in srgb,var(--ore-text) 14%,transparent)}
+.ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--c) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
+.ore-dest:has(.ore-dest-in:checked) .ore-wire{background:none}
+@keyframes ore-flow{to{transform:translateX(36px)}}
 .ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--c)}
 .ore-dest-mark svg{width:24px;height:24px}
 .ore-dest-ov{font-size:.72rem;font-weight:900;color:var(--accent,#3b82f6)}
@@ -79,12 +83,12 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .ore-dest:has(.ore-dest-in:focus-visible) label{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .ore .ore-dest label:hover{background:color-mix(in srgb,var(--ore-text) 5%,transparent)}
 /* A phone: top to bottom (stream, then OpenRestream, then the switches), the wires short and to the left. */
-@media (max-width:640px){.ore-flow{grid-template-columns:1fr;justify-items:stretch;padding:16px;gap:0}.ore-src,.ore-hub{justify-self:center;grid-auto-flow:row}.ore-total{order:3;grid-column:1;grid-row:auto;justify-self:center;margin:10px 0 0}.ore-dests{order:4}.ore .ore-flow .ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}.ore-trunk{justify-self:center;width:3px;height:22px;background:repeating-linear-gradient(180deg,var(--accent,#3b82f6) 0 8px,transparent 8px 16px);background-size:3px 32px;animation:ore-flow-v 1s linear infinite}.ore-dests{margin-top:12px}.ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}}
-@keyframes ore-flow-v{to{background-position:0 32px}}
+@media (max-width:640px){.ore-flow{grid-template-columns:1fr;justify-items:stretch;padding:16px;gap:0}.ore-src,.ore-hub{justify-self:center;grid-auto-flow:row}.ore-total{order:3;grid-column:1;grid-row:auto;justify-self:center;margin:10px 0 0}.ore-dests{order:4}.ore .ore-flow .ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}.ore-trunk{justify-self:center;width:3px;height:22px}.ore-trunk::before{left:0;right:0;top:-32px;bottom:0;background:repeating-linear-gradient(180deg,var(--accent,#3b82f6) 0 8px,transparent 8px 16px);animation:ore-flow-v 1s linear infinite}.ore-dests{margin-top:12px}.ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}}
+@keyframes ore-flow-v{to{transform:translateY(32px)}}
 .ore-logos{display:none;list-style:none;margin:14px 0 0;padding:0;gap:14px;align-items:center}.ore-logos li{display:grid;place-items:center;width:28px;height:28px;color:var(--c)}.ore-logos svg{width:26px;height:26px}.ore-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:640px){.ore-logos{display:flex}.ore-logos li:nth-child(3){width:44px}.ore-logos li:nth-child(3) svg{width:44px}}
 .ore-stats-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin:18px 0 6px}
-@media (prefers-reduced-motion:reduce){.ore-src-dot,.ore-trunk,.ore-dest .ore-wire{animation:none!important}}
+@media (prefers-reduced-motion:reduce){.ore-src-dot::after,.ore-trunk::before,.ore-dest .ore-wire::before{animation:none!important}}
 .ore-tier-grid{margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:1px;border:1px solid var(--ore-line);border-radius:14px;overflow:hidden;background:var(--ore-line)}
 .ore-tier-grid div{padding:12px 16px;background:var(--bg-card,#131c2e)}.ore-tier-grid dt{font-size:.74rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--ore-muted)}
 .ore-tier-grid dd{margin:4px 0 0;font-size:.95rem;line-height:1.45}
