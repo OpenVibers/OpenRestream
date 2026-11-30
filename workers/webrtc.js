@@ -276,7 +276,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             return sendWhipError(res, 500, 'answer_generation_failed', 'Failed to generate SDP answer');
         }
 
-        watchMedia(sess, resourceId, Object.values(producersByKind));
+        watchMedia(sess, resourceId, transport);
 
         const remoteUfrag = offerSdp.iceUfrag || ((offerSdp.media || []).find((m) => m.iceUfrag) || {}).iceUfrag || null;
         sess.whip.set(resourceId, {
@@ -316,17 +316,20 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     /**
      * A WHIP publisher that vanished without a DELETE (2026-11-30: a robot unplugged mid-stream) never said goodbye, and
      * with ICE consent checks off its transport never goes 'disconnected': the session stayed live, its lease kept
-     * renewing, and the robot's next POST was refused as a duplicate publisher until someone ended it by hand. Its
-     * producers' RTP byte counts are read every few seconds; none for w.mediaStallMs ends the session.
+     * renewing, and the robot's next POST was refused as a duplicate publisher until someone ended it by hand. The
+     * transport's RTP bytes received are read every few seconds (a producer's own byteCount barely moves for a WHIP
+     * stream: 32 bytes while video flowed, in the e2e run); none for w.mediaStallMs ends the session.
      */
     const mediaQuiet = new Map();   // WHIP resource id → { pause, resume }
     const RESTART_PAUSE_MS = 60000;
-    function watchMedia(sess, resourceId, producers) {
+    const MEDIA_ARM_BYTES = 2000;
+    function watchMedia(sess, resourceId, transport) {
         const stallMs = Math.max(1000, Number(w.mediaStallMs) || 20000);
         const everyMs = Math.min(5000, Math.max(250, Math.floor(stallMs / 4)));
         let lastBytes = -1;
         let quietSince = 0;
         let pausedUntil = 0;
+        let armed = false;
         // An ICE restart (a phone moving networks) stops the RTP while the client is plainly alive: the count waits until
         // ICE connects again (at most RESTART_PAUSE_MS), then starts over.
         mediaQuiet.set(resourceId, {
@@ -335,14 +338,16 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         });
         const check = async () => {
             if (sess.ended || !sess.whip.has(resourceId)) { mediaQuiet.delete(resourceId); return; }
-            let bytes = 0;
+            let bytes = lastBytes;
             try {
-                for (const p of producers) for (const s of await p.getStats()) bytes += Number(s.byteCount || 0);
-            } catch { /* a producer closed: producer-removed decides */ }
+                for (const s of await transport.getStats()) bytes = Number(s.rtpBytesReceived ?? s.bytesReceived ?? 0);
+            } catch { /* the transport closed: the session's own end follows */ }
             // Only a publisher that has sent media can stall: one that never did is ICE's business (ice_failed).
-            if (Date.now() < pausedUntil) { lastBytes = bytes; quietSince = 0; }
-            else if (bytes !== lastBytes) { lastBytes = bytes; quietSince = 0; }
-            else if (bytes === 0) quietSince = 0;
+            // Media moving again ends an ICE restart's pause (a transport that stayed connected never says so again). The
+            // watch arms once MEDIA_ARM_BYTES of RTP have arrived: a camera passes that in well under a second, and a
+            // publisher that never sent real media is ICE's business.
+            if (bytes !== lastBytes) { lastBytes = bytes; quietSince = 0; pausedUntil = 0; if (bytes >= MEDIA_ARM_BYTES) armed = true; }
+            else if (!armed || Date.now() < pausedUntil) quietSince = 0;
             else if (!quietSince) quietSince = Date.now();
             else if (Date.now() - quietSince >= stallMs) {
                 log.log(`[webrtc] WHIP session ${sess.sessionId}: no media for ${Math.round(stallMs / 1000)} s; ending it`);
