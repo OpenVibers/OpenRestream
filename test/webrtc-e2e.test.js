@@ -106,6 +106,7 @@ t('setup: a real worker generation with mediasoup', async () => {
             OPENRE_DRAIN_MAX_MS: '900',
             OPENRE_RECORDING_START_DELAY_MS: '0',
             OPENRE_THUMBNAILS: 'off',
+            OPENRE_WEBRTC_MEDIA_STALL_MS: '3000',
         },
     });
     exits = [];
@@ -342,6 +343,34 @@ t('DELETE ends the WHIP session', async () => {
     assert.strictEqual(s.state, 'ended');
     pub.feed.stop();
     pub.pc.close();
+});
+
+t('a WHIP publisher that goes silent without a DELETE (a robot unplugged) ends, and the stream takes a new publish', async () => {
+    const publish = async () => {
+        const pc = new werift.RTCPeerConnection(CLIENT_PC);
+        const track = new werift.MediaStreamTrack({ kind: 'video' });
+        pc.addTransceiver(track, { direction: 'sendonly' });
+        await pc.setLocalDescription(await pc.createOffer());
+        await waitFor(() => pc.iceGatheringState === 'complete' || /a=candidate:/.test(pc.localDescription.sdp), { what: 'candidates gathered', timeoutMs: 8000 });
+        const res = await httpReq(port, 'POST', `/whip/${keyA}`, { headers: { 'content-type': 'application/sdp' }, body: pc.localDescription.sdp });
+        return { pc, track, res };
+    };
+    const first = await publish();
+    assert.strictEqual(first.res.status, 201, `WHIP answer (${first.res.status}): ${first.res.body.slice(0, 200)}`);
+    await first.pc.setRemoteDescription({ type: 'answer', sdp: first.res.body });
+    const feed = startDummyVideo(first.track);
+    const live = await waitFor(async () => { const s = (await rt.store.sessions.ofWorker(worker.runtime.me.id)).find((x) => x.definition_id === defA.id && x.state === 'live'); return s || null; }, { what: 'session live', timeoutMs: 15000 });
+    // Power cut: the RTP stops and nothing says goodbye (no DELETE, no DTLS close).
+    feed.stop();
+    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(live.id); return ['ended', 'failed'].includes(x.state) ? x : null; }, { what: 'the silent session ended', timeoutMs: 12000 });
+    assert.strictEqual(ended.state, 'ended');
+    assert.strictEqual(ended.end_reason, 'media_stalled');
+    // The same publisher coming back is admitted, not refused as a duplicate.
+    const again = await publish();
+    assert.strictEqual(again.res.status, 201, `the next publish is admitted (${again.res.status}): ${again.res.body.slice(0, 200)}`);
+    await httpReq(port, 'DELETE', `/whip/session/${again.res.headers.location.split('/').pop()}`);
+    first.pc.close();
+    again.pc.close();
 });
 
 t('a lost lease ends the worker\'s sessions and exits', async () => {

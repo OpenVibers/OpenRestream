@@ -275,6 +275,8 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             return sendWhipError(res, 500, 'answer_generation_failed', 'Failed to generate SDP answer');
         }
 
+        watchMedia(sess, resourceId, Object.values(producersByKind));
+
         const remoteUfrag = offerSdp.iceUfrag || ((offerSdp.media || []).find((m) => m.iceUfrag) || {}).iceUfrag || null;
         sess.whip.set(resourceId, {
             peerId, transportId: transportInfo.id, iceReady: false, iceGraceTimer: null, iceFailTimer: null,
@@ -307,6 +309,34 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         log.log(`[webrtc] WHIP session ${sess.sessionId} accepted for ${sess.definitionId} (key …${sess.hint}), ${Object.keys(producersByKind).length} producer(s)`);
         res.writeHead(201, { 'content-type': 'application/sdp', ...whipHeaders(req, resourceId, sess.whip.get(resourceId).etag) });
         res.end(answer);
+    }
+
+    /**
+     * A WHIP publisher that vanished without a DELETE (2026-11-30: a robot unplugged mid-stream) never said goodbye, and
+     * with ICE consent checks off its transport never goes 'disconnected': the session stayed live, its lease kept
+     * renewing, and the robot's next POST was refused as a duplicate publisher until someone ended it by hand. Its
+     * producers' RTP byte counts are read every few seconds; none for w.mediaStallMs ends the session.
+     */
+    function watchMedia(sess, resourceId, producers) {
+        const stallMs = Math.max(1000, Number(w.mediaStallMs) || 20000);
+        const everyMs = Math.min(5000, Math.max(250, Math.floor(stallMs / 4)));
+        let lastBytes = -1;
+        let quietSince = 0;
+        const check = async () => {
+            if (sess.ended || !sess.whip.has(resourceId)) return;
+            let bytes = 0;
+            try {
+                for (const p of producers) for (const s of await p.getStats()) bytes += Number(s.byteCount || 0);
+            } catch { /* a producer closed: producer-removed decides */ }
+            if (bytes !== lastBytes) { lastBytes = bytes; quietSince = 0; }
+            else if (!quietSince) quietSince = Date.now();
+            else if (Date.now() - quietSince >= stallMs) {
+                log.log(`[webrtc] WHIP session ${sess.sessionId}: no media for ${Math.round(stallMs / 1000)} s; ending it`);
+                return safe(endSession(sess.sessionId, 'media_stalled'), 'media stall end');
+            }
+            timer(sess, check, everyMs);
+        };
+        timer(sess, check, everyMs);
     }
 
     function findWhip(resourceId) {
