@@ -106,7 +106,7 @@ t('setup: a real worker generation with mediasoup', async () => {
             OPENRE_DRAIN_MAX_MS: '900',
             OPENRE_RECORDING_START_DELAY_MS: '0',
             OPENRE_THUMBNAILS: 'off',
-            OPENRE_WEBRTC_MEDIA_STALL_MS: '3000',
+            OPENRE_WEBRTC_MEDIA_STALL_MS: '8000',
         },
     });
     exits = [];
@@ -362,7 +362,7 @@ t('a WHIP publisher that goes silent without a DELETE (a robot unplugged) ends, 
     const live = await waitFor(async () => { const s = (await rt.store.sessions.ofWorker(worker.runtime.me.id)).find((x) => x.definition_id === defA.id && x.state === 'live'); return s || null; }, { what: 'session live', timeoutMs: 15000 });
     // Power cut: the RTP stops and nothing says goodbye (no DELETE, no DTLS close).
     feed.stop();
-    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(live.id); return ['ended', 'failed'].includes(x.state) ? x : null; }, { what: 'the silent session ended', timeoutMs: 12000 });
+    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(live.id); return ['ended', 'failed'].includes(x.state) ? x : null; }, { what: 'the silent session ended', timeoutMs: 25000 });
     assert.strictEqual(ended.state, 'ended');
     assert.strictEqual(ended.end_reason, 'media_stalled');
     // The same publisher coming back is admitted, not refused as a duplicate.

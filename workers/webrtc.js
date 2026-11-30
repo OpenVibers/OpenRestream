@@ -169,6 +169,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         try {
             for (const t of sess.timers) clearTimeout(t);
             sess.timers.clear();
+            for (const id of sess.whip.keys()) mediaQuiet.delete(id);
             if (sess.thumbTimer) clearInterval(sess.thumbTimer);
             for (const e of sess.egress.values()) { for (const tid of e.transportIds) { try { sfu.closePlainConsumer(sess.sessionId, tid); } catch { /* gone */ } } }
             sess.egress.clear();
@@ -317,21 +318,28 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
      * renewing, and the robot's next POST was refused as a duplicate publisher until someone ended it by hand. Its
      * producers' RTP byte counts are read every few seconds; none for w.mediaStallMs ends the session.
      */
+    const mediaQuiet = new Map();   // WHIP resource id → { reset }
     function watchMedia(sess, resourceId, producers) {
         const stallMs = Math.max(1000, Number(w.mediaStallMs) || 20000);
         const everyMs = Math.min(5000, Math.max(250, Math.floor(stallMs / 4)));
         let lastBytes = -1;
         let quietSince = 0;
+        // An ICE restart (a phone moving networks) pauses the RTP while the client is plainly alive: it starts the
+        // count again (mediaQuiet.reset below).
+        mediaQuiet.set(resourceId, { reset: () => { quietSince = 0; } });
         const check = async () => {
-            if (sess.ended || !sess.whip.has(resourceId)) return;
+            if (sess.ended || !sess.whip.has(resourceId)) { mediaQuiet.delete(resourceId); return; }
             let bytes = 0;
             try {
                 for (const p of producers) for (const s of await p.getStats()) bytes += Number(s.byteCount || 0);
             } catch { /* a producer closed: producer-removed decides */ }
+            // Only a publisher that has sent media can stall: one that never did is ICE's business (ice_failed).
             if (bytes !== lastBytes) { lastBytes = bytes; quietSince = 0; }
+            else if (bytes === 0) quietSince = 0;
             else if (!quietSince) quietSince = Date.now();
             else if (Date.now() - quietSince >= stallMs) {
                 log.log(`[webrtc] WHIP session ${sess.sessionId}: no media for ${Math.round(stallMs / 1000)} s; ending it`);
+                mediaQuiet.delete(resourceId);
                 return safe(endSession(sess.sessionId, 'media_stalled'), 'media stall end');
             }
             timer(sess, check, everyMs);
@@ -391,6 +399,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             entry.remoteUfrag = frag.ufrag;
             entry.etag = newIceEtag();
             log.log(`[webrtc] WHIP ICE restart for ${sess.sessionId}`);
+            if (mediaQuiet.has(resourceId)) mediaQuiet.get(resourceId).reset();
             res.writeHead(200, { ...WHIP_CORS, 'content-type': 'application/trickle-ice-sdpfrag', ETag: entry.etag });
             return res.end(sdpTool.buildIceFragment(iceParameters, frag));
         }
