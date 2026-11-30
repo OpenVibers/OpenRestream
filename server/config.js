@@ -129,6 +129,10 @@ function load(env = process.env) {
             internalPortMin: int(env.OPENRE_WEBRTC_INTERNAL_PORT_MIN, 19810),
             internalPortMax: int(env.OPENRE_WEBRTC_INTERNAL_PORT_MAX, 19849),
             maxPublishersPerWorker: int(env.OPENRE_WEBRTC_MAX_PUBLISHERS, 64),
+            // A WHIP publisher that sent no RTP for this long is gone (a robot that lost power, a laptop lid shut: no
+            // DELETE, and ICE consent checks are off for WHIP); its session ends so its next POST is not refused as
+            // a duplicate publisher while the dead one holds the stream.
+            mediaStallMs: int(env.OPENRE_WEBRTC_MEDIA_STALL_MS, 20000),
             // STUN/TURN servers handed to browser broadcasters and viewers (Live's SFU uses Google's
             // public STUN; TURN_URL on Live is a later addition). Comma-separated list of URLs.
             stunUrls: list(env.OPENRE_WEBRTC_STUN, ['stun:stun.l.google.com:19302']),
