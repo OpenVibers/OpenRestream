@@ -30,7 +30,7 @@ const os = require('os');
 const path = require('path');
 const dgram = require('dgram');
 const { createWorkerRuntime } = require('./runtime');
-const { createSfu } = require('./webrtc/sfu');
+const { createSfu, egressCodec } = require('./webrtc/sfu');
 const sdpTool = require('./webrtc/sdp');
 const { createSignaling } = require('./webrtc/signaling');
 const { createThumbnailer } = require('./thumbnails');
@@ -440,13 +440,8 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             if (!p) continue;
             const prod = sfu.getProducers(sess.sessionId).find(x => x.id === p.id);
             if (prod && prod.paused) continue;
-            const routerCodec = caps.codecs.find(c => c.kind === kind && (kind !== 'video' || c.mimeType === 'video/VP8')) || caps.codecs.find(c => c.kind === kind);
-            out[kind] = routerCodec ? {
-                payloadType: routerCodec.preferredPayloadType,
-                codec: (routerCodec.mimeType || `${kind}/unknown`).split('/')[1],
-                clockRate: routerCodec.clockRate,
-                ...(kind === 'audio' && routerCodec.channels ? { channels: routerCodec.channels } : {}),
-            } : null;
+            // The producer's own codec (a robot's camera sends H.264, a browser VP8), not always VP8.
+            out[kind] = egressCodec(caps.codecs, kind, prod && prod.mimeType);
         }
         return out;
     }
