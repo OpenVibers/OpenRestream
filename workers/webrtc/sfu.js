@@ -235,7 +235,9 @@ function createSfu({ config, log = console }) {
             .filter(([, { producer }]) => !producer.closed)
             .map(([id, { producer, peerId, transportId }]) => {
                 const transport = r.transports.get(`${peerId}-${transportId}`);
-                return { id, peerId, kind: producer.kind, paused: producer.paused, dtlsState: transport ? transport.dtlsState : 'no-transport', iceState: transport ? transport.iceState : 'no-transport' };
+                const codec = producer.rtpParameters && Array.isArray(producer.rtpParameters.codecs) ? producer.rtpParameters.codecs[0] : null;
+                return { id, peerId, kind: producer.kind, paused: producer.paused, mimeType: codec ? codec.mimeType : null,
+                    dtlsState: transport ? transport.dtlsState : 'no-transport', iceState: transport ? transport.iceState : 'no-transport' };
             });
     }
 
@@ -288,4 +290,27 @@ function createSfu({ config, log = console }) {
     };
 }
 
-module.exports = { createSfu };
+/**
+ * The codec a PlainRTP consumer of a producer will send, from the router's capabilities: the entry with the producer's
+ * own codec (its payload type is the router's preferred one, as transport.consume({ rtpCapabilities: router's }) picks).
+ * A producer of unknown codec gets the kind's first entry. Video carries its fmtp parameters (packetization-mode,
+ * profile-level-id; never x-google-*) so a receiver's SDP describes H.264 as it arrives.
+ *
+ * 12-01: Media's RTP recording was always told VP8; a robot's camera (Link, rpicam-vid) sends H.264, so ffmpeg wrote
+ * nothing and every robot recording was deleted as zero bytes.
+ */
+function egressCodec(routerCodecs, kind, producerMime = null) {
+    const list = (Array.isArray(routerCodecs) ? routerCodecs : []).filter((c) => c && c.kind === kind && !/\/(rtx|red|ulpfec)$/i.test(String(c.mimeType || '')));
+    const want = String(producerMime || '').toLowerCase();
+    const c = (want && list.find((x) => String(x.mimeType || '').toLowerCase() === want)) || list[0];
+    if (!c) return null;
+    const out = { payloadType: c.preferredPayloadType, codec: String(c.mimeType || `${kind}/unknown`).split('/')[1], clockRate: c.clockRate };
+    if (kind === 'audio' && c.channels) out.channels = c.channels;
+    if (kind === 'video' && c.parameters) {
+        const params = Object.fromEntries(Object.entries(c.parameters).filter(([k]) => !/^x-google-/i.test(k)));
+        if (Object.keys(params).length) out.parameters = params;
+    }
+    return out;
+}
+
+module.exports = { createSfu, egressCodec };
