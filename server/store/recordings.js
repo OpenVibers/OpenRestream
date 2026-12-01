@@ -46,6 +46,18 @@ function createRecordings({ db, config, events, clock, definitions, sessions, wo
         set: (cols) => db.prepare(`UPDATE recordings SET ${cols.map(c => `${c} = @${c}`).join(', ')}, updated_at = @now WHERE id = @id`),
     };
 
+    // A Live-linked stream with no live:user ref yet gets one before Media is asked (server/live-link.js ensureUserRef),
+    // so the recording is filed under the channel's owner. Set by the coordinator; without it, nothing changes.
+    let liveUser = null;
+    async function withLiveUser(definition) {
+        if (!liveUser || refOf(definition, 'live', 'user') != null || refOf(definition, 'live', 'managed_stream') == null) return definition;
+        try {
+            const id = await liveUser(definition);
+            if (id) return { ...definition, external_refs: [...(definition.external_refs || []), { service: 'live', type: 'user', id: String(id) }] };
+        } catch (err) { log.warn(`[recording] live user for ${definition.id}: ${err.message}`); }
+        return definition;
+    }
+
     async function update(id, fields) {
         await q.set(Object.keys(fields)).run({ ...fields, id, now: now() });
         return await q.get.get(id);
@@ -138,7 +150,7 @@ function createRecordings({ db, config, events, clock, definitions, sessions, wo
             let vodId = rec.media_vod_id;
             try {
                 if (!vodId) {
-                    const out = await media.createVod(vodFields(definition, session, rec));
+                    const out = await media.createVod(vodFields(await withLiveUser(definition), session, rec));
                     vodId = String(out && out.id);
                     rec = await update(rec.id, { media_vod_id: vodId, state: 'requested' });
                 }
@@ -233,7 +245,7 @@ function createRecordings({ db, config, events, clock, definitions, sessions, wo
             let vodId = rec.media_vod_id;
             try {
                 if (!vodId) {
-                    const out = await media.createVod(vodFields(definition, session, rec));
+                    const out = await media.createVod(vodFields(await withLiveUser(definition), session, rec));
                     vodId = String(out && out.id);
                     rec = await update(rec.id, { media_vod_id: vodId, state: 'requested' });
                 }
@@ -301,6 +313,7 @@ function createRecordings({ db, config, events, clock, definitions, sessions, wo
     return {
         ensureRequests,
         process,
+        setLiveUser: (fn) => { liveUser = typeof fn === 'function' ? fn : null; },
         bySession: async (sessionId) => await q.bySession.get(sessionId) || null,
     };
 }
