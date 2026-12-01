@@ -5,8 +5,12 @@
  *
  *   link(definition) asks Live for a slot on the owner's channel bound to this stream (POST /internal/openre/slots,
  *   capability live.openre.slot.bind, OpenRestream's Network service token for audience openvibe.live). Live answers
- *   with the slot; the definition records it as its live:managed_stream ref (label: the channel URL) and turns
+ *   with the slot; the definition records it as its live:managed_stream ref (label: the channel URL) and the person's
+ *   Live user as its live:user ref (Media's live tenant files the stream's recordings under it), and turns
  *   mirror_to_live on. Live's mirror then makes each session a live stream on openvibe.live/@username.
+ *
+ *   ensureUserRef(definition) gives a stream linked before Live named the user (12-01: a robot's stream, whose recordings
+ *   had no owner and showed on no channel) its live:user ref, by binding again (idempotent on Live's side).
  *
  * A refusal leaves the stream as it is with mirror_to_live off and says why (no Live account yet: the person signs in
  * to openvibe.live once and switches it on again). Off without OV_OAUTH_CLIENT_SECRET, in a restore drill, or with
@@ -30,6 +34,23 @@ function createLiveLink({ store, config, env = process.env, fetchImpl = globalTh
     function slotOf(d) {
         return (d.external_refs || []).find(r => r.service === 'live' && r.type === 'managed_stream') || null;
     }
+    const userOf = (d) => (d.external_refs || []).find(r => r.service === 'live' && r.type === 'user') || null;
+
+    /**
+     * The Live user id a linked definition's recordings belong to: its live:user ref, or (a stream linked before Live
+     * named it) Live's answer to a repeat bind, kept as the ref. Null when it is not linked, linking is off, or Live
+     * does not answer (the recording is made anyway, without an owner, as before).
+     */
+    async function ensureUserRef(d) {
+        const have = userOf(d);
+        if (have) return Number(have.id) || null;
+        if (!enabled || !slotOf(d)) return null;
+        let r;
+        try { r = await bind(d); } catch (err) { log.warn(`[live-link] ${d.id}: user lookup: ${err.message}`); return null; }
+        if (!r.ok || !r.userId || String(r.slotId) !== String(slotOf(d).id)) return null;
+        await store.definitions.addRef(d.id, { service: 'live', type: 'user', id: String(r.userId), label: null });
+        return r.userId;
+    }
 
     async function bind(d) {
         const res = await fetchImpl(`${base}/internal/openre/slots`, {
@@ -40,7 +61,9 @@ function createLiveLink({ store, config, env = process.env, fetchImpl = globalTh
         });
         if (res.status === 401 && tokens.invalidate) tokens.invalidate();
         const body = await res.json().catch(() => null);
-        if (res.ok && body && Number.isInteger(body.managed_stream_id)) return { ok: true, slotId: body.managed_stream_id, channelUrl: body.channel_url || null };
+        if (res.ok && body && Number.isInteger(body.managed_stream_id)) {
+            return { ok: true, slotId: body.managed_stream_id, channelUrl: body.channel_url || null, userId: Number.isInteger(body.user_id) && body.user_id > 0 ? body.user_id : null };
+        }
         const code = (body && (body.code || body.error)) || `live.http_${res.status}`;
         return { ok: false, code, reason: REASONS[code] || `OpenVibe Live did not link the stream (${code}).` };
     }
@@ -66,11 +89,12 @@ function createLiveLink({ store, config, env = process.env, fetchImpl = globalTh
             return { linked: false, code: r.code, reason: r.reason };
         }
         await store.definitions.addRef(d.id, { service: 'live', type: 'managed_stream', id: String(r.slotId), label: r.channelUrl ? r.channelUrl.slice(0, 120) : null });
+        if (r.userId && !userOf(d)) await store.definitions.addRef(d.id, { service: 'live', type: 'user', id: String(r.userId), label: null });
         await store.definitions.update(d.id, { mirror_to_live: true });
         return { linked: true, channel_url: r.channelUrl };
     }
 
-    return { enabled, link, slotOf };
+    return { enabled, link, slotOf, ensureUserRef };
 }
 
 module.exports = { createLiveLink, REASONS };

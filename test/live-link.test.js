@@ -26,7 +26,7 @@ async function fetchImpl(url, opts = {}) {
         if (b.subject === OTHER) {
             return new Response(JSON.stringify({ type: 'https://openvibe.network/problems/live.no_account', status: 409, code: 'live.no_account', detail: 'no Live account' }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } });
         }
-        return new Response(JSON.stringify({ managed_stream_id: ++slotSeq, channel_url: 'https://openvibe.live/@owner', created: true }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+        return new Response(JSON.stringify({ managed_stream_id: ++slotSeq, user_id: 801, channel_url: 'https://openvibe.live/@owner', created: true }), { status: 201, headers: { 'Content-Type': 'application/json' } });
     }
     return realFetch(url, opts);
 }
@@ -54,6 +54,8 @@ t('a new stream made on the page is on OpenVibe Live by default', async () => {
     const s = await streamOf(id);
     assert.strictEqual(s.mirror_to_live, true);
     assert.deepStrictEqual(liveRef(s) && { id: liveRef(s).id, label: liveRef(s).label }, { id: '71', label: 'https://openvibe.live/@owner' });
+    const userRef = (s.external_refs || []).find(r => r.service === 'live' && r.type === 'user');
+    assert.strictEqual(userRef && userRef.id, '801', 'the Live user Live named: the stream\'s recordings are filed under it');
     const shown = await request(api.base, 'GET', `/streams/${id}`, { cookie: `ov_token=${ownerToken}` });
     assert.match(shown.text, /OpenVibe Live: sessions show on <a href="https:\/\/openvibe\.live\/@owner"/);
 });

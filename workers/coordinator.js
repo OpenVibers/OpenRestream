@@ -29,6 +29,9 @@ if (require.main === module) {
         const rt = await openRuntime({ config });
         const media = createMediaClient({ config });
         const lineage = require('../server/lineage').createLineage({ db: rt.db, config });
+        // A Live-linked stream's recordings are filed under the channel's owner (server/live-link.js ensureUserRef).
+        const liveLink = require('../server/live-link').createLiveLink({ store: rt.store, config });
+        rt.store.recordings.setLiveUser((d) => liveLink.ensureUserRef(d));
         const coordinator = createCoordinator({ rt, media, lineage });
         coordinator.start();
         console.log(`[coordinator] running (events relay ${rt.events.configured ? 'on' : 'off: EVENTS_URL/OV_OAUTH_CLIENT_SECRET not set'}, recordings ${media.configured ? `on → ${config.media.url} app ${config.media.appId}` : 'off'}, Live lineage ${lineage.enabled ? 'on' : 'off'})`);
