@@ -277,6 +277,9 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         }
 
         watchMedia(sess, resourceId, transport);
+        // Thumbnails for a WHIP publisher too (11-30: a robot's camera on its owner's Live channel had no picture and no AI
+        // description: the grabber only ever started for a browser broadcaster's /b/ socket).
+        startThumbnails(sess);
 
         const remoteUfrag = offerSdp.iceUfrag || ((offerSdp.media || []).find((m) => m.iceUfrag) || {}).iceUfrag || null;
         sess.whip.set(resourceId, {
