@@ -173,6 +173,13 @@ t('a WHIP offer is answered, goes live on ICE, and a PlainRTP egress receives it
     assert.ok(desc.handle);
     udp.handle = desc.handle;
     await waitFor(() => udp.packets > 0, { what: 'RTP on the PlainRTP egress', timeoutMs: 20000 });
+    // An audio-only tap (12-05, Live's AI listener): this publisher sends no audio, so there is nothing to tap yet;
+    // the ports are checked before anything opens.
+    const audioOnly = await httpReq(worker.endpoints().egressPort, 'GET', `/rtp/${sessionA}?aport=${vport + 2}`);
+    assert.strictEqual(audioOnly.status, 404, `audio-only tap of a video-only session (${audioOnly.status}): ${audioOnly.body}`);
+    assert.match(JSON.parse(audioOnly.body).error, /no audio producer/);
+    assert.strictEqual((await httpReq(worker.endpoints().egressPort, 'GET', `/rtp/${sessionA}`)).status, 400, 'a port is required');
+    assert.strictEqual((await httpReq(worker.endpoints().egressPort, 'GET', `/rtp/${sessionA}?aport=80`)).status, 400, 'a low port is refused');
 
     const patch = await httpReq(port, 'PATCH', `/whip/session/${pub.resourceId}`, { headers: { 'content-type': 'application/trickle-ice-sdpfrag', 'if-match': pub.etag }, body: 'a=ice-ufrag:x\r\na=candidate:1 1 udp 1 127.0.0.1 9999 typ host\r\n' });
     assert.strictEqual(patch.status, 204, 'a candidate of an unknown ICE generation is silently discarded');
