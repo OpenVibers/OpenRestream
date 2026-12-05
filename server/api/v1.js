@@ -24,6 +24,10 @@
  *   GET    /api/v1/sessions/:id/outputs         openre.output.read     outputs with health
  *   GET    /api/v1/outputs/:id/logs             openre.output.read
  *   GET    /api/v1/workers                      openre.session.read    worker generations (staff/services)
+ *   POST   /api/v1/sessions/:id/taps            openre.session.read    services: the live WebRTC session's media as RTP
+ *                                                                      to this host's ports { audio_port?, video_port? }
+ *                                                                      → { tap: { id, sdp } } (12-05: Live's AI listener)
+ *   DELETE /api/v1/sessions/:id/taps/:tap       openre.session.read    services: close a tap
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -325,6 +329,54 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const s = o ? await loadSession(req, res, o.session_id) : null;
         if (!o) return fail(req, res, 404, 'openre.output_not_found', 'no such output');
         if (s) res.json({ logs: (await store.outputs.logsOfOutput(o.id, Math.min(Number(req.query.limit) || 100, 500))).map(l => ({ ...l, at: iso(l.at) })) });
+    }));
+
+    // ── Taps: another OpenVibe service on this host reads a live WebRTC session's media (12-05) ──
+    // Media records robot and WHIP sessions through the worker's loopback RTP egress; a tap gives any service the same,
+    // so Live's AI listener transcribes a robot's speech like a browser's (it heard nothing: 0 of 51 robot streams in a
+    // week had a transcript). Services only: a viewer already plays the media; a tap only sends it to 127.0.0.1.
+    const tapPort = (n) => Number.isInteger(n) && n >= 1024 && n < 65535;
+    async function workerEgress(s) {
+        const owner = s.worker_id ? await store.workers.get(s.worker_id) : null;
+        const ep = (owner && owner.endpoints) || {};
+        return ep.egressPort ? `http://127.0.0.1:${ep.egressPort}` : null;
+    }
+    async function egressCall(url, method = 'GET') {
+        const r = await fetch(url, { method, signal: AbortSignal.timeout(10000) });
+        let body = null;
+        try { body = await r.json(); } catch { body = null; }
+        return { status: r.status, body };
+    }
+    router.post('/sessions/:id/taps', guard('openre.session.read'), handle(async (req, res) => {
+        if (req.caller.kind !== 'service') return fail(req, res, 403, 'capability.denied', 'services only');
+        const s = await loadSession(req, res, req.params.id);
+        if (!s) return;
+        if (s.protocol !== 'webrtc') return fail(req, res, 409, 'openre.tap_unsupported', 'only a WebRTC session has a tap; an RTMP session plays as HTTP-FLV');
+        if (s.state !== 'live') return fail(req, res, 409, 'openre.session_not_live', 'the session is not live');
+        const b = req.body || {};
+        const aport = b.audio_port == null ? 0 : Number(b.audio_port);
+        const vport = b.video_port == null ? 0 : Number(b.video_port);
+        if ((!aport && !vport) || (aport && !tapPort(aport)) || (vport && !tapPort(vport))) {
+            return fail(req, res, 400, 'openre.invalid_request', 'audio_port and/or video_port: integers 1024-65534 (RTCP goes to the next port)');
+        }
+        const base = await workerEgress(s);
+        if (!base) return fail(req, res, 503, 'openre.worker_unavailable', 'the session\'s worker exposes no egress');
+        const q = new URLSearchParams();
+        if (vport) q.set('vport', String(vport));
+        if (aport) q.set('aport', String(aport));
+        const r = await egressCall(`${base}/rtp/${s.id}?${q}`);
+        if (r.status === 404) return fail(req, res, 409, 'openre.tap_not_ready', (r.body && r.body.error) || 'nothing to tap yet');
+        if (r.status !== 200 || !r.body || !r.body.handle) return fail(req, res, 502, 'openre.worker_error', (r.body && r.body.error) || `worker answered ${r.status}`);
+        res.status(201).json({ tap: { id: r.body.handle, sdp: r.body.sdp } });
+    }));
+    router.delete('/sessions/:id/taps/:tap', guard('openre.session.read'), handle(async (req, res) => {
+        if (req.caller.kind !== 'service') return fail(req, res, 403, 'capability.denied', 'services only');
+        if (!/^[a-f0-9]{8,64}$/.test(String(req.params.tap))) return fail(req, res, 400, 'openre.invalid_request', 'bad tap id');
+        const s = await loadSession(req, res, req.params.id);
+        if (!s) return;
+        const base = await workerEgress(s);
+        if (base) await egressCall(`${base}/rtp/${s.id}/${req.params.tap}`, 'DELETE').catch(() => null);
+        res.status(204).end();
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {

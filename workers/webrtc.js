@@ -446,15 +446,18 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         return out;
     }
 
+    // vport and aport: the pulling side's RTP ports (RTCP on the next). Either may be left out: an audio-only tap (12-05:
+    // Live's AI listener transcribing a robot's speech) asks for aport alone and needs no camera.
     async function openEgress(sess, { vport, aport }) {
-        const videoProducer = sfu.findProducerByKind(sess.sessionId, 'video');
-        if (!videoProducer) return { error: 'no video producer yet' };
-        const video = await sfu.createPlainConsumer(sess.sessionId, videoProducer.id, { remoteIp: '127.0.0.1', remotePort: vport, remoteRtcpPort: vport + 1 });
-        const audioProducer = sfu.findProducerByKind(sess.sessionId, 'audio');
+        const videoProducer = vport ? sfu.findProducerByKind(sess.sessionId, 'video') : null;
+        if (vport && !videoProducer) return { error: 'no video producer yet' };
+        const audioProducer = aport ? sfu.findProducerByKind(sess.sessionId, 'audio') : null;
+        if (!vport && !audioProducer) return { error: 'no audio producer yet' };
+        const video = videoProducer ? await sfu.createPlainConsumer(sess.sessionId, videoProducer.id, { remoteIp: '127.0.0.1', remotePort: vport, remoteRtcpPort: vport + 1 }) : null;
         let audio = null;
-        if (audioProducer && aport) audio = await sfu.createPlainConsumer(sess.sessionId, audioProducer.id, { remoteIp: '127.0.0.1', remotePort: aport, remoteRtcpPort: aport + 1 });
-        const transportIds = [video.transportId, ...(audio ? [audio.transportId] : [])];
-        const sdp = sdpTool.buildEgressSdp({ video: { ...video, port: vport }, audio: audio ? { ...audio, port: aport } : null });
+        if (audioProducer) audio = await sfu.createPlainConsumer(sess.sessionId, audioProducer.id, { remoteIp: '127.0.0.1', remotePort: aport, remoteRtcpPort: aport + 1 });
+        const transportIds = [...(video ? [video.transportId] : []), ...(audio ? [audio.transportId] : [])];
+        const sdp = sdpTool.buildEgressSdp({ video: video ? { ...video, port: vport } : null, audio: audio ? { ...audio, port: aport } : null });
         return { sdp, transports: transportIds, video, audio };
     }
 
@@ -473,9 +476,11 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             if (req.method === 'GET' && get) {
                 const sess = sessions.get(get[1]);
                 if (!sess) return json(404, { error: 'session_not_found' });
-                const vport = Number(url.searchParams.get('vport'));
+                const vport = Number(url.searchParams.get('vport')) || 0;
                 const aport = Number(url.searchParams.get('aport')) || 0;
-                if (!Number.isInteger(vport) || vport <= 0) return json(400, { error: 'vport required' });
+                const port = (n) => Number.isInteger(n) && n >= 1024 && n < 65535;
+                if (!port(vport) && !port(aport)) return json(400, { error: 'vport or aport required' });
+                if ((vport && !port(vport)) || (aport && !port(aport))) return json(400, { error: 'ports must be 1024-65534' });
                 try {
                     const r = await openEgress(sess, { vport, aport });
                     if (r.error) return json(404, { error: r.error });

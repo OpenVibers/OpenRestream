@@ -201,6 +201,42 @@ t('sessions: list, detail with playback descriptor, end request', async () => {
     assert.strictEqual((await request(api.base, 'GET', `/play/${a.session.id}.flv`)).status, 404, 'no playback for an ended session');
 });
 
+t('taps: a service gets a live WebRTC session\'s audio as RTP on this host (12-05: robot transcripts)', async () => {
+    const rt = api.rt;
+    const http = require('http');
+    const calls = [];
+    const egress = http.createServer((req, res) => {
+        calls.push(`${req.method} ${req.url}`);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(req.method === 'DELETE' ? { ok: true } : { handle: 'abcdef0123456789', sdp: 'v=0\r\nm=audio 26300 RTP/AVP 100\r\n' }));
+    });
+    await new Promise((r) => egress.listen(0, '127.0.0.1', r));
+    try {
+        const w = await rt.store.workers.register({ kind: 'webrtc', endpoints: { publicPort: 8890, egressPort: egress.address().port } });
+        await rt.store.workers.ready(w.id);
+        const def = await rt.store.definitions.get(streamId);
+        const a = await rt.store.sessions.admit({ definition: def, key: null, protocol: 'webrtc', worker: await rt.store.workers.get(w.id) });
+        const path = `/api/v1/sessions/${a.session.id}/taps`;
+        const svc = serviceToken('live', ['openre.session.read']);
+        assert.strictEqual((await request(api.base, 'POST', path, { token: svc, body: { audio_port: 26300 } })).status, 409, 'not live yet');
+        await rt.store.sessions.transition(a.session.id, 'live');
+        assert.strictEqual((await request(api.base, 'POST', path, { token: owner, body: { audio_port: 26300 } })).status, 403, 'a person never taps');
+        assert.strictEqual((await request(api.base, 'POST', path, { token: serviceToken('live', ['openre.stream.read']), body: { audio_port: 26300 } })).status, 403, 'needs openre.session.read');
+        for (const body of [{}, { audio_port: 80 }, { audio_port: 'x' }, { audio_port: 26300, video_port: 70000 }]) {
+            assert.strictEqual((await request(api.base, 'POST', path, { token: svc, body })).status, 400, JSON.stringify(body));
+        }
+        assert.strictEqual(calls.length, 0, 'nothing reached the worker');
+        const tap = await request(api.base, 'POST', path, { token: svc, body: { audio_port: 26300 } });
+        assert.strictEqual(tap.status, 201);
+        assert.deepStrictEqual(tap.body.tap, { id: 'abcdef0123456789', sdp: 'v=0\r\nm=audio 26300 RTP/AVP 100\r\n' });
+        assert.deepStrictEqual(calls, [`GET /rtp/${a.session.id}?aport=26300`], 'audio only: no video port asked');
+        assert.strictEqual((await request(api.base, 'DELETE', `${path}/abcdef0123456789`, { token: svc })).status, 204);
+        assert.strictEqual(calls[1], `DELETE /rtp/${a.session.id}/abcdef0123456789`);
+        assert.strictEqual((await request(api.base, 'DELETE', `${path}/..%2F`, { token: svc })).status, 400);
+        await rt.store.sessions.finish(a.session.id, { reason: 'test' });
+    } finally { egress.close(); }
+});
+
 t('workers are visible to staff and services only', async () => {
     assert.strictEqual((await request(api.base, 'GET', '/api/v1/workers', { token: owner })).status, 403);
     const w = await request(api.base, 'GET', '/api/v1/workers', { token: admin });
