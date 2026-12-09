@@ -95,6 +95,19 @@ t('forms need the CSRF token; creating a stream shows the key once', async () =>
     const key2 = /(ork_[A-Za-z0-9_-]{43})/.exec(rotated.text)[1];
     assert.notStrictEqual(key2, key);
     assert.strictEqual((await api.rt.store.definitions.resolveIngestKey(key, 'rtmp')).error, 'revoked_key');
+
+    // Delete (12-09): offered on the stream's page; another person cannot; the owner's delete revokes the key at once.
+    assert.match((await request(api.base, 'GET', `/streams/${def.id}`, { cookie })).text, new RegExp(`action="/streams/${def.id}/delete"`));
+    const otherToken = userToken({ subjectId: OTHER });
+    const notYours = await request(api.base, 'POST', `/streams/${def.id}/delete`, { cookie: `ov_token=${otherToken}`, form: { _csrf: csrfFor(otherToken) } });
+    assert.ok(notYours.status === 404 || notYours.status === 403, `another person (${notYours.status})`);
+    assert.strictEqual((await request(api.base, 'POST', `/streams/${def.id}/delete`, { cookie, form: {} })).status >= 400, true, 'no CSRF token, no delete');
+    const deleted = await request(api.base, 'POST', `/streams/${def.id}/delete`, { cookie, form: { _csrf: csrfFor(token) } });
+    assert.strictEqual(deleted.status, 303);
+    assert.strictEqual(deleted.headers.location || (deleted.headers.get && deleted.headers.get('location')), '/streams?deleted=1');
+    assert.strictEqual((await api.rt.store.definitions.get(def.id)).state, 'archived');
+    assert.ok((await api.rt.store.definitions.resolveIngestKey(key2, 'rtmp')).error, 'its key stops working');
+    assert.match((await request(api.base, 'GET', '/streams?deleted=1', { cookie })).text, /Deleted\./);
     await api.close();
 });
 
