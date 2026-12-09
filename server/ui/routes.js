@@ -277,7 +277,7 @@ ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p
         const list = await store.definitions.list({ owner_subject: req.caller.subject });
         page(req, res, {
             title: 'Streams', canonicalPath: '/streams',
-            body: `${kit.pageHead({ title: 'Streams', icon: 'live', back: { href: '/', label: 'Home' }, lede: 'Set up once. Send your next stream everywhere.', actions: [{ href: '#new-stream', icon: 'plus', label: 'New stream' }] })}${list.length ? await streamTable(list) : cards.emptyStreams()}
+            body: `${kit.pageHead({ title: 'Streams', icon: 'live', back: { href: '/', label: 'Home' }, lede: 'Set up once. Send your next stream everywhere.', actions: [{ href: '#new-stream', icon: 'plus', label: 'New stream' }] })}${req.query.deleted ? '<div class="flash" role="status">Deleted. Its ingest keys no longer work.</div>' : ''}${list.length ? await streamTable(list) : cards.emptyStreams()}
 <div class="card" id="new-stream"><h2 class="ovk-titled">${kit.icon('plus', { cls: 'ovk-heading-icon' })}New stream</h2>${form(req, '/streams', `
 <label>Title</label><input type="text" name="title" maxlength="140" required>
 ${whereItGoes(null)}
@@ -400,7 +400,8 @@ ${whereItGoes(d.record_to)}
 <div class="ore-live-only"><label>Playback</label><select name="playback_visibility">${['public', 'unlisted', 'private'].map(m => `<option${d.playback_visibility === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div>
 <div><label>State</label><select name="state">${['active', 'disabled'].map(m => `<option${d.state === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div></div>
 <label class="ore-live-only"><input type="checkbox" name="mirror_to_live" value="1"${d.mirror_to_live ? ' checked' : ''}> Show it live on my OpenVibe Live channel too</label>
-<button type="submit">Save</button>`)}</div>
+<button type="submit">Save</button>`)}
+${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Delete this stream</button>', { cls: 'ore-delete', confirm: 'Delete this stream? Its ingest keys stop working at once. Recordings already on OpenVibe.Video stay there.' })}</div>
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Sessions</h2>${await sessionTable(sessions)}`,
         });
     });
@@ -463,6 +464,15 @@ ${whereItGoes(d.record_to)}
             if (!r.linked) return res.redirect(303, `/streams/${d.id}?live=${encodeURIComponent(r.code)}`);
         }
         res.redirect(303, `/streams/${d.id}`);
+    });
+
+    // Delete (12-09, Codex's walk: a stream could be disabled but never removed): the same archive as DELETE /api/v1/streams/:id.
+    // Its keys are revoked at once; a live stream is refused until its session ends.
+    post('/streams/:id/delete', async (req, res) => {
+        const d = await ownDefinition(req, res, req.params.id);
+        if (!d) return;
+        await store.definitions.archive(d.id);
+        res.redirect(303, '/streams?deleted=1');
     });
 
     post('/streams/:id/rotate', async (req, res) => {
