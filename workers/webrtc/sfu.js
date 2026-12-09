@@ -264,6 +264,12 @@ function createSfu({ config, log = console }) {
         }
     }
 
+    /** A viewer whose picture froze asks for a keyframe (Live's ov-viewer-health ladder, step 1). → { asked, throttled } */
+    function requestViewerKeyframes(sessionId, peerId, opts = {}) {
+        const r = room(sessionId);
+        return r ? viewerKeyframes(r.consumers, peerId, opts) : { asked: 0, throttled: 0 };
+    }
+
     function closeSession(sessionId) {
         const r = routers.get(sessionId);
         if (!r) return;
@@ -286,7 +292,7 @@ function createSfu({ config, log = console }) {
         createTransport, connectTransport, restartIce, produce, consume,
         createPlainConsumer, closePlainConsumer,
         findProducerByKind, hasProducers, getProducers, getViewerCount,
-        closePeer, closeSession, closeAll,
+        closePeer, requestViewerKeyframes, closeSession, closeAll,
     };
 }
 
@@ -313,4 +319,23 @@ function egressCodec(routerCodecs, kind, producerMime = null) {
     return out;
 }
 
-module.exports = { createSfu, egressCodec };
+/**
+ * Asks each of one viewer's video consumers for a keyframe, at most once every minGapMs per consumer (the player asks
+ * every 2 s while its picture stays frozen). consumers: the room's Map of { consumer, peerId }. → { asked, throttled }
+ */
+const keyframeAsks = new WeakMap();
+function viewerKeyframes(consumers, peerId, { now = Date.now(), minGapMs = 2000 } = {}) {
+    let asked = 0, throttled = 0;
+    for (const entry of consumers.values()) {
+        const c = entry && entry.consumer;
+        if (!c || entry.peerId !== peerId || c.closed || c.kind !== 'video') continue;
+        const last = keyframeAsks.get(c) || 0;
+        if (now - last < minGapMs) { throttled++; continue; }
+        keyframeAsks.set(c, now);
+        asked++;
+        Promise.resolve().then(() => c.requestKeyFrame()).catch(() => {});
+    }
+    return { asked, throttled };
+}
+
+module.exports = { createSfu, egressCodec, viewerKeyframes };

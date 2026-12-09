@@ -11,6 +11,10 @@
  *                        sfu-produce | sfu-stop-produce   → the sfu-* replies Live's client expects.
  * Viewer messages:       watch | sfu-viewer-create-transport | sfu-viewer-connect-transport |
  *                        sfu-viewer-consume             → sfu-viewer-ready/…-consumed.
+ *                        sfu-viewer-keyframe | sfu-viewer-restart | sfu-viewer-telemetry: Live's player recovers a
+ *                        frozen picture with them (ov-viewer-health: ask for a keyframe, then a fresh transport). Until
+ *                        12-09 they fell to the default and were dropped: a robot's picture that froze on a phone never
+ *                        came back (the player closed its transport for the restart and no sfu-viewer-ready followed).
  *
  * Admission of the broadcaster uses the same resolveIngestKey/admit path as WHIP and RTMP (it is the
  * caller's `admit` callback). A viewer is keyed by the session's playback id and served by the
@@ -73,6 +77,16 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console }) 
         });
     }
 
+    /** What a viewer gets on watch and after a restart: the router's capabilities and the live producers. */
+    async function sendReady(ws, sessionId) {
+        if (!sfu.hasProducers(sessionId)) { safeSend(ws, { type: 'watch-queued', reason: 'awaiting_source' }, log); return; }
+        safeSend(ws, {
+            type: 'sfu-viewer-ready',
+            rtpCapabilities: await sfu.getRouterCapabilities(sessionId),
+            producers: sfu.getProducers(sessionId).filter(p => !p.paused && p.dtlsState === 'connected' && (p.iceState === 'connected' || p.iceState === 'completed')).map(p => ({ id: p.id, kind: p.kind })),
+        }, log);
+    }
+
     function handleViewer(ws, sessionId) {
         ws.on('message', async (data) => {
             let msg;
@@ -82,15 +96,23 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console }) 
             const peerId = client.peerId;
             try {
                 switch (msg.type) {
-                    case 'watch': {
-                        if (!sfu.hasProducers(sessionId)) { safeSend(ws, { type: 'watch-queued', reason: 'awaiting_source' }, log); break; }
-                        safeSend(ws, {
-                            type: 'sfu-viewer-ready',
-                            rtpCapabilities: await sfu.getRouterCapabilities(sessionId),
-                            producers: sfu.getProducers(sessionId).filter(p => !p.paused && p.dtlsState === 'connected' && (p.iceState === 'connected' || p.iceState === 'completed')).map(p => ({ id: p.id, kind: p.kind })),
-                        }, log);
+                    case 'watch':
+                        await sendReady(ws, sessionId);
                         break;
-                    }
+                    // Step 1 of the player's ladder: the picture froze; the source's encoder is asked for a keyframe.
+                    case 'sfu-viewer-keyframe':
+                        safeSend(ws, { type: 'sfu-keyframe-requested', ...sfu.requestViewerKeyframes(sessionId, peerId) }, log);
+                        break;
+                    // Step 2: the player has closed its receive transport; this viewer's consumers and transports go,
+                    // and a fresh sfu-viewer-ready rebuilds the media session without a reload.
+                    case 'sfu-viewer-restart':
+                        log.log(`[webrtc] viewer ${peerId} on ${sessionId} asked for a fresh transport`);
+                        sfu.closePeer(sessionId, peerId);
+                        await sendReady(ws, sessionId);
+                        break;
+                    // The decoder's numbers every 5 s: taken, nothing to answer.
+                    case 'sfu-viewer-telemetry':
+                        break;
                     case 'sfu-viewer-create-transport': {
                         const t = await sfu.createTransport(sessionId, peerId);
                         safeSend(ws, { type: 'sfu-viewer-transport-created', id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters, iceServers: ice() }, log);
