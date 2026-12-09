@@ -90,6 +90,10 @@ t('forms need the CSRF token; creating a stream shows the key once', async () =>
     // Someone else cannot open it.
     const other = await request(api.base, 'GET', `/streams/${def.id}`, { cookie: `ov_token=${userToken({ subjectId: OTHER })}` });
     assert.strictEqual(other.status, 404);
+    // The owner, 12-09: a not-found page says what happened and offers the ways on, not a bare heading.
+    assert.match(other.text, /Stream not found/);
+    assert.match(other.text, /deleted, or it belongs to another OpenVibe account/);
+    assert.match(other.text, /<a class="ovk-btn ovk-btn--primary" href="\/streams">Your streams<\/a><a class="ovk-btn" href="\/go-live">Go live<\/a>/);
     // Rotation through the form shows the new key once.
     const rotated = await request(api.base, 'POST', `/streams/${def.id}/rotate`, { cookie, form: { grace_seconds: '0', _csrf: csrfFor(token) } });
     const key2 = /(ork_[A-Za-z0-9_-]{43})/.exec(rotated.text)[1];
