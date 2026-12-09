@@ -101,10 +101,34 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
         return false;
     }
 
+    /**
+     * A thing that is not here (the owner, 12-09, on "Stream not found": "improve how error pages are … just improve the
+     * page overall"): what happened in plain words, why it can be, and the ways on from here; the footer sits at the
+     * window's bottom (openvibe-shared 4.385.0).
+     */
+    const GONE = {
+        stream: { title: 'Stream not found', text: 'This stream was deleted, or it belongs to another OpenVibe account. A deleted stream does not come back; its sessions and recordings stay listed under Sessions.', go: [{ href: '/streams', label: 'Your streams', kind: 'primary' }, { href: '/go-live', label: 'Go live' }] },
+        destination: { title: 'Destination not found', text: 'This destination was removed, or its stream belongs to another OpenVibe account.', go: [{ href: '/destinations', label: 'Your destinations', kind: 'primary' }, { href: '/streams', label: 'Your streams' }] },
+        session: { title: 'Session not found', text: 'This session is not one of yours, or its stream was deleted.', go: [{ href: '/sessions', label: 'Your sessions', kind: 'primary' }, { href: '/streams', label: 'Your streams' }] },
+    };
+    function notFound(req, res, what) {
+        const g = GONE[what];
+        const actions = g.go.map((x) => `<a class="ovk-btn${x.kind === 'primary' ? ' ovk-btn--primary' : ''}" href="${x.href}">${x.label}</a>`).join('');
+        // One centred card in the room the page has, the mark above the words, the ways on under them.
+        const body = `<section class="ovr-gone" aria-labelledby="ovr-gone-h" style="display:grid;place-items:center;min-height:min(62vh,560px);padding:24px 0;text-align:center">
+<div style="max-width:520px;display:grid;justify-items:center;gap:12px">
+<span aria-hidden="true" style="display:grid;place-items:center;width:64px;height:64px;border-radius:20px;background:color-mix(in srgb,var(--ovk-accent,#2dd4bf) 14%,transparent);color:var(--ovk-accent,#2dd4bf)">${String(kit.icon('help')).replace('<svg', '<svg style="width:34px;height:34px"')}</span>
+<h1 id="ovr-gone-h" style="margin:4px 0 0">${g.title}</h1>
+<p style="margin:0;color:var(--ovk-muted,#9aa4b2);line-height:1.55">${g.text}</p>
+<p class="ovr-gone-actions" style="display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin:10px 0 0">${actions}</p>
+</div></section>`;
+        return page(req, res, { title: 'Not found', body }, 404);
+    }
+
     async function ownDefinition(req, res, id) {
         const d = await store.definitions.get(id);
         if (!d || d.state === 'archived' || !auth.canAccess(req.caller, d.owner_subject)) {
-            page(req, res, { title: 'Not found', body: kit.pageHead({ title: 'Stream not found', icon: 'help', back: { href: '/streams', label: 'Streams' } }) }, 404);
+            notFound(req, res, 'stream');
             return null;
         }
         return d;
@@ -113,7 +137,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
     async function ownDestination(req, res, id) {
         const dest = await store.outputs.destinationRow(id);
         const d = dest ? await ownDefinition(req, res, dest.definition_id) : null;
-        if (!dest && !res.headersSent) page(req, res, { title: 'Not found', body: kit.pageHead({ title: 'Destination not found', icon: 'help', back: { href: '/', label: 'Home' } }) }, 404);
+        if (!dest && !res.headersSent) notFound(req, res, 'destination');
         return d ? { dest, definition: d } : null;
     }
 
@@ -554,7 +578,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         if (!needUser(req, res)) return;
         const s = await store.sessions.get(req.params.id);
         const d = s ? await store.definitions.row(s.definition_id) : null;
-        if (!s || !d || !auth.canAccess(req.caller, d.owner_subject)) return page(req, res, { title: 'Not found', body: kit.pageHead({ title: 'Session not found', icon: 'help', back: { href: '/', label: 'Home' } }) }, 404);
+        if (!s || !d || !auth.canAccess(req.caller, d.owner_subject)) return notFound(req, res, 'session');
         const outputs = await store.outputs.outputsOfSession(s.id);
         const rec = await store.recordings.bySession(s.id);
         const pb = await store.sessions.playback(s);
@@ -578,7 +602,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     post('/sessions/:id/end', async (req, res) => {
         const s = await store.sessions.get(req.params.id);
         const d = s ? await store.definitions.row(s.definition_id) : null;
-        if (!s || !d || !auth.canAccess(req.caller, d.owner_subject)) return page(req, res, { title: 'Not found', body: kit.pageHead({ title: 'Session not found', icon: 'help', back: { href: '/', label: 'Home' } }) }, 404);
+        if (!s || !d || !auth.canAccess(req.caller, d.owner_subject)) return notFound(req, res, 'session');
         await store.sessions.requestEnd(s.id, req.caller.subject);
         return res.redirect(303, `/sessions/${s.id}`);
     });
