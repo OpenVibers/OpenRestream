@@ -53,7 +53,7 @@ t('the UI works without JavaScript: landing, sign-in prompt, streams', async () 
     api = await bootApi();
     const home = await request(api.base, 'GET', '/');
     assert.strictEqual(home.status, 200);
-    assert.match(home.text, /OpenRestream/);
+    assert.match(home.text, /OpenRe\.Stream/);
     assert.match(home.text, /theme-loader\.js/);
     // The first HTML carries the site navigation inside the mount (the browser navbar replaces it on boot).
     const serverNav = /<div id="navbar-mount"><nav[^>]*data-ov-server-nav="true"[\s\S]*?<\/nav><\/div>/.exec(home.text);

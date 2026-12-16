@@ -16,7 +16,7 @@ const { linkHeaderTags } = require('openvibe-shared/agent-layer');
  * signed-in owner pages (/streams, /sessions, …) stay noindex and get neither an image nor JSON-LD.
  */
 const NETWORK_URL = 'https://openvibe.network';
-const SITE = 'OpenRestream';
+const SITE = 'OpenRe.Stream';
 
 function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -144,7 +144,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 
 `;
 
-const DESCRIPTION = 'OpenRestream: go live once from OBS and restream to Twitch, YouTube, Kick and any RTMP or SRT server at once, with OpenVibe Live on by default.';
+const DESCRIPTION = 'OpenRe.Stream: go live once from OBS and restream to Twitch, YouTube, Kick and any RTMP or SRT server at once, with OpenVibe Live on by default.';
 
 function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,nofollow', config, description = DESCRIPTION, styles = [], jsonLd = null }) {
     // A title that already names the site is not suffixed again ("What shipped on OpenRestream · OpenRestream").

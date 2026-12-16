@@ -14,7 +14,7 @@ function renderNotFound({ config }) {
         body: `<h1>Page not found</h1>
 <p>There is no page at this address on ${esc(host)}. The link may be old or mistyped.</p>
 <ul class="nf-links">
-<li><a href="/">OpenRestream home</a></li>
+<li><a href="/">OpenRe.Stream home</a></li>
 <li><a href="/streams">Streams</a></li>
 <li><a href="/sessions">Sessions</a></li>
 </ul>`,

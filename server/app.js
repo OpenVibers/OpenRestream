@@ -63,7 +63,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     const legal = require('openvibe-shared/legal');
     app.get(legal.PATHS, legal.handler({
         "host": "openre.stream",
-        "name": "OpenRestream",
+        "name": "OpenRe.Stream",
         "id": "openre",
         "service": "openre",
         "profile": "service",
