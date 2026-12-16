@@ -41,11 +41,11 @@ const FRONT_PAGE_DESCRIPTION = 'Go live once from OBS and restream to Twitch, Yo
 
 // The front page's questions, answered from what OpenRestream does today (README): shown as a list and as FAQPage JSON-LD.
 const FRONT_FAQ = [
-    { q: 'Is OpenRestream free?', a: 'Yes. Any OpenVibe account can restream from the first minute, with no follower, subscriber or eligibility minimum. The code is open source (AGPL-3.0).' },
+    { q: 'Is OpenRe.Stream free?', a: 'Yes. Any OpenVibe account can restream from the first minute, with no follower, subscriber or eligibility minimum. The code is open source (AGPL-3.0).' },
     { q: 'Which platforms can I stream to?', a: 'Any platform that takes RTMP, RTMPS or SRT: Twitch, YouTube, Kick and others. Add each destination\'s server and key once; every destination has its own health, logs and retries.' },
-    { q: 'Does OpenRestream re-encode my stream?', a: 'Not for a stream sent from OBS or another RTMP encoder: it is copied to every destination as it arrives, so each platform gets the quality you sent.' },
+    { q: 'Does OpenRe.Stream re-encode my stream?', a: 'Not for a stream sent from OBS or another RTMP encoder: it is copied to every destination as it arrives, so each platform gets the quality you sent.' },
     { q: 'Can I go live without OBS?', a: 'Yes. On OpenVibe.Live you can go live from your browser, with nothing to install and no follower minimum.' },
-    { q: 'Are my keys safe?', a: 'Your OpenRestream stream key is shown once and stored only as a hash; rotate it any time. Destination keys and SRT passphrases are encrypted (AES-256-GCM), the API only ever shows their last four characters, and logged command lines are redacted.' },
+    { q: 'Are my keys safe?', a: 'Your OpenRe.Stream stream key is shown once and stored only as a hash; rotate it any time. Destination keys and SRT passphrases are encrypted (AES-256-GCM), the API only ever shows their last four characters, and logged command lines are redacted.' },
     { q: 'Does my stream also appear on OpenVibe Live?', a: 'By default, yes: every stream also goes live on your openvibe.live channel with chat, clips and VODs. Switch it off for any stream.' },
 ];
 
@@ -88,7 +88,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
         if (req.caller.kind === 'user' && req.caller.subject) return true;
         page(req, res, {
             title: 'Sign in', canonicalPath: req.path,
-            body: `${kit.pageHead({ title: 'Sign in', icon: 'user', back: { href: '/', label: 'Home' } })}${about ? `<p>${esc(about)}</p>` : ''}<p>OpenRestream uses your OpenVibe account.</p><p><a class="sc-btn sc-primary" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}">Sign in with OpenVibe</a></p>`,
+            body: `${kit.pageHead({ title: 'Sign in', icon: 'user', back: { href: '/', label: 'Home' } })}${about ? `<p>${esc(about)}</p>` : ''}<p>OpenRe.Stream uses your OpenVibe account.</p><p><a class="sc-btn sc-primary" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}">Sign in with OpenVibe</a></p>`,
         }, about ? 200 : 401);
         return false;
     }
@@ -154,7 +154,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
     // ── Pages ─────────────────────────────────────────────────
 
     // What shipped on OpenRestream: the shared update log every OpenVibe site has.
-    router.get('/updates', (req, res) => page(req, res, { canonicalPath: '/updates', robots: 'index,follow', title: 'What shipped on OpenRestream', body: frame.updatesBody({ service: 'openre', siteName: 'OpenRestream' }) + `<script src="${ovServe.url('shipped.js')}" defer></script>` }));
+    router.get('/updates', (req, res) => page(req, res, { canonicalPath: '/updates', robots: 'index,follow', title: 'What shipped on OpenRe.Stream', body: frame.updatesBody({ service: 'openre', siteName: 'OpenRe.Stream' }) + `<script src="${ovServe.url('shipped.js')}" defer></script>` }));
     // The front page's real figures, read at most once a minute: streams set up, destinations by platform, sessions run
     // and the ones live now. A figure that is 0 is not shown, and a failed read shows none.
     let figuresCache = { at: 0, value: null };
@@ -181,12 +181,12 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
             canonicalPath: '/', robots: 'index,follow', styles: [showcase.STYLESHEET],
             description: FRONT_PAGE_DESCRIPTION,
             // Structured data for the front page only: the site is a web application (openre.stream).
-            jsonLd: [seo.jsonLd.website({ name: 'OpenRestream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION }), seo.jsonLd.softwareApp({
-                name: 'OpenRestream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION, category: 'MultimediaApplication',
+            jsonLd: [seo.jsonLd.website({ name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION }), seo.jsonLd.softwareApp({
+                name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION, category: 'MultimediaApplication',
             }), seo.jsonLd.faq(FRONT_FAQ)],
             body: `${frontPage(config, f)}
 ${signedIn ? kit.section({ title: 'Your streams', icon: 'live', actions: [kit.button({ href: '/streams', label: 'Manage streams', icon: 'gear', kind: 'quiet' })], body: mine.length ? await streamTable(mine) : cards.emptyStreams() }) : '<p><a href="/auth/login?next=/streams">Sign in with OpenVibe</a> to manage your streams.</p>'}
-${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRestream' })}`,
+${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' })}`,
         });
     });
 
@@ -240,11 +240,11 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRestream' }
         const flow = `<div class="ore-flow" role="group" aria-label="Try it: switch platforms on and off">
 <div class="ore-src"><span class="ore-src-dot" aria-hidden="true"></span><b>Your stream</b><small>OBS, any encoder, or your browser</small></div>
 <span class="ore-trunk" aria-hidden="true"></span>
-<div class="ore-hub"><span class="ore-hub-ring" aria-hidden="true"></span><b>OpenRestream</b></div>
+<div class="ore-hub"><span class="ore-hub-ring" aria-hidden="true"></span><b>OpenRe.Stream</b></div>
 <ul class="ore-dests">${dests}<li class="ore-dest ore-dest-own" style="--c:var(--accent,#3b82f6);--i:${PLATFORMS.length}"><label><input type="checkbox" class="ore-dest-in" checked><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark ore-dest-ov" aria-hidden="true">OV</span><span class="ore-dest-name">OpenVibe</span><span class="ore-switch" aria-hidden="true"></span></label></li></ul>
 <p class="ore-total" aria-live="polite">Live on <span class="ore-n"></span> places at once</p>
 </div>`;
-        const hero = `<section class="ore-hero" aria-label="OpenRestream">
+        const hero = `<section class="ore-hero" aria-label="OpenRe.Stream">
 <div class="ore-hero-copy">
 <p class="ore-eyebrow">Open restreaming · free · no follower minimum</p>
 ${kit.pageHead({ title: 'Go live once. Stream everywhere.', icon: 'live', lede: 'Send one stream from OBS or your browser to Twitch, YouTube, Kick and any RTMP or SRT server at once. Your OpenVibe Live channel comes with it.' })}
@@ -257,7 +257,7 @@ ${flow}
 </section>
 ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.map(([v, d]) => `<div><dt>${n(v)}</dt><dd>${esc(d)}</dd></div>`).join('')}</dl>` : ''}`;
         const content = hero + showcase.features({
-            title: 'What OpenRestream does',
+            title: 'What OpenRe.Stream does',
             items: [
                 { icon: 'ov:live', title: 'One stream, every platform', text: 'Twitch, YouTube, Kick and any RTMP, RTMPS or SRT server at once. Each destination has its own health, logs and retries.' },
                 { icon: 'ov:stream', title: 'OpenVibe Live on by default', text: 'Every stream also goes live on your openvibe.live channel, with chat, clips and VODs. Switch it off for any stream.' },
@@ -286,7 +286,7 @@ ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.
         }) + `<section class="sc-sec ore-faq" aria-labelledby="ore-faq-h"><h2 id="ore-faq-h" class="ovk-titled">${kit.icon('help', { cls: 'ovk-heading-icon' })}Questions</h2>
 ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('\n')}
 </section>`;
-        return content.replace(/<h2([^>]*)>(What OpenRestream does|Where it can stream|Restream with OBS|OBS settings)<\/h2>/g, (_, attrs, title) => `<h2${attrs} class="ovk-titled">${kit.icon('live', { cls: 'ovk-heading-icon' })}${title}</h2>`);
+        return content.replace(/<h2([^>]*)>(What OpenRe\.Stream does|Where it can stream|Restream with OBS|OBS settings)<\/h2>/g, (_, attrs, title) => `<h2${attrs} class="ovk-titled">${kit.icon('live', { cls: 'ovk-heading-icon' })}${title}</h2>`);
     }
 
     async function streamTable(list) {
@@ -344,7 +344,7 @@ ${option('videos', 'Record only, to my videos', `Nothing goes live. Each session
         page(req, res, {
             title: heading, canonicalPath: `/streams/${definition.id}`,
             body: `${kit.pageHead({ title: heading, icon: 'key', back: { href: '/streams', label: 'Streams' } })}
-<div class="card"><p><strong>Copy the key now.</strong> OpenRestream stores only a hash of it; this page is the only time it is shown.</p>
+<div class="card"><p><strong>Copy the key now.</strong> OpenRe.Stream stores only a hash of it; this page is the only time it is shown.</p>
 <label>Server (OBS: Settings → Stream → Custom)</label><code class="secret">${esc(ep.rtmp ? ep.rtmp.url : '')}</code>
 <label>Stream key</label><code class="secret">${esc(key.key)}</code></div>
 ${liveNote(live)}${recordNote(definition)}
@@ -373,7 +373,7 @@ ${liveNote(live)}${recordNote(definition)}
         page(req, res, { title: 'Destinations', canonicalPath: '/destinations', body: kit.pageHead({ title: 'Destinations', icon: 'link', back: { href: '/', label: 'Home' }, lede: 'Every place your streams go.', actions: [{ href: '/streams', icon: 'plus', label: 'Add a destination' }] }) + (rows.length ? kit.list(rows) : kit.empty({ icon: 'link', title: 'Choose your destinations', text: 'Open a stream to connect Twitch, YouTube, Kick or your own server.', action: { href: '/streams', icon: 'plus', label: 'Choose a stream' } })) });
     });
     router.get('/go-live', async (req, res) => {
-        if (!needUser(req, res, 'Go live once and reach every place at the same time: OpenRestream sends your stream from OBS or your browser to YouTube, Twitch, Kick and any RTMP server you add.')) return;
+        if (!needUser(req, res, 'Go live once and reach every place at the same time: OpenRe.Stream sends your stream from OBS or your browser to YouTube, Twitch, Kick and any RTMP server you add.')) return;
         const definitions = await store.definitions.list({ owner_subject: req.caller.subject });
         page(req, res, { title: 'Go live', canonicalPath: '/go-live', body: kit.pageHead({ title: 'Go live', icon: 'live', back: { href: '/', label: 'Home' }, lede: 'Choose your encoder, check your destinations and start broadcasting.' }) + kit.section({ title: 'From your browser', icon: 'video', body: kit.empty({ icon: 'video', text: 'Use your camera or share your screen on OpenVibe Live.', action: { href: config.liveUrl + '/broadcast', icon: 'live', label: 'Open the studio' } }) }) + kit.section({ title: 'From OBS or an encoder', icon: 'live', body: definitions.length ? await streamTable(definitions) : cards.emptyStreams() }) });
     });

@@ -54,16 +54,16 @@ t('llms.txt is plain text, leads with open restreaming (OpenVibe Live on by defa
         const r = await request(api.base, 'GET', '/llms.txt');
         assert.strictEqual(r.status, 200);
         assert.match(r.headers.get('content-type'), /^text\/plain/);
-        assert.ok(r.text.startsWith('# OpenRestream\n'), 'starts with the site heading');
+        assert.ok(r.text.startsWith('# OpenRe.Stream\n'), 'starts with the site heading');
         const lead = r.text.split('\n').slice(0, 4).join(' ');
-        assert.match(lead, /OpenRestream \(openre\.stream\) is an open restreaming platform/, 'open restreaming leads');
+        assert.match(lead, /OpenRe\.Stream \(openre\.stream\) is an open restreaming platform/, 'open restreaming leads');
         assert.match(lead, /OpenVibe Live channel on by default/);
         assert.match(lead, /go live from their browser on OpenVibe\.Live/, 'browser go-live is still named, where it runs');
         // Only the RTMP ingest and restream workers run in production: WHIP and JSMPEG are ported, not served yet.
         assert.match(r.text, /WHIP \(RFC 9725\) to https:\/\/ingest\.openre\.stream\/whip\/<ingest key>, open to browsers/);
         assert.doesNotMatch(r.text, /do not run in production yet/, 'the workers run');
         // AGT-5: own pages at their Markdown twins, other sites and files as they are, ## Optional last.
-        assert.match(r.text, /\[OpenRestream home\]\(https?:\/\/[^)]*\/index\.md\)/);
+        assert.match(r.text, /\[OpenRe\.Stream home\]\(https?:\/\/[^)]*\/index\.md\)/);
         assert.match(r.text, /\[What shipped\]\(https?:\/\/[^)]*\/updates\.md\)/);
         assert.ok(r.text.includes('(https://github.com/OpenVibers/OpenRestream)'));
         assert.match(r.text, /\(https?:\/\/[^)]*\/sitemap\.xml\)/);
@@ -79,10 +79,10 @@ t('llms-full.txt (SEO-33): the site in full, from the same descriptor as llms.tx
         const r = await request(api.base, 'GET', '/llms-full.txt');
         assert.strictEqual(r.status, 200);
         assert.match(r.headers.get('content-type'), /^text\/plain/);
-        assert.ok(r.text.startsWith('# OpenRestream\n'));
+        assert.ok(r.text.startsWith('# OpenRe.Stream\n'));
         assert.ok(r.text.length > 500, `${r.text.length} characters`);
-        assert.match(r.text, /## About\n\n### OpenRestream\n/);
-        assert.match(r.text, /OpenRestream is also the ingest and restream engine of the OpenVibe network/, 'the details, joined as lines');
+        assert.match(r.text, /## About\n\n### OpenRe\.Stream\n/);
+        assert.match(r.text, /OpenRe\.Stream is also the ingest and restream engine of the OpenVibe network/, 'the details, joined as lines');
     } finally {
         await api.close();
     }
@@ -91,7 +91,7 @@ t('llms-full.txt (SEO-33): the site in full, from the same descriptor as llms.tx
 t('the twins llms.txt links answer Markdown, headed like their pages', async () => {
     const api = await bootApi({ env: { BASE_URL: 'https://openre.stream' } });
     try {
-        for (const [path, heading] of [['/index.md', /# Go live once\.\s+Stream everywhere\./], ['/updates.md', /# What shipped on OpenRestream/]]) {
+        for (const [path, heading] of [['/index.md', /# Go live once\.\s+Stream everywhere\./], ['/updates.md', /# What shipped on OpenRe\.Stream/]]) {
             const r = await request(api.base, 'GET', path, { headers: { Accept: 'text/html' } });
             assert.strictEqual(r.status, 200, `${path} answers 200`);
             assert.match(r.headers.get('content-type'), /^text\/markdown/, `${path} is Markdown`);
@@ -132,7 +132,7 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         const types = [...r.text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])['@type']);
         assert.ok(types.includes('WebSite') && types.includes('FAQPage'), `the site and the questions as structured data: ${types}`);
         assert.ok(r.text.includes('id="destinations"') && r.text.includes('Any RTMP, RTMPS or SRT server'), 'where it can stream');
-        assert.match(r.text, /<title>OpenRestream — go live once, stream everywhere<\/title>/);
+        assert.match(r.text, /<title>OpenRe\.Stream — go live once, stream everywhere<\/title>/);
         assert.match(r.text, /OpenVibe Live on by default/);
         assert.ok(r.text.includes(`href="${api.config.liveUrl}"`), 'browser go-live opens OpenVibe.Live, where it runs today');
         assert.match(r.text, /Going live from a browser happens on OpenVibe\.Live for now/);
@@ -145,14 +145,14 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         assert.ok(r.text.includes('main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right:0}'));
         assert.strictEqual((r.text.match(/<h1[ >]/g) || []).length, 1, 'one h1');
         // The SEO head (openvibe-shared/seo): the front page is shareable and machine-readable.
-        assert.match(r.text, /<meta property="og:title" content="OpenRestream — go live once, stream everywhere">/);
+        assert.match(r.text, /<meta property="og:title" content="OpenRe\.Stream — go live once, stream everywhere">/);
         assert.match(r.text, /<meta name="twitter:card" content="summary_large_image">/);
         assert.match(r.text, /<meta property="og:image" content="https:\/\/openre\.stream\/shared\/social\/openre\.jpg\?v=[0-9a-f]{12}">/);
         const blocks = [...r.text.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1]));
         assert.ok(blocks.length, 'JSON-LD is present');
         const app = blocks.find((x) => x['@type'] === 'WebApplication') || {};
         assert.strictEqual(app['@type'], 'WebApplication');
-        assert.strictEqual(app.name, 'OpenRestream');
+        assert.strictEqual(app.name, 'OpenRe.Stream');
         assert.strictEqual(app.applicationCategory, 'MultimediaApplication');
         // The questions, as a visible list and as FAQPage JSON-LD; the OBS settings name the ingest server.
         const all = [...r.text.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1]));

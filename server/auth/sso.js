@@ -21,7 +21,7 @@ const HINT = 'ov_sso_hint';
 const STATE = 'ov_oauth_state';
 const VERIFIER = 'ov_oauth_verifier';
 const NEXT = 'ov_oauth_next';
-const SITE_NAME = 'OpenRestream';
+const SITE_NAME = 'OpenRe.Stream';
 
 /** Compare two strings in constant time (the state must match the browser that started the flow). */
 function sameString(a, b) {
@@ -111,8 +111,8 @@ function createSsoRoutes({ config, auth, fetchImpl = globalThis.fetch }) {
             return res.redirect(next);
         } catch (err) {
             if (err.status === 401 || err.error === 'invalid_client' || err.error === 'unauthorized_client') {
-                console.error(`[OpenRestream] the Network refuses this site's OAuth client (${err.error || err.status}): check OV_OAUTH_CLIENT_ID / OV_OAUTH_CLIENT_SECRET`);
-                return failed(500, 'Sign-in isn\'t working on OpenRestream right now', 'This is a problem on our side, not with your account, and it has been logged. Please try again a little later.');
+                console.error(`[OpenRe.Stream] the Network refuses this site's OAuth client (${err.error || err.status}): check OV_OAUTH_CLIENT_ID / OV_OAUTH_CLIENT_SECRET`);
+                return failed(500, 'Sign-in isn\'t working on OpenRe.Stream right now', 'This is a problem on our side, not with your account, and it has been logged. Please try again a little later.');
             }
             if (err.status && err.status < 500) {
                 return failed(400, 'Sign-in didn\'t finish', 'OpenVibe.Network did not accept that sign-in code. Start it again; your account is fine.');

@@ -7,7 +7,7 @@
 // 11-03 (SEO-3): this site serves /openapi.json now (the contracts' document for it), so it is named below.
 module.exports = {
     id: 'openre',
-    name: 'OpenRestream',
+    name: 'OpenRe.Stream',
     purpose: 'Send one stream from OBS or any RTMP encoder and restream it to Twitch, YouTube, Kick and any RTMP, RTMPS or SRT server at once, with the person\'s OpenVibe Live channel on by default; free and open source, with no follower minimum.',
     home: 'https://openre.stream',
     site: 'openre.stream',
