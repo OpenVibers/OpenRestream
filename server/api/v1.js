@@ -17,6 +17,9 @@
  *   POST   /api/v1/destinations/:id/test        openre.output.write    URL rules + DNS + TCP reachability
  *   POST   /api/v1/destinations/:id/start|stop  openre.output.write    for the stream's live session
  *   GET    /api/v1/destinations/:id/logs        openre.output.read
+ *   GET    /api/v1/streams/:id/destination-viewers openre.session.read (services only) per-active-destination
+ *                                  live viewer counts from the platforms ({platform, viewers, at};
+ *                                  viewers:null with a reason when the platform cannot answer)
  *   GET    /api/v1/sessions                     openre.session.read    ?stream_id=&state=open|live|ended|failed
  *   GET    /api/v1/sessions/:id                 openre.session.read    session + transitions + outputs + recording
  *   GET    /api/v1/sessions/:id/playback        openre.session.read    playback descriptor
@@ -33,11 +36,13 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { createDestinationViewers } = require('../destination-viewers');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
 function createV1Router({ rt, auth, liveLink = null }) {
     const { store, config } = rt;
+    const destinationViewers = createDestinationViewers({ fetchImpl: rt.fetchImpl || null });
     const router = express.Router();
     const guard = auth.guard;
 
@@ -277,6 +282,25 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.get('/destinations/:id/logs', guard('openre.output.read'), handle(async (req, res) => {
         const dest = await loadDestination(req, res, req.params.id);
         if (dest) res.json({ logs: (await store.outputs.logsOfDestination(dest.id, Math.min(Number(req.query.limit) || 100, 500))).map(l => ({ ...l, at: iso(l.at) })) });
+    }));
+
+    // ── Destination viewers (12-16, the owner: viewers by destination) ──
+    // Services only, like the taps: the counts name no person (a total and the busiest channel's own number),
+    // and the platform call is this service's to make and cache once for every caller.
+
+    router.get('/streams/:id/destination-viewers', guard('openre.session.read'), handle(async (req, res) => {
+        if (req.caller.kind !== 'service') return fail(req, res, 403, 'capability.denied', 'services only');
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        const session = (await store.sessions.openFor(d.id))[0] || null;
+        if (!session) return res.json({ stream_id: d.id, live: false, destinations: [] });
+        const outs = (await store.outputs.outputsOfSession(session.id)).filter(o => o.desired === 'run');
+        const destinations = [];
+        for (const o of outs) {
+            const dest = await store.outputs.destinationRow(o.destination_id);
+            if (dest) destinations.push(await destinationViewers.viewersFor(dest));
+        }
+        res.json({ stream_id: d.id, session_id: session.id, live: session.state === 'live', destinations });
     }));
 
     // ── Sessions ──────────────────────────────────────────────

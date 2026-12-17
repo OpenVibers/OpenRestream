@@ -45,7 +45,7 @@ async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImp
     const events = createEvents({ config, db, fetchImpl, now: () => clock.now(), log });
     const box = createBox({ key: config.secretsKey, previous: config.secretsKeyPrevious });
     const store = createStore({ db, config, events, clock, box, log, fetchImpl });
-    return { db, events, box, store, clock, config };
+    return { db, events, box, store, clock, config, fetchImpl };
 }
 
 module.exports = { openRuntime, createStore, serializable };
