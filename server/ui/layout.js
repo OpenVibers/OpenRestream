@@ -115,7 +115,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .nf-links a{display:inline-block;padding:9px 16px;border-radius:999px;border:1px solid var(--ore-line);background:var(--ore-panel);color:var(--ore-text);text-decoration:none;font-weight:600}
 .ore .nf-links a:hover,.ore .nf-links a:focus-visible{border-color:var(--ore-accent);outline:0}
 .ore form:has(input[name=record_to][value=videos]:checked) .ore-live-only{display:none}
-.ore .ovk-page-head h1{margin:0}.ore .ovk-page-head a,.ore .ovk-btn,.ore .ovk-icon-btn{color:inherit;text-decoration:none}
+.ore .ovk-page-head h1{margin:0}.ore .ovk-page-lede{margin-left:56px}.ore .ovk-page-head a,.ore .ovk-btn,.ore .ovk-icon-btn{color:inherit;text-decoration:none}
 .ore .ovk-btn--primary{color:var(--on-accent-strong,#fff)}
 .ore-session-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:16px}
 .ore-session-card{padding:20px;background:var(--ore-panel);border:1px solid var(--ore-line);border-radius:20px;min-width:0}
@@ -127,7 +127,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-platform{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border-radius:999px;background:var(--bg-secondary);padding:6px 10px;font-size:.85rem}
 .ore-platform svg{width:20px;height:20px;flex:none}
 :root[data-theme-mode="light"] .ore-dest[style*="--c:#E7E9EA"] .ore-dest-mark,
-:root[data-theme-mode="light"] .ore-logos li[style*="--c:#E7E9EA"] { color: #111; }
+:root[data-theme-mode="light"] .ore-logos li[style*="--c:#E7E9EA"] { color: #111; } :root[data-theme-mode="light"] .ore-logos li[style*="--c:#53FC18"], :root[data-theme-mode="light"] .ore-dest[style*="--c:#53FC18"] .ore-dest-mark { color: #111; } #ov-footer .ovf-col a { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 :root[data-theme-mode="light"] .ore-platform svg path[fill="#fff"],
 :root[data-theme-mode="light"] .ore-platform svg path[fill="#ffffff"],
 :root[data-theme-mode="light"] .ore-platform svg path[fill="white"],
@@ -178,11 +178,17 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
             { label: 'Streams', href: '/streams', icon: 'fa-tower-broadcast' },
             { label: 'Sessions', href: '/sessions', icon: 'fa-clock-rotate-left' },
             // Its word in the phone app bar (12-13, Codex's note #724: "Destinati…" at 390 px); the name stays Destinations.
-            { label: 'Destinations', short: 'Destinations', href: '/destinations', icon: 'fa-satellite-dish' },
+            { label: 'Destinations', short: 'Outputs', href: '/destinations', icon: 'fa-satellite-dish' },
             { label: 'Go live', href: '/go-live', icon: 'fa-circle-play' },
             { label: 'You', href: '/settings', icon: 'fa-user' },
         ],
-        appBar: true,
+        appBar: [
+            { label: 'Home', href: '/', icon: 'fa-house' },
+            { label: 'Streams', href: '/streams', icon: 'fa-tower-broadcast' },
+            { label: 'Destinations', short: 'Outputs', href: '/destinations', icon: 'fa-satellite-dish' },
+            { label: 'Go live', href: '/go-live', icon: 'fa-circle-play' },
+            { label: 'You', href: '/settings', icon: 'fa-user' },
+        ],
         sessionUrl: '/auth/me',
         silentLogin: '/auth/login?silent=1&next={url}',
         loginUrl: `/auth/login?next=${encodeURIComponent(canonicalPath)}`,
