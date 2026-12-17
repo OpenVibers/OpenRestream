@@ -126,6 +126,12 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-session-destinations{display:flex;gap:8px;overflow:auto;position:relative;padding-bottom:8px}
 .ore-platform{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border-radius:999px;background:var(--bg-secondary);padding:6px 10px;font-size:.85rem}
 .ore-platform svg{width:20px;height:20px;flex:none}
+:root[data-theme-mode="light"] .ore-dest[style*="--c:#E7E9EA"] .ore-dest-mark,
+:root[data-theme-mode="light"] .ore-logos li[style*="--c:#E7E9EA"] { color: #111; }
+:root[data-theme-mode="light"] .ore-platform svg path[fill="#fff"],
+:root[data-theme-mode="light"] .ore-platform svg path[fill="#ffffff"],
+:root[data-theme-mode="light"] .ore-platform svg path[fill="white"],
+:root[data-theme-mode="light"] .ore-platform svg text[fill="currentColor"] { fill: #111 !important; }
 .ore-session-actions{display:flex;justify-content:flex-end;margin-top:12px}
 .ore-scope{display:flex;width:fit-content;gap:4px;padding:4px;border-radius:999px;background:var(--bg-secondary);border:1px solid var(--ore-line);margin-bottom:20px}
 .ore-scope a{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:90px;border-radius:999px;color:var(--ore-muted);text-decoration:none}
