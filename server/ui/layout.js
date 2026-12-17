@@ -172,7 +172,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
             { label: 'Streams', href: '/streams', icon: 'fa-tower-broadcast' },
             { label: 'Sessions', href: '/sessions', icon: 'fa-clock-rotate-left' },
             // Its word in the phone app bar (12-13, Codex's note #724: "Destinati…" at 390 px); the name stays Destinations.
-            { label: 'Destinations', short: 'Outputs', href: '/destinations', icon: 'fa-satellite-dish' },
+            { label: 'Destinations', short: 'Destinations', href: '/destinations', icon: 'fa-satellite-dish' },
             { label: 'Go live', href: '/go-live', icon: 'fa-circle-play' },
             { label: 'You', href: '/settings', icon: 'fa-user' },
         ],
