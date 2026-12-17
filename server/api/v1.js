@@ -298,7 +298,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const destinations = [];
         for (const o of outs) {
             const dest = await store.outputs.destinationRow(o.destination_id);
-            if (dest) destinations.push(await destinationViewers.viewersFor(dest));
+            if (dest) destinations.push(await destinationViewers.viewersFor(dest, session.id));
         }
         res.json({ stream_id: d.id, session_id: session.id, live: session.state === 'live', destinations });
     }));

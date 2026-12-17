@@ -108,5 +108,36 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         assert.strictEqual(searches, beforeSearches + 2, 'after 10 minutes it may search again');
     }
 
+    // ── A broadcast restart within the minute (12-17): nothing carries over ──
+    // The old broadcast had 42 YouTube viewers; the new one (same destination, new session, seconds
+    // later) has 2. Neither the 60 s result cache nor the found-video cache may serve the 42 into it,
+    // and an upstream outage on the new broadcast answers null, never the previous broadcast's count.
+    {
+        let t = 1_700_000_300_000;
+        let searches = 0;
+        let outage = false;
+        const fetch = async (url) => {
+            const u = String(url);
+            if (outage) throw new Error('down');
+            if (u.includes('youtube/v3/search')) { searches++; return json({ items: [{ id: { videoId: searches === 1 ? 'vidOld' : 'vidNew' } }] }); }
+            if (u.includes('youtube/v3/videos')) {
+                const viewers = u.includes('vidOld') ? '42' : '2';
+                return json({ items: [{ snippet: { liveBroadcastContent: 'live' }, liveStreamingDetails: { concurrentViewers: viewers } }] });
+            }
+            throw new Error(`unexpected fetch ${u}`);
+        };
+        const v = createDestinationViewers({ fetchImpl: fetch, env: { YOUTUBE_API_KEY: 'key' }, now: () => t });
+        const dest = { id: 'dst_r1', platform: 'youtube', channel_ref: 'UCabcdefghijklmnopqrst' };
+        assert.strictEqual((await v.viewersFor(dest, 'ses_1')).viewers, 42, 'the first broadcast reads its 42');
+        assert.strictEqual((await v.viewersFor(dest, 'ses_1')).viewers, 42, 'within the broadcast the cache serves');
+        assert.strictEqual(searches, 1, 'one search for the first broadcast');
+        assert.strictEqual((await v.viewersFor(dest, 'ses_2')).viewers, 2, 'a restart seconds later reads the new broadcast (2), never the cached 42 or the old video');
+        assert.strictEqual(searches, 2, 'the new broadcast searched afresh (its video id is not the old broadcast\'s)');
+        outage = true;
+        assert.deepStrictEqual(await v.viewersFor(dest, 'ses_3'),
+            { platform: 'youtube', viewers: null, reason: 'unavailable', at: new Date(t).toISOString() },
+            'an outage on a new broadcast is an honest null, never the previous broadcast\'s count');
+    }
+
     console.log('destination-viewers: ok');
 })().catch((err) => { console.error(err); process.exit(1); });
