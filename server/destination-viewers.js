@@ -8,7 +8,11 @@
  *            TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET; public data, no per-person token involved)
  *   kick     the public channel read (no auth): data.livestream.viewer_count, absent livestream = 0
  *   youtube  Data API v3 with YOUTUBE_API_KEY: search.list (eventType=live) finds the broadcast,
- *            videos.list answers liveStreamingDetails.concurrentViewers (public streams, API key only)
+ *            videos.list answers liveStreamingDetails.concurrentViewers (public streams, API key only).
+ *            Quota: search.list costs 100 units, videos.list 1, against a default 10,000/day — so the
+ *            search runs once per channel (retrying at most every 10 minutes until a broadcast is found),
+ *            the found id is cached and only videos.list polls each minute, and the id is dropped (back
+ *            to the 10-minute search retry) when the video reports itself ended.
  * Without a channel reference, without the platform credentials, or on a custom destination there is no
  * honest number, so the answer is viewers:null with a reason (no_channel / no_credentials /
  * unsupported_platform / unavailable) — never a guessed zero. A platform saying "not live" IS a zero.
@@ -19,7 +23,7 @@
  */
 const CACHE_MS = 60_000;
 const FETCH_TIMEOUT_MS = 5000;
-const YT_VIDEO_CACHE_MS = 15 * 60_000;
+const YT_SEARCH_RETRY_MS = 10 * 60_000;
 
 function createDestinationViewers({ fetchImpl = null, env = process.env, now = () => Date.now() } = {}) {
     const cache = new Map();        // destination id -> { until, value }
@@ -77,26 +81,42 @@ function createDestinationViewers({ fetchImpl = null, env = process.env, now = (
         return v == null ? { viewers: null, reason: 'unavailable' } : { viewers: v };
     }
 
+    // The broadcast id is cached until the video says it ended (pollVideo drops it then); a channel with
+    // nothing live is re-searched at most every YT_SEARCH_RETRY_MS. Search failures are not cached here
+    // (the 60 s result cache above already dampens the retry).
+    async function pollVideo(channelId, videoId, key) {
+        const r = await doFetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet,liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(key)}`);
+        if (!r.ok) return { viewers: null, reason: 'unavailable' };
+        const j = await r.json().catch(() => null);
+        const item = j && Array.isArray(j.items) ? j.items[0] : null;
+        const ended = !item || (item.snippet && item.snippet.liveBroadcastContent !== 'live')
+            || !!(item.liveStreamingDetails && item.liveStreamingDetails.actualEndTime);
+        if (ended) {
+            ytVideo.set(channelId, { videoId: null, until: now() + YT_SEARCH_RETRY_MS });
+            return { viewers: 0 };
+        }
+        const v = num(item.liveStreamingDetails && item.liveStreamingDetails.concurrentViewers);
+        return v == null ? { viewers: null, reason: 'unavailable' } : { viewers: v };
+    }
+
     async function youtube(channelId) {
         const key = env.YOUTUBE_API_KEY;
         if (!key) return { viewers: null, reason: 'no_credentials' };
-        let videoId = null;
         const hit = ytVideo.get(channelId);
-        if (hit && hit.videoId && hit.until > now()) videoId = hit.videoId;
-        else {
-            const r = await doFetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&key=${encodeURIComponent(key)}`);
-            if (!r.ok) return { viewers: null, reason: 'unavailable' };
-            const j = await r.json().catch(() => null);
-            videoId = j && Array.isArray(j.items) && j.items[0] && j.items[0].id ? j.items[0].id.videoId : null;
-            if (videoId) ytVideo.set(channelId, { until: now() + YT_VIDEO_CACHE_MS, videoId });
+        if (hit && hit.until > now()) {
+            if (!hit.videoId) return { viewers: 0 };
+            return await pollVideo(channelId, hit.videoId, key);
         }
-        if (!videoId) return { viewers: 0 };
-        const r = await doFetch(`https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(key)}`);
+        const r = await doFetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&key=${encodeURIComponent(key)}`);
         if (!r.ok) return { viewers: null, reason: 'unavailable' };
         const j = await r.json().catch(() => null);
-        const d = j && Array.isArray(j.items) && j.items[0] ? j.items[0].liveStreamingDetails : null;
-        const v = d ? num(d.concurrentViewers) : null;
-        return v == null ? { viewers: null, reason: 'unavailable' } : { viewers: v };
+        const videoId = j && Array.isArray(j.items) && j.items[0] && j.items[0].id ? j.items[0].id.videoId : null;
+        if (!videoId) {
+            ytVideo.set(channelId, { videoId: null, until: now() + YT_SEARCH_RETRY_MS });
+            return { viewers: 0 };
+        }
+        ytVideo.set(channelId, { videoId, until: Number.POSITIVE_INFINITY });
+        return await pollVideo(channelId, videoId, key);
     }
 
     async function viewersFor(dest) {
