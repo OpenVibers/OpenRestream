@@ -4,7 +4,7 @@
 const assert = require('assert');
 const { validateDestinationUrl, checkResolvedHost, isPrivateAddress } = require('../server/destination-url');
 const ff = require('../workers/restream/ffmpeg-args');
-const { bootApi, request, userToken, suite, OWNER, OTHER } = require('./helpers');
+const { bootApi, request, serviceToken, userToken, suite, OWNER, OTHER } = require('./helpers');
 const { csrfFor } = require('../server/ui/routes');
 
 const t = suite('destinations-ui');
@@ -113,6 +113,48 @@ t('forms need the CSRF token; creating a stream shows the key once', async () =>
     assert.ok((await api.rt.store.definitions.resolveIngestKey(key2, 'rtmp')).error, 'its key stops working');
     assert.match((await request(api.base, 'GET', '/streams?deleted=1', { cookie })).text, /Deleted\./);
     await api.close();
+});
+
+t('destination viewers: channel reference validated; the read is services-only and answers per active destination', async () => {
+    const { newId } = require('../server/ids');
+    const saved = [process.env.TWITCH_CLIENT_ID, process.env.TWITCH_CLIENT_SECRET];
+    delete process.env.TWITCH_CLIENT_ID;
+    delete process.env.TWITCH_CLIENT_SECRET;
+    const api2 = await bootApi();
+    try {
+        const { definition: def } = await api2.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const tw = await api2.rt.store.outputs.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_viewers_1', channel_ref: 'SomeOne' });
+        assert.strictEqual(tw.channel_ref, 'someone', 'a twitch login is stored lowercased');
+        await assert.rejects(
+            api2.rt.store.outputs.createDestination(def.id, { platform: 'kick', server_url: 'rtmps://x.global-contribute.live-video.net', stream_key: 'k', channel_ref: 'bad name!' }),
+            /channel_ref/, 'a malformed kick slug is refused');
+        const kick = await api2.rt.store.outputs.createDestination(def.id, { platform: 'kick', server_url: 'rtmps://x.global-contribute.live-video.net', stream_key: 'k2' });
+        const custom = await api2.rt.store.outputs.createDestination(def.id, { platform: 'custom', server_url: 'rtmp://ingest.example.com/app', stream_key: 'c1' });
+        const svc = serviceToken('live', ['openre.session.read']);
+        const idle = await request(api2.base, 'GET', `/api/v1/streams/${def.id}/destination-viewers`, { token: svc });
+        assert.deepStrictEqual(idle.body, { stream_id: def.id, live: false, destinations: [] }, 'not live: no destinations');
+        const mine = await request(api2.base, 'GET', `/api/v1/streams/${def.id}/destination-viewers`, { token: userToken({ subjectId: OWNER }) });
+        assert.strictEqual(mine.status, 403, 'a person cannot read it, services only');
+        const nowMs = Date.now();
+        const sessionId = newId('session', nowMs);
+        await api2.rt.db.prepare(`INSERT INTO ingest_sessions (id, definition_id, protocol, state, created_at, updated_at, live_at) VALUES (?, ?, 'rtmp', 'live', ?, ?, ?)`).run(sessionId, def.id, nowMs, nowMs, nowMs);
+        for (const dest of [tw, kick, custom])
+            await api2.rt.db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at) VALUES (?, ?, ?, 'run', 'live', ?, ?)`)
+                .run(newId('output', nowMs), sessionId, dest.id, nowMs, nowMs);
+        const live = await request(api2.base, 'GET', `/api/v1/streams/${def.id}/destination-viewers`, { token: svc });
+        assert.strictEqual(live.status, 200, live.text);
+        assert.strictEqual(live.body.live, true);
+        const byPlatform = Object.fromEntries(live.body.destinations.map(d => [d.platform, d]));
+        assert.strictEqual(byPlatform.twitch.viewers, null);
+        assert.strictEqual(byPlatform.twitch.reason, 'no_credentials', 'no Twitch app credentials in this boot: an honest null');
+        assert.strictEqual(byPlatform.kick.reason, 'no_channel');
+        assert.strictEqual(byPlatform.custom.reason, 'unsupported_platform');
+        const missing = await request(api2.base, 'GET', `/api/v1/streams/${newId('stream', nowMs)}/destination-viewers`, { token: svc });
+        assert.strictEqual(missing.status, 404);
+    } finally {
+        await api2.close();
+        [process.env.TWITCH_CLIENT_ID, process.env.TWITCH_CLIENT_SECRET] = saved;
+    }
 });
 
 t.run();

@@ -53,6 +53,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             id: d.id,
             stream_id: d.definition_id,
             platform: d.platform,
+            channel_ref: d.channel_ref || null,
             name: d.name,
             server_url: d.server_url,
             transport: /^srt:\/\//i.test(d.server_url) ? 'srt' : 'rtmp',
@@ -89,11 +90,26 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     };
 
     /** Validate and map API input to columns. Secrets are sealed here and never read back out. */
-    function destFields(input, { creating }) {
+    function destFields(input, { creating, platform: basePlatform = null }) {
         const f = {};
         if (creating || input.platform !== undefined) {
             if (!PLATFORMS.includes(input.platform)) throw new StoreError(400, 'openre.invalid_platform', `platform must be one of ${PLATFORMS.join(', ')}`);
             f.platform = input.platform;
+        }
+        // The platform channel this destination feeds, for its live viewer count (12-16). Optional: without
+        // it the count is honestly unknown (viewers:null), never guessed from the RTMP key or the name.
+        if ('channel_ref' in input) {
+            const platform = f.platform || basePlatform;
+            const raw = cleanText(input.channel_ref, 64, '');
+            if (!raw) f.channel_ref = null;
+            else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
+            else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
+            else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
+            else throw new StoreError(400, 'openre.invalid_channel_ref',
+                platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
+                : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
+                : platform === 'kick' ? 'channel_ref for kick is the channel slug, or empty'
+                : 'channel_ref is not used for custom destinations');
         }
         if (input.name !== undefined) f.name = cleanText(input.name, 80, '') || null;
         if (creating || input.server_url !== undefined) {
@@ -142,7 +158,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     async function updateDestination(id, input) {
         const d = await q.getDest.get(id);
         if (!d) throw new StoreError(404, 'openre.destination_not_found', 'no such destination');
-        const f = destFields(input, { creating: false });
+        const f = destFields(input, { creating: false, platform: d.platform });
         // Re-enabling a held destination is an explicit owner decision: the hold is lifted only
         // when its URL now passes the rules (destFields validated any new server_url).
         if (f.enabled === 1 && d.hold_reason) {
