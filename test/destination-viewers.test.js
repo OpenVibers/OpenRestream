@@ -18,7 +18,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
         if (u.startsWith('https://kick.com/api/v2/channels/liveone')) return json({ data: { livestream: { viewer_count: 7 } } });
         if (u.startsWith('https://kick.com/api/v2/channels/offone')) return json({ data: { livestream: null } });
         if (u.includes('youtube/v3/search')) return json({ items: [{ id: { videoId: 'vid1' } }] });
-        if (u.includes('youtube/v3/videos')) return json({ items: [{ liveStreamingDetails: { concurrentViewers: '13' } }] });
+        if (u.includes('youtube/v3/videos')) return json({ items: [{ snippet: { liveBroadcastContent: 'live' }, liveStreamingDetails: { concurrentViewers: '13' } }] });
         if (u.includes('youtube/v3/videos')) return json({ items: [] });
         throw new Error(`unexpected fetch ${u}`);
     };
@@ -55,6 +55,58 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 
     const down = createDestinationViewers({ fetchImpl: async () => { throw new Error('down'); }, env, now: () => now });
     assert.strictEqual((await down.viewersFor({ id: 'dst_d1', platform: 'kick', channel_ref: 'liveone' })).reason, 'unavailable', 'a platform outage is null, never a throw');
+
+    // ── YouTube quota: search once (100 units), then videos.list only (1 unit); the id drops on ended ──
+    {
+        let t = 1_700_000_100_000;
+        let searches = 0;
+        let polls = 0;
+        let ended = false;
+        let found = true;
+        const quotaFetch = async (url) => {
+            const u = String(url);
+            if (u.includes('youtube/v3/search')) { searches++; return json({ items: found ? [{ id: { videoId: 'vid9' } }] : [] }); }
+            if (u.includes('youtube/v3/videos')) {
+                polls++;
+                return json({ items: [ended
+                    ? { snippet: { liveBroadcastContent: 'none' }, liveStreamingDetails: { actualEndTime: '2026-12-16T00:00:00Z' } }
+                    : { snippet: { liveBroadcastContent: 'live' }, liveStreamingDetails: { concurrentViewers: '5' } }] });
+            }
+            throw new Error(`unexpected fetch ${u}`);
+        };
+        const qv = createDestinationViewers({ fetchImpl: quotaFetch, env: { YOUTUBE_API_KEY: 'key' }, now: () => t });
+        const dest = { id: 'dst_q1', platform: 'youtube', channel_ref: 'UCabcdefghijklmnopqrst' };
+        assert.strictEqual((await qv.viewersFor(dest)).viewers, 5);
+        assert.deepStrictEqual([searches, polls], [1, 1], 'one search finds the broadcast, one poll reads it');
+        t += 61_000;
+        assert.strictEqual((await qv.viewersFor(dest)).viewers, 5);
+        assert.deepStrictEqual([searches, polls], [1, 2], 'a minute later only videos.list polls again, no new search');
+        t += 61_000;
+        await qv.viewersFor(dest);
+        assert.deepStrictEqual([searches, polls], [1, 3], 'and again, still no search while the broadcast lives');
+        ended = true;
+        t += 61_000;
+        assert.strictEqual((await qv.viewersFor(dest)).viewers, 0, 'the video says it ended: no viewers');
+        assert.strictEqual(searches, 1, 'ending drops the id without an immediate re-search');
+        t += 61_000;
+        assert.strictEqual((await qv.viewersFor(dest)).viewers, 0);
+        assert.strictEqual(searches, 1, 'the 10-minute retry window holds after the end');
+        ended = false;
+        t += 10 * 60_000;
+        assert.strictEqual((await qv.viewersFor(dest)).viewers, 5, 'after the retry window a fresh search finds the next broadcast');
+        assert.strictEqual(searches, 2);
+        // Nothing live: the search itself retries at most every 10 minutes.
+        found = false;
+        const dest2 = { id: 'dst_q2', platform: 'youtube', channel_ref: 'UCponmlkjihgfedcba0987654321' };
+        const beforeSearches = searches;
+        assert.strictEqual((await qv.viewersFor(dest2)).viewers, 0);
+        t += 61_000;
+        assert.strictEqual((await qv.viewersFor(dest2)).viewers, 0);
+        assert.strictEqual(searches, beforeSearches + 1, 'not found: one search, then the 10-minute retry holds');
+        t += 10 * 60_000;
+        await qv.viewersFor(dest2);
+        assert.strictEqual(searches, beforeSearches + 2, 'after 10 minutes it may search again');
+    }
 
     console.log('destination-viewers: ok');
 })().catch((err) => { console.error(err); process.exit(1); });
