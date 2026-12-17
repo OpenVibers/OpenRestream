@@ -13,7 +13,8 @@ t('session scope and new tabs retain owner boundaries', async () => {
             const r = await request(api.base, 'GET', path, { cookie });
             assert.strictEqual(r.status, 200, path);
             assert.ok(r.text.includes('ovk-page-head'), path);
-            assert.ok(r.text.includes('"appBar":true'), path);
+            assert.ok(/"appBar":\[/.test(r.text) && !/"appBar":true/.test(r.text) && r.text.includes('"label":"Home","href":"/"'), path + ': the app bar has Home and not the obsolete appBar boolean');
+            assert.ok(/"short":"Outputs"/.test(r.text), path + ': short Destinations label is Outputs');
             assert.ok(!r.text.includes('Private other broadcast'), path);
         }
         // Signed out: Go live (in the menu) is a real page that says what it is for, 200 and noindex; the rest 401.
