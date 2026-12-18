@@ -32,10 +32,11 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('faq-c
                 const bg = () => { let n = el; while (n) { const b = getComputedStyle(n).backgroundColor; const a = parse(b); if (b !== 'transparent' && (a[3] === undefined || a[3] > 0)) return b; n = n.parentElement; } return getComputedStyle(document.body).backgroundColor; };
                 const lum = (c) => { const a = parse(c).slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]; };
                 const s = getComputedStyle(el), backdrop = bg(), l1 = lum(s.color), l2 = lum(backdrop);
-                return JSON.stringify({ color: s.color, bg: backdrop, ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05), theme: document.documentElement.getAttribute('data-ov-trying') });
-            })())`));
+                return JSON.stringify({ color: s.color, primary: getComputedStyle(document.body).color, bg: backdrop, ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05), theme: document.documentElement.getAttribute('data-ov-trying') });
+            })()`));
             assert.ok(!out.missing, 'open FAQ answer exists');
             assert.strictEqual(out.theme, theme);
+            assert.strictEqual(out.color, out.primary, `${theme} FAQ answer uses the rendered primary text color`);
             assert.ok(out.ratio >= 4.5, `${theme} FAQ answer contrast ${out.ratio} (${out.color} on ${out.bg})`);
         }
         await p.close();
