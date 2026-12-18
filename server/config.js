@@ -133,9 +133,10 @@ function load(env = process.env) {
             // DELETE, and ICE consent checks are off for WHIP); its session ends so its next POST is not refused as
             // a duplicate publisher while the dead one holds the stream.
             mediaStallMs: int(env.OPENRE_WEBRTC_MEDIA_STALL_MS, 20000),
-            // STUN/TURN servers handed to browser broadcasters and viewers (Live's SFU uses Google's
-            // public STUN; TURN_URL on Live is a later addition). Comma-separated list of URLs.
-            stunUrls: list(env.OPENRE_WEBRTC_STUN, ['stun:stun.l.google.com:19302']),
+            // ICE servers handed to browser broadcasters and viewers, comma-separated: none by default (12-18, the owner:
+            // "it shouldn't show any IPs": a public STUN server such as Google's learns the address of everyone who asks,
+            // and the SFU is reachable directly at MEDIASOUP_ANNOUNCED_IP). Set only our own TURN here if needed.
+            stunUrls: list(env.OPENRE_WEBRTC_STUN, []),
             // mediasoup: one Worker per process (more only if OPENRE_MEDIASOUP_WORKERS says so), one
             // Router per session. announcedIp (MEDIASOUP_ANNOUNCED_IP) is required in production: the
             // public address candidates are advertised with, without which remote WebRTC clients cannot
