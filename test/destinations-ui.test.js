@@ -63,6 +63,7 @@ t('the UI works without JavaScript: landing, sign-in prompt, streams', async () 
     assert.strictEqual(signin.status, 401);
     assert.match(signin.text, /Sign in with OpenVibe/);
     assert.match(signin.text, /Sign in to set up your streams/);
+    assert.match(signin.text, /use OpenVibe\.Live to go live from your browser/);
     const dest = await request(api.base, 'GET', '/destinations');
     assert.strictEqual(dest.status, 401);
     assert.match(dest.text, /Sign in to connect your streaming destinations/);

@@ -297,7 +297,7 @@ ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p
     }
 
     router.get('/streams', async (req, res) => {
-        if (!needUser(req, res, 'Create a stream, copy its RTMP server and key into OBS or your browser, and send it to every destination.', { title: 'Sign in to set up your streams', status: 401 })) return;
+        if (!needUser(req, res, 'Create a stream, copy its RTMP server and key for OBS, or use OpenVibe.Live to go live from your browser, and send it to every destination.', { title: 'Sign in to set up your streams', status: 401 })) return;
         const list = await store.definitions.list({ owner_subject: req.caller.subject });
         page(req, res, {
             title: 'Streams', canonicalPath: '/streams',
