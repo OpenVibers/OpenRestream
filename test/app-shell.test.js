@@ -14,6 +14,7 @@ t('session scope and new tabs retain owner boundaries', async () => {
             assert.strictEqual(r.status, 200, path);
             assert.ok(r.text.includes('ovk-page-head'), path);
             assert.ok(r.text.includes('"appBar":[') && r.text.includes('"label":"Go live"') && r.text.includes('"label":"You"'), path);
+            assert.ok(r.text.includes('"label":"Sessions","href":"/sessions"'), path + ': Sessions stays reachable in the menu');
             assert.ok(!r.text.includes('Private other broadcast'), path);
         }
         // Signed out: Go live (in the menu) is a real page that says what it is for, 200 and noindex; the rest 401.
