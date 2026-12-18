@@ -84,12 +84,12 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
 
     // `about`: one line on what the page does; a page the menus link to (Go live) answers a signed-out visitor and a
     // crawler with it, 200 and noindex (the owner, 11-21: a sign-in page is a real page, not a 401). The rest 401.
-    function needUser(req, res, about = '') {
+    function needUser(req, res, about = '', { title = 'Sign in', status = null } = {}) {
         if (req.caller.kind === 'user' && req.caller.subject) return true;
         page(req, res, {
-            title: 'Sign in', canonicalPath: req.path,
-            body: `${kit.pageHead({ title: 'Sign in', icon: 'user', back: { href: '/', label: 'Home' } })}${about ? `<p>${esc(about)}</p>` : ''}<p>OpenRe.Stream uses your OpenVibe account.</p><p><a class="sc-btn sc-primary" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}">Sign in with OpenVibe</a></p>`,
-        }, about ? 200 : 401);
+            title, canonicalPath: req.path,
+            body: `${kit.pageHead({ title, icon: 'user', back: { href: '/', label: 'Home' } })}${about ? `<p>${esc(about)}</p>` : ''}<p>OpenRe.Stream uses your OpenVibe account.</p><p><a class="sc-btn sc-primary" href="/auth/login?next=${encodeURIComponent(req.originalUrl)}">Sign in with OpenVibe</a></p>`,
+        }, status != null ? status : (about ? 200 : 401));
         return false;
     }
 
@@ -297,7 +297,7 @@ ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p
     }
 
     router.get('/streams', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, 'Create a stream, copy its RTMP server and key for OBS, or use OpenVibe.Live to go live from your browser, and send it to every destination.', { title: 'Sign in to set up your streams', status: 401 })) return;
         const list = await store.definitions.list({ owner_subject: req.caller.subject });
         page(req, res, {
             title: 'Streams', canonicalPath: '/streams',
@@ -365,7 +365,7 @@ ${liveNote(live)}${recordNote(definition)}
     });
 
     router.get('/destinations', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, 'Connect Twitch, YouTube, Kick or your own RTMP/SRT server, then check each destination before you go live.', { title: 'Sign in to connect your streaming destinations', status: 401 })) return;
         const definitions = await store.definitions.list({ owner_subject: req.caller.subject });
         const rows = (await Promise.all(definitions.map(async d => (await store.outputs.destinations(d.id)).map(x =>
             kit.row({ href: '/destinations/' + x.id, mark: cards.platform(x.platform), title: x.name || x.platform, sub: d.title, meta: x.enabled ? 'Enabled' : 'Disabled' })
