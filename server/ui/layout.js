@@ -175,6 +175,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
         apiBase: NETWORK_URL,
         // The two places, with icons (the owner, 2026-10-28: navbars that say what matters at a glance).
         links: [
+            { label: 'Home', href: '/', icon: 'fa-house' },
             { label: 'Streams', href: '/streams', icon: 'fa-tower-broadcast' },
             { label: 'Sessions', href: '/sessions', icon: 'fa-clock-rotate-left' },
             // Its word in the phone app bar (12-13, Codex's note #724: "Destinati…" at 390 px); the name stays Destinations.
@@ -182,7 +183,13 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
             { label: 'Go live', href: '/go-live', icon: 'fa-circle-play' },
             { label: 'You', href: '/settings', icon: 'fa-user' },
         ],
-        appBar: true,
+        appBar: [
+            { label: 'Home', href: '/', icon: 'fa-house' },
+            { label: 'Streams', href: '/streams', icon: 'fa-tower-broadcast' },
+            { label: 'Go live', href: '/go-live', icon: 'fa-circle-play' },
+            { label: 'Destinations', short: 'Destinations', href: '/destinations', icon: 'fa-satellite-dish' },
+            { label: 'You', href: '/settings', icon: 'fa-user' },
+        ],
         sessionUrl: '/auth/me',
         silentLogin: '/auth/login?silent=1&next={url}',
         loginUrl: `/auth/login?next=${encodeURIComponent(canonicalPath)}`,
