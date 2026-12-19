@@ -395,6 +395,29 @@ viewer signaling Live's broadcast/watch pages speak. Restream re-encodes a Plain
 recording goes through Media's RTP ingest, and thumbnails are produced by the worker. This has to be
 done **once** (the worker generation and its ports), then per slot like every protocol.
 
+### Release gate: empty ICE server list (OWNER + AGENT)
+
+Do not deploy a WebRTC worker generation with the new empty default until the Live player and
+broadcaster fix ([Live #1515](https://github.com/OpenVibers/OpenVibe.Live/pull/1515)) is deployed and
+served to browsers. The old Live viewer turns an empty list from OpenRestream into Google STUN.
+An OpenRestream merge, a worker readiness check, or a Live merge alone is not a deployment receipt.
+
+1. Verify the current Live watch and broadcast assets, including a fresh load of an
+   OpenRestream-backed stream, accept an empty list without adding any public STUN server.
+2. Use an authorized test stream to rehearse the candidate worker with `OPENRE_WEBRTC_STUN`
+   unset or blank: check both the broadcaster and viewer welcome and transport messages for an
+   empty `iceServers` list. In real Chrome verify the viewer decodes a frame with no public STUN
+   configured; repeat a reconnect. Signaling alone is not playback proof.
+3. Release in that order, then start the new worker generation and drain old generations normally.
+   If the client proof or rehearsal fails, hold the worker cutover; don't add public STUN as a
+   workaround or stop a worker with active sessions.
+
+`OPENRE_WEBRTC_STUN` remains an explicit comma-separated ICE URL override, forwarded as
+`{ urls }` only. Leave it blank unless an operator intentionally configures infrastructure;
+this setting does not supply credentials for authenticated TURN. The empty default removes a
+third-party lookup, not the direct media path to the SFU: the browser still gets the configured
+SFU candidate, and the SFU or an explicitly configured relay can see the connecting address.
+
 ### W-A once (AGENT)
 
 - **Ports/firewall.** Open `9936/tcp` (WHIP + signaling; or put it behind nginx, see below) AND the
