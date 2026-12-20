@@ -22,8 +22,21 @@
  * Viewer counts are read from the SFU (active consumer peers) by the worker's heartbeat, not here.
  */
 const { WebSocketServer } = require('ws');
+const { turnIceServers } = require('./turn');
 
 const BACKPRESSURE = 512 * 1024;
+
+/** Browsers take [{ urls, username?, credential? }]: strings stay URL-only, object entries keep their credentials. */
+function iceList(entries) {
+    return (Array.isArray(entries) ? entries : []).map((entry) => {
+        if (typeof entry === 'string') return entry ? { urls: entry } : null;
+        if (!entry || typeof entry !== 'object' || typeof entry.urls !== 'string' || !entry.urls) return null;
+        const out = { urls: entry.urls };
+        if (typeof entry.username === 'string' && entry.username) out.username = entry.username;
+        if (typeof entry.credential === 'string' && entry.credential) out.credential = entry.credential;
+        return out;
+    }).filter(Boolean);
+}
 
 function safeSend(ws, obj, log) {
     if (!ws || ws.readyState !== ws.OPEN) return;
@@ -31,12 +44,13 @@ function safeSend(ws, obj, log) {
     try { ws.send(JSON.stringify(obj)); } catch (err) { log.warn(`[webrtc] send ${obj && obj.type} failed: ${err.message}`); }
 }
 
-function createSignaling({ sfu, iceServers, admit, endSession, log = console }) {
+function createSignaling({ sfu, iceServers, admit, endSession, log = console, turnEnv = process.env, turnNow, turnTtl }) {
     const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     /** ws → { role, sessionId, peerId } */
     const clients = new Map();
 
-    const ice = () => (iceServers || []).map(urls => ({ urls }));
+    // Configured STUN URLs plus the network's TURN relay (with its REST credential and TLS sibling when set).
+    const ice = () => iceList([...(iceServers || []), ...turnIceServers(turnEnv, { now: turnNow, ttlSeconds: turnTtl })]);
 
     function handleBroadcaster(ws, key) {
         ws.on('message', async (data) => {
@@ -195,4 +209,4 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console }) 
     return { handleUpgrade, closeAll, clients };
 }
 
-module.exports = { createSignaling };
+module.exports = { createSignaling, iceList };
