@@ -22,7 +22,26 @@ function normalizeTurnUrl(raw) {
     if (!v) return '';
     const m = /^(turns?):(?:\/\/)?([^/?#@\s]+)([?][^#\s]*)?$/i.exec(v);
     if (!m) return '';
-    return `${m[1].toLowerCase()}:${m[2]}${m[3] || ''}`;
+    const scheme = m[1].toLowerCase();
+    const hostport = m[2];
+    const query = m[3] || '';
+    const hp = hostport.split('@').pop();
+    const portMatch = hp.match(/:(\d+)$/);
+    if (portMatch) {
+        const port = Number(portMatch[1]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
+    } else if (/:/.test(hp) && !/^\[/.test(hp)) {
+        const afterColon = hp.slice(hp.lastIndexOf(':') + 1);
+        if (!/^\d+$/.test(afterColon)) return '';
+    }
+    if (query) {
+        const params = new URLSearchParams(query.slice(1));
+        const transports = params.getAll('transport');
+        for (const val of transports) {
+            if (!/^(tcp|udp)$/i.test(val)) return '';
+        }
+    }
+    return `${scheme}:${hostport}${query}`;
 }
 
 /** turns:host[:port][?query] — the TURN-over-TLS sibling; '' when it is not a usable turns: URL. */
@@ -30,7 +49,24 @@ function normalizeTurnsUrl(raw) {
     const v = String(raw || '').trim();
     const m = /^(turns):(?:\/\/)?([^/?#@\s]+)([?][^#\s]*)?$/i.exec(v);
     if (!m) return '';
-    return `${m[1].toLowerCase()}:${m[2]}${m[3] || ''}`;
+    const hostport = m[2];
+    const query = m[3] || '';
+    const portMatch = hostport.match(/:(\d+)$/);
+    if (portMatch) {
+        const port = Number(portMatch[1]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
+    } else if (/:/.test(hostport) && !/^\[/.test(hostport)) {
+        const afterColon = hostport.slice(hostport.lastIndexOf(':') + 1);
+        if (!/^\d+$/.test(afterColon)) return '';
+    }
+    if (query) {
+        const params = new URLSearchParams(query.slice(1));
+        const transports = params.getAll('transport');
+        for (const val of transports) {
+            if (!/^(tcp|udp)$/i.test(val)) return '';
+        }
+    }
+    return `turns:${hostport}${query}`;
 }
 
 function turnConfig(env = process.env) {
