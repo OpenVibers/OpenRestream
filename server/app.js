@@ -45,6 +45,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     metrics.registry.gauge({ name: 'openre_sessions', help: 'Ingest sessions by state', labelNames: ['state'],
         collect: async () => (await db.prepare("SELECT state, count(*) AS n FROM ingest_sessions WHERE state IN ('starting','live') GROUP BY state").all()).map((r) => ({ labels: { state: r.state }, value: r.n })) });
     app.use(contracts.http.middleware());
+    // Public streaming capability discovery (Streaming Core order step 8): anonymous metadata, before credentialed /api/v1.
+    require('./streaming-capabilities').mountPublicCapabilities(app, { config, contracts });
     // One W3C trace across services (openvibe-shared/trace): calls made while serving a request carry its traceparent.
     require('openvibe-shared/trace').install(app);
     app.use((req, res, next) => {
