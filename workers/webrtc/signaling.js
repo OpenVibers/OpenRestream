@@ -49,8 +49,9 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console, tu
     /** ws → { role, sessionId, peerId } */
     const clients = new Map();
 
-    // Configured STUN URLs plus the network's TURN relay (with its REST credential and TLS sibling when set).
-    const ice = () => iceList([...(iceServers || []), ...turnIceServers(turnEnv, { now: turnNow, ttlSeconds: turnTtl })]);
+    // Relay-only: no STUN (the owner: never show IPs). TURN relay with REST credential + TLS sibling only;
+    // fail closed (empty list) when no usable credentials exist.
+    const ice = () => iceList(turnIceServers(turnEnv, { now: turnNow, ttlSeconds: turnTtl }));
 
     function handleBroadcaster(ws, key) {
         ws.on('message', async (data) => {
