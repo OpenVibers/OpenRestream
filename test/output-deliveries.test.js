@@ -25,7 +25,7 @@ test('mounted Live proof follows the actual progressing worker attempt, owner, s
             const proc = new EventEmitter();
             proc.stdout = new PassThrough();
             proc.stderr = new PassThrough();
-            proc.kill = () => {};
+            proc.kill = () => { queueMicrotask(() => proc.emit('close', 0)); };
             // Retain only a boolean, never the command or its fake ingest credentials.
             const target = args.find(x => typeof x === 'string' && x.startsWith('rtmp://127.0.0.1:1/'));
             proc.fixturePath = target ? new URL(target).pathname.split('/').slice(0, 2).join('/') : null;

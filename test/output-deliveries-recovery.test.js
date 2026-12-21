@@ -3,7 +3,11 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createRestreamWorker } = require('../workers/restream-worker');
+const { OutputRunner } = require('../workers/restream/output-runner');
 const { bootApi, request, serviceToken, manualClock, waitFor, sleep, suite, tmpDir, OWNER, silent } = require('./helpers');
 
 const test = suite('output-deliveries-recovery');
@@ -27,7 +31,8 @@ async function withDelivery(fn) {
             const p = new EventEmitter();
             p.stdout = new PassThrough();
             p.stderr = new PassThrough();
-            p.kill = () => {};
+            p.signals = [];
+            p.kill = (signal) => { p.signals.push(signal); };
             processes.push(p);
             return p;
         },
@@ -47,6 +52,13 @@ async function withDelivery(fn) {
         await store.sessions.transition(session.id, 'live');
         const { id: outputId } = await store.outputs.startDestination(destination.id);
         const token = serviceToken('live', ['openre.session.read']);
+        const writeToken = serviceToken('live', ['openre.output.write']);
+        const control = async (verb) => {
+            const r = await request(api.base, 'POST', `/api/v1/destinations/${destination.id}/${verb}`,
+                { token: writeToken, headers: { 'X-OV-Subject': OWNER } });
+            assert.strictEqual(r.status, 200, r.text);
+            return r.body.output;
+        };
         const read = async () => {
             const r = await request(api.base, 'GET', `/api/v1/sessions/${session.id}/output-deliveries?live_slot_id=${slot}`,
                 { token, headers: { 'X-OV-Subject': OWNER } });
@@ -60,12 +72,174 @@ async function withDelivery(fn) {
         const at = (n) => waitFor(() => processes[n], { timeoutMs: 4500, what: `FFmpeg process ${n + 1}` });
         const start = async () => { await store.outputs.assignPending(row); await worker.poll(); return at(0); };
         const progress = (p, value) => p.stdout.write(`frame=${value}\nout_time_us=${value * 1000}\nprogress=continue\n`);
-        await fn({ clock, store, worker, row, destination, outputId, read, proof, at, start, progress, processes });
+        await fn({ clock, store, worker, row, destination, outputId, read, proof, at, start, progress, processes, control });
     } finally {
         worker.close();
         await api.close();
     }
 }
+
+test('a missed Stop retires the healthy child before starting or acknowledging its replacement', async () => {
+    await withDelivery(async ({ store, worker, outputId, read, proof, at, start, progress, processes, control }) => {
+        const first = await start();
+        progress(first, 1);
+        const original = await proof();
+        const runner = worker.runners().get(outputId);
+        const oldAttempt = runner.delivery.attempt;
+        const oldRow = await store.outputs.outputRow(outputId);
+
+        await control('stop');
+        assert.deepEqual(await read(), []);
+        assert.equal((await control('start')).id, outputId);
+        const resumed = await store.outputs.outputRow(outputId);
+        assert.ok(resumed.delivery_epoch > oldRow.delivery_epoch);
+        progress(first, 100);
+        assert.deepEqual(await read(), [], 'advancing old-process media is never the new receipt');
+
+        await worker.poll();
+        assert.deepEqual(first.signals, ['SIGTERM'], 'the healthy retired child must be ended even if it never crashes');
+        await worker.poll();
+        assert.equal(processes.length, 1, 'do not send two concurrent pushes to the same destination');
+        first.emit('close', 0);
+        await runner.retiring;
+        await worker.poll();
+        const next = await at(1);
+        assert.deepEqual(await read(), [], 'starting a replacement does not attest delivery');
+        progress(next, 2);
+        const fresh = await proof(original.output_attempt_id);
+        first.emit('close', 1);
+        progress(first, 200);
+        assert.equal(await store.outputs.delivery.end(oldAttempt), false);
+        assert.equal((await read())[0].output_attempt_id, fresh.output_attempt_id);
+        assert.equal(processes.length, 2);
+    });
+});
+
+test('an observed Stop handles Start before and after encoder exit without accepting old progress', async () => {
+    for (const startEarly of [true, false]) {
+        await withDelivery(async ({ store, worker, row, outputId, read, proof, at, start, progress, processes, control }) => {
+            const first = await start();
+            progress(first, 1);
+            const original = await proof();
+            const runner = worker.runners().get(outputId);
+            await control('stop');
+            await worker.poll();
+            assert.deepEqual(first.signals, ['SIGTERM']);
+            assert.deepEqual(await read(), []);
+            if (startEarly) assert.equal((await control('start')).id, outputId);
+            await worker.poll();
+            assert.equal(processes.length, 1);
+            progress(first, 99);
+            assert.deepEqual(await read(), []);
+            first.emit('close', 0);
+            await runner.retiring;
+            if (!startEarly) {
+                assert.equal((await store.outputs.getOutput(outputId)).state, 'stopped');
+                assert.equal((await control('start')).id, outputId);
+                await store.outputs.assignPending(row);
+            }
+            await worker.poll();
+            const next = await at(1);
+            assert.deepEqual(await read(), []);
+            progress(next, 2);
+            assert.equal((await proof(original.output_attempt_id)).output_id, outputId);
+        });
+    }
+});
+
+test('a temporary read outage preserves a startup already bound to the current polled epoch', async () => {
+    await withDelivery(async ({ store, worker, read, proof, start, progress, processes }) => {
+        const readRow = store.outputs.outputRow;
+        let reads = 0;
+        store.outputs.outputRow = async (...args) => {
+            if (++reads === 1) throw new Error('synthetic transient startup row read failure');
+            return readRow(...args);
+        };
+        const first = await start();
+        assert.equal(reads, 1);
+        assert.deepEqual(await read(), []);
+        progress(first, 1);
+        await proof();
+        await worker.poll();
+        assert.equal(processes.length, 1, 'unchanged authoritative epoch does not cause a restart');
+        assert.deepEqual(first.signals, []);
+    });
+});
+
+test('a child started with a stale hint during a read outage is replaced, never relabeled', async () => {
+    await withDelivery(async ({ store, worker, outputId, read, proof, at, start, progress, processes, control }) => {
+        const first = await start();
+        progress(first, 1);
+        const original = await proof();
+        const runner = worker.runners().get(outputId);
+        await control('stop');
+        await control('start');
+        const readRow = store.outputs.outputRow;
+        let reads = 0;
+        store.outputs.outputRow = async (...args) => {
+            if (++reads === 1) throw new Error('synthetic transient reconnect row read failure');
+            return readRow(...args);
+        };
+        first.emit('close', 1);
+        const waiting = await at(1);
+        assert.equal(reads, 1);
+        progress(waiting, 2);
+        assert.deepEqual(await read(), []);
+        await worker.poll();
+        assert.deepEqual(waiting.signals, ['SIGTERM'], 'the worker reconciles to the exact new epoch after the read outage');
+        assert.equal(processes.length, 2);
+        progress(waiting, 99);
+        assert.deepEqual(await read(), [], 'the uncertain child cannot prove delivery for a later epoch');
+        waiting.emit('close', 0);
+        await runner.retiring;
+        await worker.poll();
+        const next = await at(2);
+        assert.deepEqual(await read(), []);
+        progress(next, 3);
+        const fresh = await proof(original.output_attempt_id);
+        assert.equal((await read())[0].output_attempt_id, fresh.output_attempt_id);
+    });
+});
+
+test('retirement waits for delayed WebRTC setup and cleans only the old egress', async () => {
+    let release;
+    let getStarted;
+    const started = new Promise(resolve => { getStarted = resolve; });
+    const reply = new Promise(resolve => { release = resolve; });
+    const outputId = 'fixture-late-webrtc';
+    const sdpPath = path.join(os.tmpdir(), `openre-restream-${outputId}.sdp`);
+    const deletes = [];
+    let children = 0;
+    const runner = new OutputRunner({
+        outputId, destinationId: 'fixture-dest', sessionId: 'fixture-session',
+        source: 'webrtc', egressBase: 'http://127.0.0.1:1', log: silent,
+        config: { outputs: { allowPrivateHosts: true, restartBaseMs: 200 } },
+        store: { outputs: {
+            destinationForWorker: async () => ({ enabled: true, server_url: 'rtmp://127.0.0.1:1/fixture', stream_key: 'local-fixture' }),
+            log: async () => {},
+        } },
+        spawnImpl: () => { children++; },
+        fetchImpl: async (url, { method } = {}) => {
+            if (method === 'DELETE') { deletes.push(url); return { ok: true }; }
+            getStarted();
+            return reply;
+        },
+    });
+    try {
+        const opening = runner.start();
+        await started;
+        runner.stop('output superseded', { reportState: false });
+        const teardown = runner.retiring;
+        release({ ok: true, json: async () => ({ sdp: 'v=0', handle: 'old-local-handle', transports: [] }) });
+        await opening;
+        await teardown;
+        assert.equal(children, 0);
+        assert.deepEqual(deletes, ['http://127.0.0.1:1/rtp/fixture-session/old-local-handle']);
+        assert.equal(fs.existsSync(sdpPath), false);
+    } finally {
+        fs.rmSync(sdpPath, { force: true });
+    }
+});
 
 test('the next FFmpeg attempt adopts a stop/start epoch on the same assigned runner, then reconnects normally', async () => {
     await withDelivery(async ({ store, worker, row, destination, outputId, read, proof, at, start, progress, processes }) => {
@@ -76,6 +250,7 @@ test('the next FFmpeg attempt adopts a stop/start epoch on the same assigned run
         const firstAttempt = originalRunner.delivery.attempt;
         const oldRow = await store.outputs.outputRow(outputId);
         await store.outputs.stopDestination(destination.id);
+        const oldStop = await store.outputs.outputRow(outputId);
         assert.strictEqual((await store.outputs.startDestination(destination.id)).id, outputId);
         const sameAssignment = await store.outputs.outputRow(outputId);
         assert.strictEqual(sameAssignment.worker_id, row.id);
@@ -90,6 +265,16 @@ test('the next FFmpeg attempt adopts a stop/start epoch on the same assigned run
         assert.deepStrictEqual(await read(), [], 'reopened FFmpeg without output is not delivery');
         progress(next, 2);
         const secondProof = await proof(firstProof.output_attempt_id, 'the fresh proof after Stop, Start and automatic reconnect');
+        // The worker may have read the previous row before awaiting its session while this
+        // reconnect already refreshed its epoch. A stale poll must not stop the newer child.
+        const rows = store.outputs.forWorker;
+        try {
+            for (const stale of [oldRow, oldStop]) {
+                store.outputs.forWorker = async () => [stale];
+                await worker.poll();
+                assert.deepEqual(next.signals, []);
+            }
+        } finally { store.outputs.forWorker = rows; }
         assert.strictEqual(secondProof.worker_generation, firstProof.worker_generation);
         assert.strictEqual(secondProof.destination_id, firstProof.destination_id);
         assert.strictEqual(await store.outputs.delivery.acknowledge(firstAttempt), false);

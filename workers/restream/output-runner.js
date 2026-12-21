@@ -51,6 +51,9 @@ class OutputRunner {
         this.o = config.outputs;
         this.status = 'starting';
         this.proc = null;
+        this.starting = null;
+        this.retiring = null;
+        this.retiringProc = null;
         this.restartAttempts = 0;
         this.restartDelay = this.o.restartBaseMs;
         this.rapidCrashCount = 0;
@@ -79,6 +82,15 @@ class OutputRunner {
 
     async start() {
         if (this.stopped) return;
+        if (!this.starting) this.starting = this.startOutput().finally(() => { this.starting = null; });
+        return this.starting;
+    }
+
+    async startOutput() {
+        // Bind this child before reading its destination or preparing input. A later Stop/Start
+        // must replace it, not let a stale destination snapshot adopt the new epoch.
+        if (!await this.refreshDeliveryEpoch()) return this.stop('no longer assigned', { reportState: false });
+        if (this.stopped) return;
         let dest;
         try { dest = await this.store.outputs.destinationForWorker(this.destinationId); } catch (err) {
             return this.fail(`destination secrets unavailable: ${err.message}`, { cooldown: false });
@@ -101,10 +113,6 @@ class OutputRunner {
             // No source yet (the producer has not appeared): retry with the usual backoff.
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
-        // Only a new FFmpeg process may adopt the latest epoch of this still-assigned output.
-        // In particular, a Stop followed immediately by Start can be missed by the worker's poll.
-        if (!await this.refreshDeliveryEpoch()) return this.stop('no longer assigned', { reportState: false });
-        if (this.stopped) return;
         this.prepareDelivery(dest);
         this.spawn(destUrl, resolved.addresses[0]);
     }
@@ -222,8 +230,8 @@ class OutputRunner {
         try {
             row = await this.store.outputs.outputRow(this.outputId);
         } catch {
-            // Don't stop restreaming for an unavailable proof. Any write for the last known epoch
-            // is still checked against the database's current assignment, intent, and destination.
+            // Keep the last known epoch through the outage. The database still fences its writes;
+            // a later successful worker poll retires this child if the epoch changed.
             return true;
         }
         if (!row || row.desired !== 'run' || row.worker_id !== this.workerId || row.worker_generation !== this.workerGeneration
@@ -364,17 +372,23 @@ class OutputRunner {
         this.stopped = true;
         this.endDelivery();
         this.clearTimers();
-        this.cleanupEgress().catch(() => {});
         const proc = this.proc;
-        this.proc = null;
-        if (proc) {
+        this.proc = null; // Retired callbacks must no longer report or attest.
+        this.retiringProc = proc;
+        const exited = proc && new Promise(resolve => {
+            const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 5000);
+            timer.unref?.();
+            proc.once('close', () => { clearTimeout(timer); this.retiringProc = null; resolve(); });
             try { proc.kill('SIGTERM'); } catch { /* */ }
-            const t = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 5000);
-            t.unref?.();
-        }
+        });
+        // A delayed start may still finish setting up WebRTC egress. Only clean up and allow a
+        // replacement after setup and process teardown finish; both use the same output's SDP path.
+        this.retiring = Promise.allSettled([this.starting, exited])
+            .then(() => this.cleanupEgress()).catch(() => {})
+            .then(() => reportState && this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch))
+            .finally(() => { this.retiring = null; });
         this.status = 'stopped';
         this.note('info', `output stopped (${reason})`);
-        if (reportState) this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch);
     }
 
     clearTimers() { for (const t of this.timers) clearTimeout(t); this.timers.clear(); }

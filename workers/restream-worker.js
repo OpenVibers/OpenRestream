@@ -54,15 +54,32 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             const session = await store.sessions.get(row.session_id);
             const shouldRun = row.desired === 'run' && session && session.state === 'live';
             const guard = { workerId: runtime.me.id, outputEpoch: row.delivery_epoch };
+            const epochChange = runner?.outputEpoch != null && row.delivery_epoch != null
+                ? BigInt(row.delivery_epoch) - BigInt(runner.outputEpoch) : 0n;
+            // While the poll awaited its session, a reconnect may already have observed a newer epoch.
+            if (epochChange < 0n) continue;
             if (!shouldRun) {
-                if (runner) {
+                if (runner && !runner.stopped) {
                     // The poll saw the Stop (which increments the epoch); an older callback did not.
                     runner.stop(row.desired === 'stop' ? 'stop requested' : 'session not live', guard);
+                } else if (!runner?.retiring) {
                     runners.delete(row.id);
-                } else await store.outputs.report(row.id, { state: 'stopped', ended_at: Date.now() }, guard);
+                    await store.outputs.report(row.id, { state: 'stopped', ended_at: Date.now() }, guard);
+                }
                 continue;
             }
-            if (runner && runner.stopped) { runners.delete(row.id); runner = null; continue; }
+            if (runner && !runner.stopped && epochChange > 0n) {
+                // A complete Stop→Start (or a reconnect whose epoch read failed) can leave a
+                // healthy process on a retired epoch. Its media cannot become the new attempt.
+                runner.stop('output superseded', { reportState: false });
+                continue;
+            }
+            if (runner?.retiring) continue; // No overlapping pushes or replacement egress cleanup.
+            if (runner?.stopped) {
+                runners.delete(row.id);
+                if (epochChange === 0n) continue;
+                runner = null;
+            }
             if (runner) continue;
             // A draining generation starts nothing new: an output assigned to it but not started yet
             // goes back to the coordinator for the newest generation.
@@ -88,8 +105,8 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             runner.start().catch((err) => runner.fail(err.message, { cooldown: false }));
         }
         for (const [id, runner] of runners) {
-            if (!seen.has(id)) { runner.stop('no longer assigned'); runners.delete(id); }
-            else if (runner.stopped && !runner.proc) runners.delete(id);
+            if (!seen.has(id) && !runner.stopped) runner.stop('no longer assigned', { reportState: false });
+            if (runner.stopped && !runner.proc && !runner.retiring) runners.delete(id);
         }
         if (runtime.draining) runtime.exitWhenIdle();
     }
@@ -145,7 +162,7 @@ if (require.main === module) {
         // If this process dies, its ffmpeg children must not keep pushing unsupervised: the outputs are
         // reassigned to another worker, and two pushes to one ingest make platforms drop both.
         process.on('exit', () => {
-            for (const r of worker.runners().values()) { try { if (r.proc) r.proc.kill('SIGKILL'); } catch { /* */ } }
+            for (const r of worker.runners().values()) { try { (r.proc || r.retiringProc)?.kill('SIGKILL'); } catch { /* */ } }
         });
         for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => worker.drain(sig).catch((err) => console.error(`[restream-worker] drain failed on ${sig}: ${err && (err.stack || err.message) || err}`)));
     })().catch((err) => { console.error(`[restream-worker] failed to start: ${err && err.stack || err}`); process.exit(1); });
