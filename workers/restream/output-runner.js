@@ -7,6 +7,7 @@
  * failure only ever ends this output — the source session is never touched from here.
  */
 const { spawn } = require('child_process');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,9 +26,12 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, fetchImpl = globalThis.fetch }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch }) {
         this.outputId = outputId;
         this.workerId = workerId;
+        this.workerGeneration = workerGeneration;
+        this.outputEpoch = outputEpoch;
+        this.delivery = null;
         this.secrets = [];
         this.destinationId = destinationId;
         this.inputUrl = inputUrl;
@@ -96,6 +100,8 @@ class OutputRunner {
             // No source yet (the producer has not appeared): retry with the usual backoff.
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
+        await this.beginDelivery(dest);
+        if (this.stopped) { this.endDelivery(); return; }
         this.spawn(destUrl, resolved.addresses[0]);
     }
 
@@ -181,6 +187,7 @@ class OutputRunner {
                     progressSeen = true;
                     cur.at = Date.now();
                     if (!this.liveThisRun && ((cur.frame || 0) > 0 || (cur.out_ms || 0) > 0)) this.confirmLive(proc);
+                    this.deliveryProgress(proc, cur);
                     if (Date.now() - this.lastProgressReport > 2000) {
                         this.lastProgressReport = Date.now();
                         this.report({ progress: { ...cur } });
@@ -204,6 +211,39 @@ class OutputRunner {
         }, this.o.liveAckTimeoutMs);
     }
 
+    async beginDelivery(dest) {
+        if (!this.store.outputs.delivery || !this.workerId || !this.sessionId
+            || this.workerGeneration == null || this.outputEpoch == null || dest.delivery_generation == null) return;
+        const attempt = {
+            outputId: this.outputId, sessionId: this.sessionId, outputEpoch: this.outputEpoch,
+            destinationId: this.destinationId, destinationGeneration: dest.delivery_generation,
+            workerId: this.workerId, workerGeneration: this.workerGeneration, attemptId: randomUUID(),
+            platform: dest.platform, channelRef: dest.channel_ref ?? null,
+        };
+        try {
+            if (await this.store.outputs.delivery.begin(attempt)) {
+                this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null };
+            }
+        } catch { /* a proof unavailable to Live must not stop the actual restream */ }
+    }
+
+    deliveryProgress(proc, progress) {
+        const p = this.delivery;
+        if (this.stopped || this.proc !== proc || !p
+            || (progress.frame || 0) <= p.frame && (progress.out_ms || 0) <= p.outMs
+            || p.lastAt !== null && progress.at - p.lastAt < 2000) return;
+        p.lastAt = progress.at;
+        p.frame = Math.max(p.frame, progress.frame || 0);
+        p.outMs = Math.max(p.outMs, progress.out_ms || 0);
+        this.store.outputs.delivery.acknowledge(p.attempt).catch(() => {});
+    }
+
+    endDelivery() {
+        const p = this.delivery;
+        this.delivery = null;
+        if (p) this.store.outputs.delivery.end(p.attempt).catch(() => {});
+    }
+
     async confirmLive(proc) {
         if (this.proc !== proc || this.liveThisRun || this.stopped) return;
         this.liveThisRun = true;
@@ -211,6 +251,7 @@ class OutputRunner {
         this.rapidCrashCount = 0;
         this.status = 'live';
         try { await this.store.outputs.clearDestinationCooldown(this.destinationId); } catch { /* */ }
+        if (this.proc !== proc || this.stopped) return;
         this.report({ state: 'live', live_at: Date.now(), last_error: null });
         this.note('info', 'output is live');
         this.timer(() => {
@@ -225,6 +266,7 @@ class OutputRunner {
 
     onExit(code, raw) {
         this.proc = null;
+        this.endDelivery();
         if (this.stopped) return;
         const ran = Date.now() - (this.startedAt || Date.now());
         if (code === 0) {
@@ -270,6 +312,7 @@ class OutputRunner {
         if (this.stopped) return;
         message = this.scrub(message);
         this.stopped = true;
+        this.endDelivery();
         this.clearTimers();
         let cooldownMinutes = null;
         if (cooldown) {
@@ -285,6 +328,7 @@ class OutputRunner {
     stop(reason = 'stopped') {
         if (this.stopped && !this.proc) return;
         this.stopped = true;
+        this.endDelivery();
         this.clearTimers();
         this.cleanupEgress().catch(() => {});
         const proc = this.proc;

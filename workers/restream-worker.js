@@ -77,7 +77,8 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             }
             // Let the ingest settle before pulling (Live waits 3 s for node-media-server's FLV).
             if (session.live_at && Date.now() - session.live_at < config.outputs.startDelayMs) continue;
-            runner = new OutputRunner({ outputId: row.id, destinationId: row.destination_id, inputUrl: input, source: session.protocol, sessionId: session.id, egressBase, store, config, log, spawnImpl, lookup, workerId: runtime.me.id });
+            runner = new OutputRunner({ outputId: row.id, destinationId: row.destination_id, inputUrl: input, source: session.protocol, sessionId: session.id, egressBase, store, config, log, spawnImpl, lookup, workerId: runtime.me.id,
+                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch });
             runners.set(row.id, runner);
             runner.start().catch((err) => runner.fail(err.message, { cooldown: false }));
         }

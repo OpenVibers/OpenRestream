@@ -11,6 +11,7 @@ const { hintOf } = require('../secrets');
 const { TYPES } = require('../events');
 const { validateDestinationUrl } = require('../destination-url');
 const { StoreError, cleanText, parseJson } = require('./definitions');
+const { createOutputDeliveries } = require('./output-deliveries');
 
 const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
@@ -19,6 +20,7 @@ const OPEN = "('pending', 'starting', 'live', 'error')";
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
     const now = () => clock.now();
+    const delivery = createOutputDeliveries({ db, config, clock });
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
         destsOf: db.prepare('SELECT * FROM destinations WHERE definition_id = ? ORDER BY created_at'),
@@ -369,6 +371,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,
         stopOrphans: async () => (await q.stopOrphans.run(now(), now())).changes,
         report,
+        delivery,
         log,
         logsOfOutput: async (id, limit = 100) => await q.logsOfOutput.all(id, limit),
         logsOfDestination: async (id, limit = 100) => await q.logsOfDest.all(id, limit),
