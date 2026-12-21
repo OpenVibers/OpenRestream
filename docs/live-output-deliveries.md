@@ -31,8 +31,9 @@ fallback picture on missing, stale, mismatched, or failed evidence.
 
 ## Lifecycle and rollout
 
-The worker records its exact opened destination generation before launching FFmpeg, and publishes proof only after
-forward frame or output-time progress. A new process starts without proof, even when it reuses the same output row.
+The worker snapshots the output epoch and exact opened destination generation for each FFmpeg process. It registers
+and acknowledges delivery only after forward frame or output-time progress, and retries a failed write on later
+progress without restarting the encoder. A new process starts without proof, even when it reuses the same output row.
 Delivery edits/re-keys, stop/restart, assignment changes, ended or expiring ingest, and stale workers or progress make
 old receipts unreadable. Database generation fences also cover writes by older control-plane binaries. Legacy workers
 produce no proof; existing destination, output, and viewer-count responses do not change.

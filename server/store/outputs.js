@@ -27,6 +27,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         countOf: db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?'),
         deleteDest: db.prepare('DELETE FROM destinations WHERE id = ?'),
         getOut: db.prepare('SELECT * FROM outputs WHERE id = ?'),
+        lockOut: db.prepare('SELECT * FROM outputs WHERE id = ? FOR UPDATE'),
         outBySessionDest: db.prepare('SELECT * FROM outputs WHERE session_id = ? AND destination_id = ?'),
         outsOfSession: db.prepare('SELECT * FROM outputs WHERE session_id = ? ORDER BY created_at'),
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
@@ -297,14 +298,15 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     /** State changes reported by the restream worker, with the events they imply. */
     /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
-     * is still assigned to that worker: a worker the coordinator has given up (lost) or that handed
-     * the output over must not overwrite what the new owner does.
+     * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
+     * the same worker. Lock the row through the check, update, and any resulting event.
      */
-    async function report(outputId, change, { workerId } = {}) {
+    async function report(outputId, change, { workerId, outputEpoch } = {}) {
         return await db.tx(async () => {
-            const o = await q.getOut.get(outputId);
+            const o = await q.lockOut.get(outputId);
             if (!o) return null;
             if (workerId && o.worker_id !== workerId) return null;
+            if (outputEpoch != null && o.delivery_epoch !== outputEpoch) return null;
             const set = { updated_at: now() };
             for (const k of ['state', 'last_error', 'restart_attempts', 'next_restart_at', 'started_at', 'live_at', 'ended_at']) {
                 if (change[k] !== undefined) set[k] = change[k];

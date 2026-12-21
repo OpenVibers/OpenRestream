@@ -53,8 +53,13 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             let runner = runners.get(row.id);
             const session = await store.sessions.get(row.session_id);
             const shouldRun = row.desired === 'run' && session && session.state === 'live';
+            const guard = { workerId: runtime.me.id, outputEpoch: row.delivery_epoch };
             if (!shouldRun) {
-                if (runner) { runner.stop(row.desired === 'stop' ? 'stop requested' : 'session not live'); runners.delete(row.id); } else await store.outputs.report(row.id, { state: 'stopped', ended_at: Date.now() }, { workerId: runtime.me.id });
+                if (runner) {
+                    // The poll saw the Stop (which increments the epoch); an older callback did not.
+                    runner.stop(row.desired === 'stop' ? 'stop requested' : 'session not live', guard);
+                    runners.delete(row.id);
+                } else await store.outputs.report(row.id, { state: 'stopped', ended_at: Date.now() }, guard);
                 continue;
             }
             if (runner && runner.stopped) { runners.delete(row.id); runner = null; continue; }
@@ -69,11 +74,11 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             if (session.protocol === 'webrtc') {
                 const owner = session.worker_id ? await store.workers.get(session.worker_id) : null;
                 const ep = (owner && owner.endpoints) || {};
-                if (!ep.egressPort) { await store.outputs.report(row.id, { state: 'failed', last_error: 'the WebRTC worker for this session exposes no egress endpoint', ended_at: Date.now() }, { workerId: runtime.me.id }); continue; }
+                if (!ep.egressPort) { await store.outputs.report(row.id, { state: 'failed', last_error: 'the WebRTC worker for this session exposes no egress endpoint', ended_at: Date.now() }, guard); continue; }
                 egressBase = `http://127.0.0.1:${ep.egressPort}`;
             } else {
                 input = await inputUrlFor(session);
-                if (!input) { await store.outputs.report(row.id, { state: 'failed', last_error: `restream from ${session.protocol} sessions is not supported by OpenRestream yet`, ended_at: Date.now() }, { workerId: runtime.me.id }); continue; }
+                if (!input) { await store.outputs.report(row.id, { state: 'failed', last_error: `restream from ${session.protocol} sessions is not supported by OpenRestream yet`, ended_at: Date.now() }, guard); continue; }
             }
             // Let the ingest settle before pulling (Live waits 3 s for node-media-server's FLV).
             if (session.live_at && Date.now() - session.live_at < config.outputs.startDelayMs) continue;

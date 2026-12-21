@@ -32,6 +32,7 @@ class OutputRunner {
         this.workerGeneration = workerGeneration;
         this.outputEpoch = outputEpoch;
         this.delivery = null;
+        this.deliveryWrites = Promise.resolve();
         this.secrets = [];
         this.destinationId = destinationId;
         this.inputUrl = inputUrl;
@@ -66,7 +67,7 @@ class OutputRunner {
         return t;
     }
 
-    async report(change) { try { return await this.store.outputs.report(this.outputId, change, { workerId: this.workerId }); } catch (err) { this.log.error(`[restream] report ${this.outputId}: ${err.message}`); return null; } }
+    async report(change, outputEpoch = this.outputEpoch) { try { return await this.store.outputs.report(this.outputId, change, { workerId: this.workerId, outputEpoch }); } catch (err) { this.log.error(`[restream] report ${this.outputId}: ${err.message}`); return null; } }
     async note(level, message) { try { await this.store.outputs.log(this.outputId, this.destinationId, level, this.scrub(message)); } catch { /* logs are best effort */ } }
 
     /** ffmpeg's stderr can echo the output URL: never let a destination key reach a log or event. */
@@ -100,8 +101,11 @@ class OutputRunner {
             // No source yet (the producer has not appeared): retry with the usual backoff.
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
-        await this.beginDelivery(dest);
-        if (this.stopped) { this.endDelivery(); return; }
+        // Only a new FFmpeg process may adopt the latest epoch of this still-assigned output.
+        // In particular, a Stop followed immediately by Start can be missed by the worker's poll.
+        if (!await this.refreshDeliveryEpoch()) return this.stop('no longer assigned', { reportState: false });
+        if (this.stopped) return;
+        this.prepareDelivery(dest);
         this.spawn(destUrl, resolved.addresses[0]);
     }
 
@@ -167,6 +171,7 @@ class OutputRunner {
         const cur = {};
         proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 4096) stderr = stderr.slice(-4096); });
         proc.stdout.on('data', (d) => {
+            if (this.proc !== proc || this.stopped) return;
             progressBuf += d.toString();
             if (progressBuf.length > 8192) progressBuf = progressBuf.slice(-8192);
             let nl;
@@ -211,7 +216,24 @@ class OutputRunner {
         }, this.o.liveAckTimeoutMs);
     }
 
-    async beginDelivery(dest) {
+    async refreshDeliveryEpoch() {
+        if (!this.store.outputs.delivery || !this.workerId || this.outputEpoch == null) return true;
+        let row;
+        try {
+            row = await this.store.outputs.outputRow(this.outputId);
+        } catch {
+            // Don't stop restreaming for an unavailable proof. Any write for the last known epoch
+            // is still checked against the database's current assignment, intent, and destination.
+            return true;
+        }
+        if (!row || row.desired !== 'run' || row.worker_id !== this.workerId || row.worker_generation !== this.workerGeneration
+            || row.session_id !== this.sessionId || row.destination_id !== this.destinationId
+            || !['pending', 'starting', 'live', 'error'].includes(row.state)) return false;
+        this.outputEpoch = row.delivery_epoch;
+        return true;
+    }
+
+    prepareDelivery(dest) {
         if (!this.store.outputs.delivery || !this.workerId || !this.sessionId
             || this.workerGeneration == null || this.outputEpoch == null || dest.delivery_generation == null) return;
         const attempt = {
@@ -220,28 +242,40 @@ class OutputRunner {
             workerId: this.workerId, workerGeneration: this.workerGeneration, attemptId: randomUUID(),
             platform: dest.platform, channelRef: dest.channel_ref ?? null,
         };
-        try {
-            if (await this.store.outputs.delivery.begin(attempt)) {
-                this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null };
-            }
-        } catch { /* a proof unavailable to Live must not stop the actual restream */ }
+        this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null, pending: false, attempted: false, registered: false };
     }
 
     deliveryProgress(proc, progress) {
         const p = this.delivery;
-        if (this.stopped || this.proc !== proc || !p
-            || (progress.frame || 0) <= p.frame && (progress.out_ms || 0) <= p.outMs
-            || p.lastAt !== null && progress.at - p.lastAt < 2000) return;
+        const current = () => this.proc === proc && !this.stopped && this.delivery === p;
+        if (!p || !current() || p.pending
+            || ((progress.frame || 0) <= p.frame && (progress.out_ms || 0) <= p.outMs)
+            || (p.lastAt !== null && progress.at - p.lastAt < 2000)) return;
         p.lastAt = progress.at;
         p.frame = Math.max(p.frame, progress.frame || 0);
         p.outMs = Math.max(p.outMs, progress.out_ms || 0);
-        this.store.outputs.delivery.acknowledge(p.attempt).catch(() => {});
+        p.pending = true;
+        // Serialize registration, ack and cleanup across reconnects even within the same epoch.
+        // Each new advancing progress tick can recover a transient failed write, without holding up FFmpeg.
+        this.deliveryWrites = this.deliveryWrites.then(async () => {
+            if (!current()) return;
+            if (!p.registered) {
+                p.attempted = true;
+                p.registered = await this.store.outputs.delivery.begin(p.attempt);
+            }
+            if (p.registered && current()) await this.store.outputs.delivery.acknowledge(p.attempt);
+        }).catch(() => {}).finally(() => { p.pending = false; });
     }
 
     endDelivery() {
         const p = this.delivery;
         this.delivery = null;
-        if (p) this.store.outputs.delivery.end(p.attempt).catch(() => {});
+        if (p) {
+            this.deliveryWrites = this.deliveryWrites.then(async () => {
+                // A failed/ambiguous write may have committed. Deleting by this attempt ID is safe.
+                if (p.attempted) await this.store.outputs.delivery.end(p.attempt);
+            }).catch(() => {});
+        }
     }
 
     async confirmLive(proc) {
@@ -325,7 +359,7 @@ class OutputRunner {
         this.cleanupEgress().catch(() => {});
     }
 
-    stop(reason = 'stopped') {
+    stop(reason = 'stopped', { outputEpoch = this.outputEpoch, reportState = true } = {}) {
         if (this.stopped && !this.proc) return;
         this.stopped = true;
         this.endDelivery();
@@ -340,7 +374,7 @@ class OutputRunner {
         }
         this.status = 'stopped';
         this.note('info', `output stopped (${reason})`);
-        this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null });
+        if (reportState) this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch);
     }
 
     clearTimers() { for (const t of this.timers) clearTimeout(t); this.timers.clear(); }
