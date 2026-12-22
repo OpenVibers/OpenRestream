@@ -14,15 +14,16 @@ const MARKS = {
 // `ink` is how much of the brand colour a mark keeps, mixed with the theme's text colour, in dark and in light themes:
 // a brand colour alone vanished on some backgrounds (Kick's green and X's white on Bright and Gruvbox Light 1.1 to 1.4:1,
 // LinkedIn's blue on Nord 2.2:1). Each share is the largest (in steps of 5) that keeps the mark at 3:1 or better on
-// every built-in theme's page, card and hero panel; test/provider-logo-contrast.test.js holds it there.
+// every built-in theme's page, card and hero panel, also under the
+// hover tint of a diagram row; test/provider-logo-contrast.test.js holds it there.
 const PLATFORMS = [
-    { id: 'twitch', name: 'Twitch', color: '#9146FF', mark: 'twitch', ink: [75, 100] },
-    { id: 'youtube', name: 'YouTube', color: '#FF0033', mark: 'youtube', ink: [60, 85] },
-    { id: 'kick', name: 'Kick', color: '#53FC18', mark: null, ink: [100, 30] },
-    { id: 'x', name: 'X', color: '#E7E9EA', mark: 'x-twitter', ink: [100, 25] },
-    { id: 'facebook', name: 'Facebook', color: '#1877F2', mark: 'facebook', ink: [80, 90] },
-    { id: 'tiktok', name: 'TikTok', color: '#FE2C55', mark: 'tiktok', ink: [90, 80] },
-    { id: 'linkedin', name: 'LinkedIn', color: '#0A66C2', mark: 'linkedin', ink: [65, 100] },
+    { id: 'twitch', name: 'Twitch', color: '#9146FF', mark: 'twitch', ink: [65, 90] },
+    { id: 'youtube', name: 'YouTube', color: '#FF0033', mark: 'youtube', ink: [50, 80] },
+    { id: 'kick', name: 'Kick', color: '#53FC18', mark: null, ink: [100, 25] },
+    { id: 'x', name: 'X', color: '#E7E9EA', mark: 'x-twitter', ink: [100, 20] },
+    { id: 'facebook', name: 'Facebook', color: '#1877F2', mark: 'facebook', ink: [70, 80] },
+    { id: 'tiktok', name: 'TikTok', color: '#FE2C55', mark: 'tiktok', ink: [75, 75] },
+    { id: 'linkedin', name: 'LinkedIn', color: '#0A66C2', mark: 'linkedin', ink: [55, 100] },
 ];
 /** The custom properties a platform's mark reads (layout.js --ore-mark): its colour and its two shares. */
 function markStyle(p) {
