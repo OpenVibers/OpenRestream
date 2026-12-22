@@ -13,7 +13,7 @@
  * CSRF: every form carries a token derived from the session cookie (an attacker's page cannot
  * read the cookie, so it cannot produce the token); SameSite=Lax cookies are the second layer.
  */
-const { PLATFORMS, markSvg } = require('./platforms');
+const { PLATFORMS, markSvg, markStyle } = require('./platforms');
 const crypto = require('crypto');
 const cache = require('openvibe-shared/cache-policy');
 const ovServe = require('openvibe-shared/serve');
@@ -222,6 +222,17 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
 <dl class="ore-tier-grid">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>`;
     }
 
+    /** The hero's caption, as text: "Live on 4 places at once" (1: "place"). The words sit in .ore-v so that, without
+     *  script, the CSS can take them out of layout and the accessibility tree and draw the live count instead. */
+    function countText(n) {
+        return `Live on <span class="ore-n"><span class="ore-v">${n}</span></span> <span class="ore-places"><span class="ore-v">${n === 1 ? 'place' : 'places'}</span></span> at once`;
+    }
+    // Keeps the caption's number and plural in step with the switches (also after the browser restores them on Back).
+    // Marking the diagram tells the CSS the text is live, so the no-script counter steps aside.
+    const COUNT_SCRIPT = "(function(){var f=document.querySelector('.ore-flow');if(!f)return;var n=f.querySelector('.ore-n .ore-v'),w=f.querySelector('.ore-places .ore-v');if(!n||!w)return;"
+        + "function c(){var k=f.querySelectorAll('.ore-dest-in:checked').length;n.textContent=String(k);w.textContent=k===1?'place':'places';}"
+        + "f.setAttribute('data-count','');f.addEventListener('change',c);window.addEventListener('pageshow',c);c();})();";
+
     function frontPage(cfg, f) {
         const live = cfg.liveUrl;
         const n = (v) => Number(v).toLocaleString('en-US');
@@ -234,21 +245,27 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
         // The hero (the owner, 11-07: "way cooler animations and effects … stand out … platforms front-facing and easy to
         // see … switches … different on mobile versus desktop"): the signal itself. One stream goes in, OpenRestream fans
         // it out, and each platform has its own switch; the wires carry pulses only while their switch is on, and the
-        // count says how many places you would be live. Checkboxes, :has() and a CSS counter: no script, so it works
-        // under any CSP and without JavaScript. Left to right on a wide screen, top to bottom on a phone.
-        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="--c:${pl.color};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < 3 ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
+        // count says how many places you would be live. Checkboxes and :has() draw the switches and wires with no script.
+        // The count is real text (12-22, #2504: a CSS counter alone is no text, so a reader, a screen reader and the live
+        // region all got "Live on places at once"): the server writes the starting number, a few lines of script keep it
+        // and its plural right as switches change, and without JavaScript the server's words leave layout and the
+        // accessibility tree while a CSS counter draws and voices the number and place/places from the switches.
+        // Left to right on a wide screen, top to bottom on a phone.
+        const ON = 3;   // the first three platforms start on, and OpenVibe Live
+        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="${markStyle(pl)};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < ON ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
         const flow = `<div class="ore-flow" role="group" aria-label="Try it: switch platforms on and off">
 <div class="ore-src"><span class="ore-src-dot" aria-hidden="true"></span><b>Your stream</b><small>OBS, any encoder, or your browser</small></div>
 <span class="ore-trunk" aria-hidden="true"></span>
 <div class="ore-hub"><span class="ore-hub-ring" aria-hidden="true"></span><b>OpenRe.Stream</b></div>
 <ul class="ore-dests">${dests}<li class="ore-dest ore-dest-own" style="--c:var(--accent,#3b82f6);--i:${PLATFORMS.length}"><label><input type="checkbox" class="ore-dest-in" checked><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark ore-dest-ov" aria-hidden="true">OV</span><span class="ore-dest-name">OpenVibe</span><span class="ore-switch" aria-hidden="true"></span></label></li></ul>
-<p class="ore-total" aria-live="polite">Live on <span class="ore-n"></span> places at once</p>
-</div>`;
+<p class="ore-total" aria-live="polite" aria-atomic="true">${countText(Math.min(ON, PLATFORMS.length) + 1)}</p>
+</div>
+<script>${COUNT_SCRIPT}</script>`;
         const hero = `<section class="ore-hero" aria-label="OpenRe.Stream">
 <div class="ore-hero-copy">
 <p class="ore-eyebrow">Open restreaming · free · no follower minimum</p>
 ${kit.pageHead({ title: 'Go live once. Stream everywhere.', icon: 'live', lede: 'Send one stream from OBS or your browser to Twitch, YouTube, Kick and any RTMP or SRT server at once. Your OpenVibe Live channel comes with it.' })}
-<ul data-ovk-scroll="drift" class="ore-logos" aria-label="Streams to">${PLATFORMS.map((pl) => `<li style="--c:${pl.color}" title="${esc(pl.name)}">${markSvg(pl)}<span class="ore-sr">${esc(pl.name)}</span></li>`).join('')}</ul>
+<ul data-ovk-scroll="drift" class="ore-logos" aria-label="Streams to">${PLATFORMS.map((pl) => `<li style="${markStyle(pl)}" title="${esc(pl.name)}">${markSvg(pl)}<span class="ore-sr">${esc(pl.name)}</span></li>`).join('')}</ul>
 
 <div class="ore-actions"><a class="ore-btn ore-btn-primary" href="/streams">Start restreaming</a><a class="ore-btn" href="${esc(live)}">Go live from your browser</a></div>
 <p class="ore-note">Alpha: RTMP in; RTMP, RTMPS and SRT out. Going live from a browser happens on OpenVibe.Live for now (<a href="${esc(live)}/docs/go-live-in-your-browser">how it works</a>).</p>
