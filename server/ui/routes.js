@@ -222,6 +222,16 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
 <dl class="ore-tier-grid">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>`;
     }
 
+    /** The hero's caption, as text: "Live on 4 places at once" (1: "place"). */
+    function countText(n) {
+        return `Live on <span class="ore-n">${n}</span> <span class="ore-places">${n === 1 ? 'place' : 'places'}</span> at once`;
+    }
+    // Keeps the caption's number and plural in step with the switches (also after the browser restores them on Back).
+    // Marking the diagram tells the CSS the text is live, so the no-script counter steps aside.
+    const COUNT_SCRIPT = "(function(){var f=document.querySelector('.ore-flow');if(!f)return;var n=f.querySelector('.ore-n'),w=f.querySelector('.ore-places');"
+        + "function c(){var k=f.querySelectorAll('.ore-dest-in:checked').length;n.textContent=String(k);w.textContent=k===1?'place':'places';}"
+        + "f.setAttribute('data-count','');f.addEventListener('change',c);window.addEventListener('pageshow',c);c();})();";
+
     function frontPage(cfg, f) {
         const live = cfg.liveUrl;
         const n = (v) => Number(v).toLocaleString('en-US');
@@ -234,16 +244,21 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
         // The hero (the owner, 11-07: "way cooler animations and effects … stand out … platforms front-facing and easy to
         // see … switches … different on mobile versus desktop"): the signal itself. One stream goes in, OpenRestream fans
         // it out, and each platform has its own switch; the wires carry pulses only while their switch is on, and the
-        // count says how many places you would be live. Checkboxes, :has() and a CSS counter: no script, so it works
-        // under any CSP and without JavaScript. Left to right on a wide screen, top to bottom on a phone.
-        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="--c:${pl.color};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < 3 ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
+        // count says how many places you would be live. Checkboxes and :has() draw the switches and wires with no script.
+        // The count is real text (12-22, #2504: a CSS counter alone is no text, so a reader, a screen reader and the live
+        // region all got "Live on places at once"): the server writes the starting number, a few lines of script keep it
+        // and its plural right as switches change, and without JavaScript the CSS counter still draws it.
+        // Left to right on a wide screen, top to bottom on a phone.
+        const ON = 3;   // the first three platforms start on, and OpenVibe Live
+        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="--c:${pl.color};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < ON ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
         const flow = `<div class="ore-flow" role="group" aria-label="Try it: switch platforms on and off">
 <div class="ore-src"><span class="ore-src-dot" aria-hidden="true"></span><b>Your stream</b><small>OBS, any encoder, or your browser</small></div>
 <span class="ore-trunk" aria-hidden="true"></span>
 <div class="ore-hub"><span class="ore-hub-ring" aria-hidden="true"></span><b>OpenRe.Stream</b></div>
 <ul class="ore-dests">${dests}<li class="ore-dest ore-dest-own" style="--c:var(--accent,#3b82f6);--i:${PLATFORMS.length}"><label><input type="checkbox" class="ore-dest-in" checked><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark ore-dest-ov" aria-hidden="true">OV</span><span class="ore-dest-name">OpenVibe</span><span class="ore-switch" aria-hidden="true"></span></label></li></ul>
-<p class="ore-total" aria-live="polite">Live on <span class="ore-n"></span> places at once</p>
-</div>`;
+<p class="ore-total" aria-live="polite" aria-atomic="true">${countText(Math.min(ON, PLATFORMS.length) + 1)}</p>
+</div>
+<script>${COUNT_SCRIPT}</script>`;
         const hero = `<section class="ore-hero" aria-label="OpenRe.Stream">
 <div class="ore-hero-copy">
 <p class="ore-eyebrow">Open restreaming · free · no follower minimum</p>

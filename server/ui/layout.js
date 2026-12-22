@@ -57,7 +57,8 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 @keyframes ore-flow-44{to{transform:translateX(44px)}}
 .ore-hub{position:relative;border-color:color-mix(in srgb,var(--accent,#3b82f6) 45%,var(--ore-line))}
 .ore-hub-ring{width:30px;height:30px;border-radius:50%;border:3px solid var(--accent,#3b82f6);box-shadow:0 0 18px color-mix(in srgb,var(--accent,#3b82f6) 60%,transparent)}
-.ore-n::before{content:counter(ore-on)}
+/* The count is text; without script (no data-count) the CSS counter draws it in place of the starting number. */
+.ore-flow:not([data-count]) .ore-n{font-size:0}.ore-flow:not([data-count]) .ore-n::before{content:counter(ore-on);font-size:.78rem}
 .ore-total{margin:0;font-size:.78rem;font-weight:700;color:var(--ore-muted);text-align:center;max-width:14ch}
 @media (min-width:641px){.ore-src{grid-column:1;grid-row:1/3}.ore-trunk{grid-column:2;grid-row:1/3}.ore-hub{grid-column:3;grid-row:1;align-self:end}.ore-total{grid-column:3;grid-row:2;align-self:start;justify-self:center;margin-top:8px}.ore-dests{grid-column:4;grid-row:1/3;padding-left:6px}}
 .ore-n{color:var(--ore-text);font-weight:900}
