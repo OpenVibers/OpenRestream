@@ -103,6 +103,17 @@ t('a blank form is refused; without a key a destination is only saved as a draft
         assert.strictEqual(on.stream_key_hint, '****5555');
         assert.strictEqual((await edit({ enabled: '1' })).status, 303, 'once stored, an empty key keeps it');
         assert.strictEqual((await api.rt.store.outputs.getDestination(saved.id)).stream_key_hint, '****5555');
+        // Review of 7122c783 (1): a key of only spaces on edit is no key either, so it keeps the stored one too
+        // instead of erasing it and leaving an enabled destination that can never start.
+        assert.strictEqual((await edit({ enabled: '1', stream_key: '   ' })).status, 303, 'spaces on edit keep the stored key');
+        const kept = await api.rt.store.outputs.getDestination(saved.id);
+        assert.strictEqual(kept.has_stream_key, true);
+        assert.strictEqual(kept.stream_key_hint, '****5555');
+        assert.strictEqual(kept.enabled, true);
+        assert.strictEqual((await edit({ stream_key: '\t ' })).status, 303, 'and when the edit unticks enabled');
+        const draftKept = await api.rt.store.outputs.getDestination(saved.id);
+        assert.strictEqual(draftKept.enabled, false);
+        assert.strictEqual(draftKept.stream_key_hint, '****5555');
     } finally { await api.close(); }
 });
 

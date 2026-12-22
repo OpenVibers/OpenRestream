@@ -498,7 +498,8 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
      * becomes the new platform's usual server, or empty so Kick and custom ask for theirs, and an unchanged channel is
      * cleared. A value changed in the same save stays, and on the same platform every value is kept as posted.
      * An enabled destination needs a stream key (posted now, or already stored); without one it is refused unless the
-     * owner unticks enabled and so saves it as a draft, which never starts.
+     * owner unticks enabled and so saves it as a draft, which never starts. On edit a key that is empty or only spaces
+     * keeps the stored key.
      */
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
@@ -517,7 +518,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         };
         if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
         else if (switched) out.channel_ref = '';
-        if (!editing || b.stream_key) out.stream_key = b.stream_key || '';
+        // On edit an empty key keeps the stored one, and so does a key of only spaces (the form posts it as typed): it
+        // is no key, and passing it on would let the store trim it to nothing and erase the stored key.
+        if (!editing || String(b.stream_key || '').trim()) out.stream_key = b.stream_key || '';
         if (!editing || b.srt_passphrase) out.srt_passphrase = b.srt_passphrase || '';
         const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
         if (out.enabled && !hasKey) {
