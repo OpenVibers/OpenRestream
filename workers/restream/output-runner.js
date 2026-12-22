@@ -313,10 +313,11 @@ class OutputRunner {
         const ran = Date.now() - (this.startedAt || Date.now());
         if (code === 0) {
             this.status = 'stopped';
-            this.note('info', `ffmpeg exited cleanly after ${(ran / 1000).toFixed(1)}s`);
-            // A clean exit means the source ended; the session transition stops the output.
-            this.report({ state: 'stopped', ended_at: Date.now() });
             this.stopped = true;
+            this.note('info', `ffmpeg exited cleanly after ${(ran / 1000).toFixed(1)}s`);
+            // A clean exit means the source ended; the session transition stops the output. This run is over, so its
+            // WebRTC egress goes too, before the worker may start a replacement (which opens its own).
+            this.retire(this.report({ state: 'stopped', ended_at: Date.now() }));
             return;
         }
         const message = this.scrub(this.ackTimeout
@@ -356,15 +357,32 @@ class OutputRunner {
         this.stopped = true;
         this.endDelivery();
         this.clearTimers();
-        let cooldownMinutes = null;
-        if (cooldown) {
-            const r = await this.store.outputs.markDestinationFailure(this.destinationId, message);
-            cooldownMinutes = r ? r.cooldownMinutes : null;
-        }
-        this.status = 'failed';
-        this.note('error', `output failed: ${message}${cooldownMinutes ? ` (destination cooling down ${cooldownMinutes} min)` : ''}`);
-        this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
-        this.cleanupEgress().catch(() => {});
+        const failed = (async () => {
+            let cooldownMinutes = null;
+            if (cooldown) {
+                const r = await this.store.outputs.markDestinationFailure(this.destinationId, message);
+                cooldownMinutes = r ? r.cooldownMinutes : null;
+            }
+            this.status = 'failed';
+            this.note('error', `output failed: ${message}${cooldownMinutes ? ` (destination cooling down ${cooldownMinutes} min)` : ''}`);
+            this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
+        })();
+        this.retire(failed);
+        await failed;
+    }
+
+    /**
+     * The end of this runner, whatever ended it: wait for a pending start (it may still open a WebRTC egress) and for
+     * `pending` (the encoder's exit, or the final report), then remove the egress, then run `after`. The worker starts
+     * no replacement and hands nothing over while `retiring` is set, so two encoders or two egresses never overlap.
+     * A start that fails calls this from inside itself: `pending` must never wait on `retiring`.
+     */
+    retire(pending = null, after = null) {
+        this.retiring = Promise.allSettled([this.starting, pending])
+            .then(() => this.cleanupEgress()).catch(() => {})
+            .then(() => after && after()).catch(() => {})
+            .finally(() => { this.retiring = null; });
+        return this.retiring;
     }
 
     stop(reason = 'stopped', { outputEpoch = this.outputEpoch, reportState = true } = {}) {
@@ -383,10 +401,7 @@ class OutputRunner {
         });
         // A delayed start may still finish setting up WebRTC egress. Only clean up and allow a
         // replacement after setup and process teardown finish; both use the same output's SDP path.
-        this.retiring = Promise.allSettled([this.starting, exited])
-            .then(() => this.cleanupEgress()).catch(() => {})
-            .then(() => reportState && this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch))
-            .finally(() => { this.retiring = null; });
+        this.retire(exited, () => reportState && this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch));
         this.status = 'stopped';
         this.note('info', `output stopped (${reason})`);
     }

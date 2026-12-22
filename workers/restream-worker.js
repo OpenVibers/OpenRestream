@@ -120,13 +120,24 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
         }, config.workers.restreamPollMs);
     }
 
-    function stopAll(reason) {
-        for (const [id, r] of runners) { r.stop(reason); runners.delete(id); }
+    /**
+     * Stop every runner and resolve once each encoder has closed and its egress is gone. The runners stay listed until
+     * then: the worker counts them as active (no idle exit), a poll starts no replacement, and the exit hook can still
+     * kill a retiring encoder.
+     */
+    async function stopAll(reason, options) {
+        for (const r of runners.values()) r.stop(reason, options);
+        await Promise.allSettled([...runners.values()].map((r) => r.retiring));
+        for (const [id, r] of runners) if (r.stopped && !r.proc && !r.retiring) runners.delete(id);
     }
 
-    /** Drain deadline: stop here and let the coordinator give the outputs to the newest generation. */
+    /**
+     * Drain deadline: stop here and let the coordinator give the outputs to the newest generation, but only once the
+     * old encoders have closed and their egresses are gone; otherwise the new generation pushes (and proves delivery)
+     * beside them.
+     */
     async function handOver() {
-        for (const [id, r] of runners) { r.stopped = true; r.clearTimers(); if (r.proc) { try { r.proc.kill('SIGTERM'); } catch { /* */ } } runners.delete(id); }
+        await stopAll('drain deadline', { reportState: false });
         const n = await store.outputs.release(runtime.me.id);
         log.log(`[restream] drain deadline: released ${n} output(s) to the newest generation`);
     }
@@ -145,7 +156,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
         runtime,
         runners: () => runners,
         drain: async (reason) => await runtime.drainNow(reason),
-        close() { closing = true; clearTimeout(pollTimer); stopAll('closing'); runtime.stop(); },
+        close() { closing = true; clearTimeout(pollTimer); stopAll('closing').catch(() => {}); runtime.stop(); },
     };
 }
 

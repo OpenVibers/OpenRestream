@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { createRestreamWorker } = require('../workers/restream-worker');
@@ -15,7 +16,21 @@ const test = suite('output-deliveries-recovery');
 const dir = tmpDir();
 let nextSlot = 40;
 
-async function withDelivery(fn) {
+/** The WebRTC worker's loopback egress API, inert: it hands out numbered handles and records every call. */
+async function inertEgress() {
+    const calls = [];
+    let opened = 0;
+    const server = http.createServer((req, res) => {
+        const handle = req.method === 'DELETE' ? null : `fixture-egress-${++opened}`;
+        calls.push(req.method === 'DELETE' ? `DELETE ${req.url.split('/').pop()}` : `GET ${handle}`);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(handle ? { handle, sdp: 'v=0\r\n', transports: [{}] } : { ok: true }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { calls, port: server.address().port, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+async function withDelivery(fn, { protocol = 'rtmp' } = {}) {
     const clock = manualClock();
     const slot = String(++nextSlot);
     const api = await bootApi({
@@ -25,30 +40,37 @@ async function withDelivery(fn) {
     });
     const { store } = api.rt;
     const processes = [];
-    const worker = createRestreamWorker({
-        rt: api.rt, log: silent, exit: () => {},
-        spawnImpl: () => {
-            const p = new EventEmitter();
-            p.stdout = new PassThrough();
-            p.stderr = new PassThrough();
-            p.signals = [];
-            p.kill = (signal) => { p.signals.push(signal); };
-            processes.push(p);
-            return p;
-        },
-    });
+    const spawnImpl = () => {
+        const p = new EventEmitter();
+        p.stdout = new PassThrough();
+        p.stderr = new PassThrough();
+        p.signals = [];
+        p.kill = (signal) => { p.signals.push(signal); };
+        processes.push(p);
+        return p;
+    };
+    const workers = [];
+    const newWorker = () => {
+        const w = createRestreamWorker({ rt: api.rt, log: silent, exit: () => {}, spawnImpl });
+        workers.push(w);
+        return w;
+    };
+    const worker = newWorker();
+    const egress = protocol === 'webrtc' ? await inertEgress() : null;
     try {
         const row = await worker.start();
-        const ingest = await store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361 } });
+        const ingest = egress
+            ? await store.workers.register({ kind: 'webrtc', endpoints: { publicPort: 9936, egressPort: egress.port } })
+            : await store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361 } });
         await store.workers.ready(ingest.id);
         const { definition, key } = await store.definitions.create({
-            owner_subject: OWNER, protocols: ['rtmp'],
+            owner_subject: OWNER, protocols: [protocol],
             external_refs: [{ service: 'live', type: 'managed_stream', id: slot }],
         });
         const destination = await store.outputs.createDestination(definition.id, {
             platform: 'kick', channel_ref: 'fixture', server_url: 'rtmp://127.0.0.1:1/test', stream_key: 'fixture-local',
         });
-        const { session } = await store.sessions.admit({ definition, key, protocol: 'rtmp', worker: ingest });
+        const { session } = await store.sessions.admit({ definition, key: egress ? null : key, protocol, worker: await store.workers.get(ingest.id) });
         await store.sessions.transition(session.id, 'live');
         const { id: outputId } = await store.outputs.startDestination(destination.id);
         const token = serviceToken('live', ['openre.session.read']);
@@ -72,9 +94,10 @@ async function withDelivery(fn) {
         const at = (n) => waitFor(() => processes[n], { timeoutMs: 4500, what: `FFmpeg process ${n + 1}` });
         const start = async () => { await store.outputs.assignPending(row); await worker.poll(); return at(0); };
         const progress = (p, value) => p.stdout.write(`frame=${value}\nout_time_us=${value * 1000}\nprogress=continue\n`);
-        await fn({ clock, store, worker, row, destination, outputId, read, proof, at, start, progress, processes, control });
+        await fn({ clock, store, worker, row, destination, outputId, read, proof, at, start, progress, processes, control, egress, newWorker });
     } finally {
-        worker.close();
+        for (const w of workers) w.close();
+        if (egress) await egress.close();
         await api.close();
     }
 }
@@ -145,6 +168,72 @@ test('an observed Stop handles Start before and after encoder exit without accep
             assert.equal((await proof(original.output_attempt_id)).output_id, outputId);
         });
     }
+});
+
+test('a clean encoder exit after a missed Stop→Start removes its WebRTC egress before a replacement opens one', async () => {
+    await withDelivery(async ({ worker, outputId, proof, at, start, progress, processes, control, egress }) => {
+        const first = await start();
+        progress(first, 1);
+        const original = await proof();
+        const runner = worker.runners().get(outputId);
+        assert.deepEqual(egress.calls, ['GET fixture-egress-1']);
+        await control('stop');
+        await control('start'); // no worker poll between them: the Stop→Start is missed
+        first.emit('close', 0);
+        await worker.poll();
+        assert.equal(processes.length, 1, 'no replacement while the old egress may still be open');
+        await runner.retiring;
+        assert.deepEqual(egress.calls, ['GET fixture-egress-1', 'DELETE fixture-egress-1'], 'the clean exit removes its own egress');
+        await worker.poll();
+        const next = await at(1);
+        progress(next, 2);
+        await proof(original.output_attempt_id);
+        assert.deepEqual(egress.calls.slice(2), ['GET fixture-egress-2']);
+        const replacement = worker.runners().get(outputId);
+        assert.notEqual(replacement, runner);
+        await control('stop');
+        await worker.poll();
+        assert.deepEqual(next.signals, ['SIGTERM']);
+        next.emit('close', 0);
+        await replacement.retiring;
+        assert.deepEqual(egress.calls, ['GET fixture-egress-1', 'DELETE fixture-egress-1', 'GET fixture-egress-2', 'DELETE fixture-egress-2'],
+            'each egress is opened once and removed once; none is left behind');
+    }, { protocol: 'webrtc' });
+});
+
+test('a drain deadline hands an output over only after its encoder closed and its egress is gone', async () => {
+    await withDelivery(async ({ store, worker, read, proof, at, start, progress, processes, egress, newWorker }) => {
+        const first = await start();
+        progress(first, 1);
+        const original = await proof();
+        const release = store.outputs.release;
+        const released = [];
+        store.outputs.release = async (workerId) => {
+            released.push({ workerId, encoderClosed: first.closed === true, egress: [...egress.calls] });
+            return release(workerId);
+        };
+        const me = worker.runtime.me;
+        assert.ok(await store.workers.drain(me.id, Date.now() - 1));
+        await worker.runtime.beat();
+        await waitFor(() => first.signals.length > 0, { timeoutMs: 4500, what: 'the drain deadline ends the old encoder' });
+        await waitFor(async () => (await read()).length === 0, { timeoutMs: 4500, what: 'the old attempt stops proving delivery' });
+        await worker.poll();
+        assert.deepEqual(released, [], 'nothing is handed over while the old encoder still runs');
+        assert.equal(processes.length, 1);
+        first.closed = true;
+        first.emit('close', 255);
+        await waitFor(() => released.length > 0, { timeoutMs: 4500, what: 'the handover after the encoder closed' });
+        assert.deepEqual(released[0], { workerId: me.id, encoderClosed: true, egress: ['GET fixture-egress-1', 'DELETE fixture-egress-1'] });
+        const next = newWorker();
+        const nextRow = await next.start();
+        await store.outputs.assignPending(nextRow);
+        await next.poll();
+        const replacement = await at(1);
+        progress(replacement, 2);
+        const fresh = await proof(original.output_attempt_id, 'the newest generation proves its own delivery');
+        assert.equal(fresh.worker_generation, nextRow.generation);
+        assert.deepEqual(egress.calls.slice(2), ['GET fixture-egress-2']);
+    }, { protocol: 'webrtc' });
 });
 
 test('a temporary read outage preserves a startup already bound to the current polled epoch', async () => {
