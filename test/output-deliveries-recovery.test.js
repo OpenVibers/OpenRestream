@@ -309,7 +309,7 @@ test('retirement waits for delayed WebRTC setup and cleans only the old egress',
         } },
         spawnImpl: () => { children++; },
         fetchImpl: async (url, { method } = {}) => {
-            if (method === 'DELETE') { deletes.push(url); return { ok: true }; }
+            if (method === 'DELETE') { deletes.push(url); return { status: 200, json: async () => ({ ok: true }) }; }
             getStarted();
             return reply;
         },

@@ -64,9 +64,8 @@ function createOutputDeliveries({ db, config, clock }) {
     return {
         begin: async (attempt) => (await begin.run({ ...attempt, ...time() })).changes === 1,
         acknowledge: async ({ outputId, attemptId, observedAt }) => {
-            const t = time();
-            const seen = Number.isFinite(observedAt) ? observedAt : t.now;
-            return (await acknowledge.run({ outputId, attemptId, ...t, observedAt: seen })).changes === 1;
+            if (!Number.isSafeInteger(observedAt) || observedAt < 0) return false;
+            return (await acknowledge.run({ outputId, attemptId, ...time(), observedAt })).changes === 1;
         },
         end: async ({ outputId, attemptId }) => (await end.run(outputId, attemptId)).changes === 1,
         currentForSession: async (sessionId, ownerSubject, slotId) =>

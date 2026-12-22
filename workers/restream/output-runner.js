@@ -7,6 +7,7 @@
  * failure only ever ends this output — the source session is never touched from here.
  */
 const { spawn } = require('child_process');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { randomUUID } = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -26,13 +27,14 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true }) {
         this.outputId = outputId;
         this.workerId = workerId;
         this.workerGeneration = workerGeneration;
         this.outputEpoch = outputEpoch;
         // The store's clock: a receipt carries the time this worker saw the progress, not when its write landed.
         this.clock = clock || { now: () => Date.now() };
+        this.mayStart = mayStart;
         this.delivery = null;
         this.deliveryWrites = Promise.resolve();
         this.secrets = [];
@@ -88,22 +90,32 @@ class OutputRunner {
         return this.starting;
     }
 
+    canStartOutput() {
+        if (this.stopped) return false;
+        if (this.mayStart()) return true;
+        this.stop('worker draining', { reportState: false });
+        return false;
+    }
+
     async startOutput() {
+        if (!this.canStartOutput()) return;
         // Bind this child before reading its destination or preparing input. A later Stop/Start
         // must replace it, not let a stale destination snapshot adopt the new epoch.
         if (!await this.refreshDeliveryEpoch()) return this.stop('no longer assigned', { reportState: false });
-        if (this.stopped) return;
+        if (!this.canStartOutput()) return;
         let dest;
         try { dest = await this.store.outputs.destinationForWorker(this.destinationId); } catch (err) {
+            if (!this.canStartOutput()) return;
             return this.fail(`destination secrets unavailable: ${err.message}`, { cooldown: false });
         }
+        if (!this.canStartOutput()) return;
         if (!dest || !dest.enabled || dest.hold_reason) return this.stop('destination disabled');
         this.platform = dest.platform || 'custom';
         this.secrets = [dest.stream_key, dest.srt_passphrase].filter(Boolean);
         const v = validateDestinationUrl(dest.server_url, { allowPrivate: this.o.allowPrivateHosts });
         if (!v.ok) return this.fail(v.error, { cooldown: false });
         const resolved = await checkResolvedHost(v.host, { allowPrivate: this.o.allowPrivateHosts, ...(this.lookup ? { lookup: this.lookup } : {}) });
-        if (this.stopped) return;
+        if (!this.canStartOutput()) return;
         if (!resolved.ok) return this.fail(`destination refused: ${resolved.error}`, { cooldown: false });
         const destUrl = buildDestUrl(dest);
         if (!destUrl) return this.fail('destination has no usable URL or stream key', { cooldown: false });
@@ -111,7 +123,7 @@ class OutputRunner {
         this.overrides = customOverrides(dest);
         if (this.source === 'webrtc') {
             const prep = await this.prepareWebrtc();
-            if (this.stopped) return;
+            if (!this.canStartOutput()) return;
             // No source yet (the producer has not appeared): retry with the usual backoff.
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
@@ -126,28 +138,57 @@ class OutputRunner {
      */
     async prepareWebrtc() {
         if (this.sdpPath && this.egressHandle) return { ok: true };
+        // A prior open whose local setup failed still owns a handle. Never open another until it is gone.
+        if (this.egressHandle && !await this.cleanupEgress()) return { ok: false, error: 'previous egress cleanup pending' };
+        if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
         if (!this.egressBase || !this.sessionId) return { ok: false, error: 'no WebRTC egress endpoint for this session' };
         let res;
         try {
             const port = await allocateUdpPortPair();
+            if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
             const r = await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}?vport=${port}&aport=${port + 2}`, { signal: AbortSignal.timeout(8000) });
             if (!r.ok) { const body = await r.json().catch(() => ({})); return { ok: false, error: `WebRTC source not ready (${body.error || r.status})` }; }
             res = await r.json();
         } catch (err) {
             return { ok: false, error: `WebRTC egress request failed: ${err.message}` };
         }
+        if (typeof res?.handle !== 'string' || !res.handle) return { ok: false, error: 'egress returned no handle' };
+        this.egressHandle = res.handle; // retain ownership even if local setup below fails
+        if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
         const sdpPath = path.join(os.tmpdir(), `openre-restream-${this.outputId}.sdp`);
         try { fs.writeFileSync(sdpPath, res.sdp, 'utf8'); } catch (err) { return { ok: false, error: `SDP not writable: ${err.message}` }; }
         this.sdpPath = sdpPath;
-        this.egressHandle = res.handle;
         this.hasAudio = Array.isArray(res.transports) && res.transports.length > 1;
         return { ok: true };
     }
 
     async cleanupEgress() {
-        if (this.egressHandle && this.egressBase) { try { await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}/${this.egressHandle}`, { method: 'DELETE', signal: AbortSignal.timeout(5000) }); } catch { /* best effort */ } }
-        this.egressHandle = null;
-        if (this.sdpPath) { try { fs.unlinkSync(this.sdpPath); } catch { /* gone */ } this.sdpPath = null; }
+        if (this.egressHandle) {
+            if (!this.egressBase) return false;
+            try {
+                const res = await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}/${this.egressHandle}`, { method: 'DELETE', signal: AbortSignal.timeout(5000) });
+                if (res.status !== 200 && res.status !== 404) return false;
+                const result = await res.json();
+                // The worker's typed session absence is conclusive; a generic 404 is not.
+                if (!(res.status === 200 && result?.ok === true)
+                    && !(res.status === 404 && result?.error === 'session_not_found')) return false;
+            } catch { return false; }
+            this.egressHandle = null;
+        }
+        if (this.sdpPath) {
+            try { fs.unlinkSync(this.sdpPath); } catch (err) { if (err.code !== 'ENOENT') return false; }
+            this.sdpPath = null;
+        }
+        return true;
+    }
+
+    waitForCleanupRetry(ms) { return sleep(ms); }
+
+    async confirmCleanup() {
+        for (let delay = 1000; ; delay = Math.min(10000, delay * 2)) {
+            if (await this.cleanupEgress()) return;
+            await this.waitForCleanupRetry(delay);
+        }
     }
 
     spawn(destUrl, address = null) {
@@ -210,7 +251,7 @@ class OutputRunner {
                     last.outMs = Math.max(last.outMs, cur.out_ms || 0);
                     if (!this.liveThisRun && ((cur.frame || 0) > 0 || (cur.out_ms || 0) > 0)) this.confirmLive(proc);
                     else if (advanced) this.reportLive(proc); // a failed one-time live write is retried on new media
-                    this.deliveryProgress(proc, cur, observedAt);
+                    if (advanced) this.deliveryProgress(proc, cur, observedAt);
                     if (Date.now() - this.lastProgressReport > 2000) {
                         this.lastProgressReport = Date.now();
                         this.report({ progress: { ...cur } });
@@ -343,7 +384,7 @@ class OutputRunner {
             this.note('info', `ffmpeg exited cleanly after ${(ran / 1000).toFixed(1)}s`);
             // A clean exit means the source ended; the session transition stops the output. This run is over, so its
             // WebRTC egress goes too, before the worker may start a replacement (which opens its own).
-            this.retire(this.report({ state: 'stopped', ended_at: Date.now() }));
+            this.retire(null, () => this.report({ state: 'stopped', ended_at: Date.now() }));
             return;
         }
         const message = this.scrub(this.ackTimeout
@@ -383,7 +424,7 @@ class OutputRunner {
         this.stopped = true;
         this.endDelivery();
         this.clearTimers();
-        const failed = (async () => {
+        this.retire(null, async () => {
             let cooldownMinutes = null;
             if (cooldown) {
                 const r = await this.store.outputs.markDestinationFailure(this.destinationId, message);
@@ -391,23 +432,24 @@ class OutputRunner {
             }
             this.status = 'failed';
             this.note('error', `output failed: ${message}${cooldownMinutes ? ` (destination cooling down ${cooldownMinutes} min)` : ''}`);
-            this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
-        })();
-        this.retire(failed);
-        await failed;
+            await this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
+        });
     }
 
     /**
      * The end of this runner, whatever ended it: wait for a pending start (it may still open a WebRTC egress) and for
-     * `pending` (the encoder's exit, or the final report), then remove the egress, then run `after`. The worker starts
+     * `pending` (the encoder's exit), settle old receipt writes, confirm egress removal, and then run `after`. The worker starts
      * no replacement and hands nothing over while `retiring` is set, so two encoders or two egresses never overlap.
      * A start that fails calls this from inside itself: `pending` must never wait on `retiring`.
      */
     retire(pending = null, after = null) {
-        this.retiring = Promise.allSettled([this.starting, pending])
-            .then(() => this.cleanupEgress()).catch(() => {})
-            .then(() => after && after()).catch(() => {})
-            .finally(() => { this.retiring = null; });
+        if (this.retiring) return this.retiring;
+        this.retiring = Promise.allSettled([this.starting, pending, this.deliveryWrites])
+            .then(() => this.confirmCleanup())
+            .then(async () => {
+                try { await after?.(); } catch { /* terminal reporting is best effort after confirmed cleanup */ }
+                this.retiring = null;
+            });
         return this.retiring;
     }
 

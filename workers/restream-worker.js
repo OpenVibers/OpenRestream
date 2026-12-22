@@ -20,12 +20,14 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
     const runners = new Map(); // output id → OutputRunner
     let pollTimer = null;
     let closing = false;
+    let drainRequests = 0;
+    const mayStart = () => !closing && !runtime.draining && !drainRequests;
 
     const runtime = createWorkerRuntime({
         rt, kind: 'restream', log, exit,
         hooks: {
             onDrainDeadline: async () => await handOver(),
-            onLost: () => stopAll('worker lost'),
+            onLost: () => { closing = true; clearTimeout(pollTimer); return stopAll('worker lost'); },
             activeCount: () => runners.size,
             onExit: async () => { closing = true; clearTimeout(pollTimer); if (runtime.me) await store.outputs.release(runtime.me.id); },
         },
@@ -52,6 +54,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             seen.add(row.id);
             let runner = runners.get(row.id);
             const session = await store.sessions.get(row.session_id);
+            if (closing) return;
             const shouldRun = row.desired === 'run' && session && session.state === 'live';
             const guard = { workerId: runtime.me.id, outputEpoch: row.delivery_epoch };
             const epochChange = runner?.outputEpoch != null && row.delivery_epoch != null
@@ -77,7 +80,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             if (runner?.retiring) continue; // No overlapping pushes or replacement egress cleanup.
             if (runner?.stopped) {
                 runners.delete(row.id);
-                if (epochChange === 0n) continue;
+                if (epochChange === 0n && !runtime.draining) continue;
                 runner = null;
             }
             if (runner) continue;
@@ -86,23 +89,32 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             // live) goes back to the coordinator as pending for the newest generation, under this worker's
             // assignment and the epoch it read.
             if (runtime.draining) { await store.outputs.handBack(row.id, guard); seen.delete(row.id); continue; }
+            if (!mayStart()) continue;
             // The source URL for RTMP (loopback FLV) and JSMPEG (data tap); WebRTC has no pullable
             // URL — the runner asks the owning worker for a PlainRTP egress instead (egressBase).
             let input = null;
             let egressBase = null;
+            let inputProblem = null;
             if (session.protocol === 'webrtc') {
                 const owner = session.worker_id ? await store.workers.get(session.worker_id) : null;
                 const ep = (owner && owner.endpoints) || {};
-                if (!ep.egressPort) { await store.outputs.report(row.id, { state: 'failed', last_error: 'the WebRTC worker for this session exposes no egress endpoint', ended_at: Date.now() }, guard); continue; }
-                egressBase = `http://127.0.0.1:${ep.egressPort}`;
+                if (ep.egressPort) egressBase = `http://127.0.0.1:${ep.egressPort}`;
+                else inputProblem = 'the WebRTC worker for this session exposes no egress endpoint';
             } else {
                 input = await inputUrlFor(session);
-                if (!input) { await store.outputs.report(row.id, { state: 'failed', last_error: `restream from ${session.protocol} sessions is not supported by OpenRestream yet`, ended_at: Date.now() }, guard); continue; }
+                if (!input) inputProblem = `restream from ${session.protocol} sessions is not supported by OpenRestream yet`;
+            }
+            if (closing) return;
+            if (runtime.draining) { await store.outputs.handBack(row.id, guard); seen.delete(row.id); continue; }
+            if (!mayStart()) continue;
+            if (inputProblem) {
+                await store.outputs.report(row.id, { state: 'failed', last_error: inputProblem, ended_at: Date.now() }, guard);
+                continue;
             }
             // Let the ingest settle before pulling (Live waits 3 s for node-media-server's FLV).
             if (session.live_at && Date.now() - session.live_at < config.outputs.startDelayMs) continue;
             runner = new OutputRunner({ outputId: row.id, destinationId: row.destination_id, inputUrl: input, source: session.protocol, sessionId: session.id, egressBase, store, config, log, spawnImpl, lookup, workerId: runtime.me.id,
-                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch, clock: rt.clock });
+                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch, clock: rt.clock, mayStart });
             runners.set(row.id, runner);
             runner.start().catch((err) => runner.fail(err.message, { cooldown: false }));
         }
@@ -129,7 +141,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
      */
     async function stopAll(reason, options) {
         for (const r of runners.values()) r.stop(reason, options);
-        await Promise.allSettled([...runners.values()].map((r) => r.retiring));
+        await Promise.all([...runners.values()].map((r) => r.retiring));
         for (const [id, r] of runners) if (r.stopped && !r.proc && !r.retiring) runners.delete(id);
     }
 
@@ -157,7 +169,10 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
         poll,
         runtime,
         runners: () => runners,
-        drain: async (reason) => await runtime.drainNow(reason),
+        async drain(reason) {
+            drainRequests++;
+            try { return await runtime.drainNow(reason); } finally { drainRequests--; }
+        },
         close() { closing = true; clearTimeout(pollTimer); stopAll('closing').catch(() => {}); runtime.stop(); },
     };
 }

@@ -37,7 +37,9 @@ progress without restarting the encoder (the run's epoch-guarded `live` state to
 hidden). A new process starts without proof, even when it reuses the same output row.
 Delivery edits/re-keys, stop/restart, assignment changes, ended or expiring ingest, and stale workers or progress make
 old receipts unreadable. A draining worker returns an output it no longer runs (say, after closing the encoder on a
-missed Stop→Start) to `pending` under its assignment and epoch, so the newest generation picks it up. Database
+missed Stop→Start) to `pending` under its assignment and epoch, so the newest generation picks it up. It starts no
+new output after drain begins. Retirement keeps ownership and retries cleanup at a bounded cadence until the prior
+consumer is confirmed closed or its session is known absent. Unconfirmed cleanup does not hand the output over. Database
 generation fences also cover writes by older control-plane binaries. Legacy workers produce no proof; existing
 destination, output, and viewer-count responses do not change.
 
