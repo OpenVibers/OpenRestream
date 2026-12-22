@@ -115,11 +115,13 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         assert.match(serverNav[0], /href="\/streams"[^>]*>Streams</);
         assert.match(serverNav[0], /href="\/go-live"[^>]*>Go live</);
         assert.match(r.text, /ovk-page-head/);
-        // The hero's signal flow (11-07): every platform with its own switch, the count by CSS, no script needed.
+        // The hero's signal flow (11-07): every platform with its own switch, no script in the switches; the count is text
+        // from the server (#2504; hero-count-chrome follows it in a browser).
         const flow = (/<div class="ore-flow"[\s\S]*?<\/ul>/.exec(r.text) || [''])[0];
         for (const name of ['Twitch', 'YouTube', 'Kick', 'X', 'Facebook', 'TikTok', 'LinkedIn', 'OpenVibe']) assert.match(flow, new RegExp('<span class="ore-dest-name">' + name + '</span>'), name);
         assert.match(flow, /<input type="checkbox" class="ore-dest-in" checked>/);
         assert.doesNotMatch(flow, /<script/);
+        assert.match(r.text, /<p class="ore-total" aria-live="polite" aria-atomic="true">Live on <span class="ore-n"><span class="ore-v">4<\/span><\/span> <span class="ore-places"><span class="ore-v">places<\/span><\/span> at once<\/p>/);
         // The free tier's real limits, as the service runs them (market outcome 1): the cap from its own config.
         const tier = (/<section class="sc-sec ore-tier"[\s\S]*?<\/section>/.exec(r.text) || [''])[0];
         assert.match(tier, /<h2 id="ore-tier-h"[^>]*>[\s\S]*?The free tier, in numbers<\/h2>/);
