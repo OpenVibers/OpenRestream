@@ -26,11 +26,13 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null }) {
         this.outputId = outputId;
         this.workerId = workerId;
         this.workerGeneration = workerGeneration;
         this.outputEpoch = outputEpoch;
+        // The store's clock: a receipt carries the time this worker saw the progress, not when its write landed.
+        this.clock = clock || { now: () => Date.now() };
         this.delivery = null;
         this.deliveryWrites = Promise.resolve();
         this.secrets = [];
@@ -170,6 +172,8 @@ class OutputRunner {
         const startedAt = Date.now();
         this.startedAt = startedAt;
         this.liveThisRun = false;
+        this.liveUnreported = false;
+        this.liveWrite = null;
         this.status = 'starting';
         this.report({ state: 'starting', started_at: startedAt, restart_attempts: this.restartAttempts, next_restart_at: null });
 
@@ -177,6 +181,7 @@ class OutputRunner {
         let progressBuf = '';
         let progressSeen = false;
         const cur = {};
+        const last = { frame: 0, outMs: 0 };
         proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 4096) stderr = stderr.slice(-4096); });
         proc.stdout.on('data', (d) => {
             if (this.proc !== proc || this.stopped) return;
@@ -199,8 +204,13 @@ class OutputRunner {
                 else if (k === 'progress') {
                     progressSeen = true;
                     cur.at = Date.now();
+                    const observedAt = this.clock.now();
+                    const advanced = (cur.frame || 0) > last.frame || (cur.out_ms || 0) > last.outMs;
+                    last.frame = Math.max(last.frame, cur.frame || 0);
+                    last.outMs = Math.max(last.outMs, cur.out_ms || 0);
                     if (!this.liveThisRun && ((cur.frame || 0) > 0 || (cur.out_ms || 0) > 0)) this.confirmLive(proc);
-                    this.deliveryProgress(proc, cur);
+                    else if (advanced) this.reportLive(proc); // a failed one-time live write is retried on new media
+                    this.deliveryProgress(proc, cur, observedAt);
                     if (Date.now() - this.lastProgressReport > 2000) {
                         this.lastProgressReport = Date.now();
                         this.report({ progress: { ...cur } });
@@ -250,16 +260,17 @@ class OutputRunner {
             workerId: this.workerId, workerGeneration: this.workerGeneration, attemptId: randomUUID(),
             platform: dest.platform, channelRef: dest.channel_ref ?? null,
         };
-        this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null, pending: false, attempted: false, registered: false };
+        this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null, observedAt: null, pending: false, attempted: false, registered: false };
     }
 
-    deliveryProgress(proc, progress) {
+    deliveryProgress(proc, progress, observedAt = this.clock.now()) {
         const p = this.delivery;
         const current = () => this.proc === proc && !this.stopped && this.delivery === p;
         if (!p || !current() || p.pending
             || ((progress.frame || 0) <= p.frame && (progress.out_ms || 0) <= p.outMs)
             || (p.lastAt !== null && progress.at - p.lastAt < 2000)) return;
         p.lastAt = progress.at;
+        p.observedAt = observedAt;
         p.frame = Math.max(p.frame, progress.frame || 0);
         p.outMs = Math.max(p.outMs, progress.out_ms || 0);
         p.pending = true;
@@ -271,7 +282,8 @@ class OutputRunner {
                 p.attempted = true;
                 p.registered = await this.store.outputs.delivery.begin(p.attempt);
             }
-            if (p.registered && current()) await this.store.outputs.delivery.acknowledge(p.attempt);
+            // Stamp the time this progress was seen: a write that waited must not make old media look fresh.
+            if (p.registered && current()) await this.store.outputs.delivery.acknowledge({ ...p.attempt, observedAt: p.observedAt });
         }).catch(() => {}).finally(() => { p.pending = false; });
     }
 
@@ -294,7 +306,9 @@ class OutputRunner {
         this.status = 'live';
         try { await this.store.outputs.clearDestinationCooldown(this.destinationId); } catch { /* */ }
         if (this.proc !== proc || this.stopped) return;
-        this.report({ state: 'live', live_at: Date.now(), last_error: null });
+        this.liveAt = Date.now();
+        this.liveUnreported = true;
+        this.reportLive(proc);
         this.note('info', 'output is live');
         this.timer(() => {
             if (this.proc === proc && this.status === 'live') {
@@ -304,6 +318,18 @@ class OutputRunner {
                 this.report({ restart_attempts: 0 });
             }
         }, this.o.stableMs);
+    }
+
+    /**
+     * The run's one `live` state write (epoch-guarded like every report). Live reads a receipt only while the row says
+     * live, so until this write lands it is retried on each advancing progress tick, one at a time, without touching
+     * the encoder.
+     */
+    reportLive(proc) {
+        if (!this.liveUnreported || this.liveWrite || this.proc !== proc || this.stopped) return;
+        this.liveWrite = this.report({ state: 'live', live_at: this.liveAt, last_error: null })
+            .then((row) => { if (row && this.proc === proc) this.liveUnreported = false; })
+            .finally(() => { this.liveWrite = null; });
     }
 
     onExit(code, raw) {

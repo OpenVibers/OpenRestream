@@ -81,9 +81,11 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
                 runner = null;
             }
             if (runner) continue;
-            // A draining generation starts nothing new: an output assigned to it but not started yet
-            // goes back to the coordinator for the newest generation.
-            if (runtime.draining) { await store.outputs.unassign(row.id); seen.delete(row.id); continue; }
+            // A draining generation starts nothing new: an output assigned to it that it does not run (not
+            // started yet, or its encoder already closed after a missed Stop→Start while the row still says
+            // live) goes back to the coordinator as pending for the newest generation, under this worker's
+            // assignment and the epoch it read.
+            if (runtime.draining) { await store.outputs.handBack(row.id, guard); seen.delete(row.id); continue; }
             // The source URL for RTMP (loopback FLV) and JSMPEG (data tap); WebRTC has no pullable
             // URL — the runner asks the owning worker for a PlainRTP egress instead (egressBase).
             let input = null;
@@ -100,7 +102,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             // Let the ingest settle before pulling (Live waits 3 s for node-media-server's FLV).
             if (session.live_at && Date.now() - session.live_at < config.outputs.startDelayMs) continue;
             runner = new OutputRunner({ outputId: row.id, destinationId: row.destination_id, inputUrl: input, source: session.protocol, sessionId: session.id, egressBase, store, config, log, spawnImpl, lookup, workerId: runtime.me.id,
-                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch });
+                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch, clock: rt.clock });
             runners.set(row.id, runner);
             runner.start().catch((err) => runner.fail(err.message, { cooldown: false }));
         }

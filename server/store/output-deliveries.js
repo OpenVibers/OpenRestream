@@ -30,8 +30,11 @@ function createOutputDeliveries({ db, config, clock }) {
             worker_id = EXCLUDED.worker_id, worker_generation = EXCLUDED.worker_generation, attempt_id = EXCLUDED.attempt_id,
             platform = EXCLUDED.platform, channel_ref = EXCLUDED.channel_ref, acknowledged_at = NULL
         WHERE output_delivery_receipts.output_epoch <= EXCLUDED.output_epoch`);
-    const acknowledge = db.prepare(`UPDATE output_delivery_receipts p SET acknowledged_at = GREATEST(p.acknowledged_at, @now)
-        WHERE p.output_id = @outputId AND p.attempt_id = @attemptId AND EXISTS (
+    // The acknowledgement is the time the worker saw the progress (never in the future), not when this write ran:
+    // a write that waited on registration or the database must not make an older frame look fresh.
+    const acknowledge = db.prepare(`UPDATE output_delivery_receipts p
+        SET acknowledged_at = GREATEST(p.acknowledged_at, LEAST(CAST(@observedAt AS bigint), CAST(@now AS bigint)))
+        WHERE p.output_id = @outputId AND p.attempt_id = @attemptId AND LEAST(CAST(@observedAt AS bigint), CAST(@now AS bigint)) >= @ackSince AND EXISTS (
             SELECT 1 FROM outputs o ${joined}
              WHERE o.id = p.output_id AND o.state IN ('pending', 'starting', 'live', 'error') AND ${current} AND ${eligible}
         )`);
@@ -60,7 +63,11 @@ function createOutputDeliveries({ db, config, clock }) {
 
     return {
         begin: async (attempt) => (await begin.run({ ...attempt, ...time() })).changes === 1,
-        acknowledge: async ({ outputId, attemptId }) => (await acknowledge.run({ outputId, attemptId, ...time() })).changes === 1,
+        acknowledge: async ({ outputId, attemptId, observedAt }) => {
+            const t = time();
+            const seen = Number.isFinite(observedAt) ? observedAt : t.now;
+            return (await acknowledge.run({ outputId, attemptId, ...t, observedAt: seen })).changes === 1;
+        },
         end: async ({ outputId, attemptId }) => (await end.run(outputId, attemptId)).changes === 1,
         currentForSession: async (sessionId, ownerSubject, slotId) =>
             (await active.all({ sessionId, ownerSubject, slotId, ...time() })).map((row) => ({

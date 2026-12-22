@@ -21,7 +21,7 @@ The response is `{ session_id, deliveries: [...] }`. Each delivery contains only
 | `destination_generation` | The configuration revision the worker opened, advanced on changes that affect delivery. |
 | `output_attempt_id`, `worker_generation` | An opaque ID for the specific FFmpeg run and the restream worker generation. |
 | `platform`, `channel_ref` | The platform and optional normalized channel descriptor from that same destination revision. |
-| `acknowledged_at` | The latest fresh FFmpeg acknowledgement with forward frame or output-time progress. |
+| `acknowledged_at` | When the worker observed the latest forward frame or output-time progress (not when the write landed). |
 
 The endpoint exposes no transport URL, ingest key, passphrase, owner subject, worker ID, or provider response.
 `channel_ref` is configured metadata, **not** proof that a platform account owns an ingest key. The Live consumer must
@@ -33,10 +33,13 @@ fallback picture on missing, stale, mismatched, or failed evidence.
 
 The worker snapshots the output epoch and exact opened destination generation for each FFmpeg process. It registers
 and acknowledges delivery only after forward frame or output-time progress, and retries a failed write on later
-progress without restarting the encoder. A new process starts without proof, even when it reuses the same output row.
+progress without restarting the encoder (the run's epoch-guarded `live` state too: until it lands the receipt stays
+hidden). A new process starts without proof, even when it reuses the same output row.
 Delivery edits/re-keys, stop/restart, assignment changes, ended or expiring ingest, and stale workers or progress make
-old receipts unreadable. Database generation fences also cover writes by older control-plane binaries. Legacy workers
-produce no proof; existing destination, output, and viewer-count responses do not change.
+old receipts unreadable. A draining worker returns an output it no longer runs (say, after closing the encoder on a
+missed Stop→Start) to `pending` under its assignment and epoch, so the newest generation picks it up. Database
+generation fences also cover writes by older control-plane binaries. Legacy workers produce no proof; existing
+destination, output, and viewer-count responses do not change.
 
 Merge/deploy OpenRestream (API, migration, and restream workers) before rebasing and enabling the held Live #1622
 change. The expected safe mixed-version state is no receipt until the new worker has shown real progress.

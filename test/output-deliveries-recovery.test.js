@@ -94,7 +94,7 @@ async function withDelivery(fn, { protocol = 'rtmp' } = {}) {
         const at = (n) => waitFor(() => processes[n], { timeoutMs: 4500, what: `FFmpeg process ${n + 1}` });
         const start = async () => { await store.outputs.assignPending(row); await worker.poll(); return at(0); };
         const progress = (p, value) => p.stdout.write(`frame=${value}\nout_time_us=${value * 1000}\nprogress=continue\n`);
-        await fn({ clock, store, worker, row, destination, outputId, read, proof, at, start, progress, processes, control, egress, newWorker });
+        await fn({ clock, store, worker, row, definition, destination, outputId, read, proof, at, start, progress, processes, control, egress, newWorker });
     } finally {
         for (const w of workers) w.close();
         if (egress) await egress.close();
@@ -466,6 +466,122 @@ test('a delayed registration cannot block FFmpeg startup or replace its newer re
         } finally {
             resume();
         }
+    });
+});
+
+test('a draining worker hands back an output whose encoder closed after a missed Stop→Start', async () => {
+    await withDelivery(async ({ store, worker, row, definition, outputId, proof, at, start, progress, control, newWorker }) => {
+        const first = await start();
+        progress(first, 1);
+        const original = await proof();
+        // A second output keeps this generation active, so it neither exits nor releases everything on its way out.
+        const other = await store.outputs.createDestination(definition.id, {
+            platform: 'kick', channel_ref: 'other', server_url: 'rtmp://127.0.0.1:1/other', stream_key: 'fixture-other',
+        });
+        const { id: otherId } = await store.outputs.startDestination(other.id);
+        await store.outputs.assignPending(row);
+        await worker.poll();
+        const busy = await at(1);
+        await worker.drain('rolling deploy');
+        assert.equal(worker.runtime.draining, true);
+        const runner = worker.runners().get(outputId);
+        await control('stop');
+        await control('start'); // no worker poll between them: the Stop→Start is missed
+        await worker.poll();
+        assert.deepEqual(first.signals, ['SIGTERM']);
+        first.emit('close', 0);
+        await runner.retiring;
+        assert.equal((await store.outputs.outputRow(outputId)).state, 'live', 'the superseded encoder wrote no state');
+        await worker.poll();
+        const handed = await store.outputs.outputRow(outputId);
+        assert.equal(handed.state, 'pending', 'the output is not stranded as live on a worker that runs nothing for it');
+        assert.equal(handed.worker_id, null);
+        assert.ok(worker.runners().has(otherId));
+        assert.deepEqual(busy.signals, [], 'the other output keeps running');
+        const next = newWorker();
+        const nextRow = await next.start();
+        assert.equal(await store.outputs.assignPending(nextRow), 1);
+        await next.poll();
+        const replacement = await at(2);
+        progress(replacement, 2);
+        const fresh = await proof(original.output_attempt_id, 'the newest generation proves its own delivery');
+        assert.equal(fresh.worker_generation, nextRow.generation);
+    });
+});
+
+test('a draining worker hands nothing back for an epoch it did not read', async () => {
+    await withDelivery(async ({ store, worker, row, outputId, control }) => {
+        await store.outputs.assignPending(row);
+        const before = await store.outputs.outputRow(outputId);
+        assert.equal(await store.outputs.handBack(outputId, { workerId: row.id, outputEpoch: before.delivery_epoch - 1 }), 0);
+        assert.equal(await store.outputs.handBack(outputId, { workerId: 'wkr_other', outputEpoch: before.delivery_epoch }), 0);
+        assert.equal((await store.outputs.outputRow(outputId)).worker_id, row.id);
+        await worker.drain('rolling deploy');
+        await worker.poll();
+        const handed = await store.outputs.outputRow(outputId);
+        assert.equal(handed.worker_id, null, 'an output this generation never started still goes back');
+        assert.equal(handed.state, 'pending');
+        await control('stop'); // the cases share one store: leave no pending output for the next worker
+        assert.equal((await store.outputs.outputRow(outputId)).state, 'stopped');
+    });
+});
+
+test('an acknowledgement carries the time the worker saw the progress, not when a delayed registration landed', async () => {
+    await withDelivery(async ({ clock, store, worker, outputId, read, start, progress }) => {
+        const delivery = store.outputs.delivery;
+        const { begin } = delivery;
+        let resume;
+        const gate = new Promise(resolve => { resume = resolve; });
+        let begins = 0;
+        delivery.begin = async (attempt) => { begins++; await gate; return begin(attempt); };
+        try {
+            const p = await start();
+            const seenAt = clock.now();
+            progress(p, 1);
+            await waitFor(() => begins === 1, { what: 'the registration to start' });
+            await waitFor(async () => (await store.outputs.getOutput(outputId)).state === 'live', { what: 'the live state' });
+            clock.advance(5000); // FFmpeg stalls while the registration waits
+            resume();
+            await worker.runners().get(outputId).deliveryWrites;
+            const [receipt] = await read();
+            assert.ok(receipt, 'the registered attempt is acknowledged');
+            assert.equal(receipt.acknowledged_at, new Date(seenAt).toISOString());
+        } finally {
+            resume();
+        }
+        const t = clock.now();
+        const attempt = { outputId, attemptId: (await read())[0].output_attempt_id };
+        assert.equal(await delivery.acknowledge({ ...attempt, observedAt: t + 60000 }), true);
+        assert.equal((await read())[0].acknowledged_at, new Date(t).toISOString(), 'a future observation is capped at now');
+        clock.advance(1);
+        assert.equal(await delivery.acknowledge({ ...attempt, observedAt: t - 30000 }), false, 'an observation older than the window is no proof');
+        assert.equal((await read())[0].acknowledged_at, new Date(t).toISOString(), 'and never moves a receipt back');
+    });
+});
+
+test('a failed live state write is retried on advancing progress, so the receipt shows without an encoder restart', async () => {
+    await withDelivery(async ({ store, worker, outputId, read, proof, start, progress, processes }) => {
+        const report = store.outputs.report;
+        let liveWrites = 0;
+        store.outputs.report = async (id, change, guard) => {
+            if (change.state === 'live' && ++liveWrites === 1) throw new Error('temporary state write outage');
+            return report(id, change, guard);
+        };
+        const p = await start();
+        progress(p, 1);
+        await waitFor(() => liveWrites === 1, { what: 'the first live state write' });
+        const runner = worker.runners().get(outputId);
+        await runner.liveWrite;
+        await runner.deliveryWrites;
+        assert.equal((await store.outputs.getOutput(outputId)).state, 'starting');
+        assert.deepEqual(await read(), [], 'no proof while the row does not say live');
+        progress(p, 2);
+        const shown = await proof(null, 'the receipt after the retried live write');
+        assert.equal(shown.output_id, outputId);
+        assert.equal(liveWrites, 2);
+        assert.equal((await store.outputs.getOutput(outputId)).state, 'live');
+        assert.equal(processes.length, 1);
+        assert.deepEqual(p.signals, [], 'the encoder keeps running');
     });
 });
 

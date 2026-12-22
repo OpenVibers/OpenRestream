@@ -39,6 +39,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
             WHERE worker_id = ? AND state IN ${OPEN} AND desired = 'run'`),
+        handBack: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
+            WHERE id = ? AND worker_id = ? AND delivery_epoch = ? AND state IN ${OPEN} AND desired = 'run'`),
         stopOrphans: db.prepare(`UPDATE outputs SET state = 'stopped', ended_at = ?, updated_at = ?
             WHERE state IN ${OPEN} AND (desired = 'stop' AND (worker_id IS NULL OR worker_id IN (SELECT id FROM workers WHERE state IN ('stopped', 'lost'))))`),
         insertLog: db.prepare('INSERT INTO output_logs (output_id, destination_id, level, message, at) VALUES (?, ?, ?, ?, ?)'),
@@ -371,6 +373,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,
+        /** A draining worker returns one open output it no longer runs, only while it still owns that exact epoch. */
+        handBack: async (outputId, { workerId, outputEpoch }) => (await q.handBack.run(now(), outputId, workerId, outputEpoch)).changes,
         stopOrphans: async () => (await q.stopOrphans.run(now(), now())).changes,
         report,
         delivery,
