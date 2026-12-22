@@ -57,7 +57,14 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 @keyframes ore-flow-44{to{transform:translateX(44px)}}
 .ore-hub{position:relative;border-color:color-mix(in srgb,var(--accent,#3b82f6) 45%,var(--ore-line))}
 .ore-hub-ring{width:30px;height:30px;border-radius:50%;border:3px solid var(--accent,#3b82f6);box-shadow:0 0 18px color-mix(in srgb,var(--accent,#3b82f6) 60%,transparent)}
-.ore-n::before{content:counter(ore-on)}
+/* The count is text, kept by the script (which marks the diagram data-count). Without script the server's starting
+   words (.ore-v) leave layout and the accessibility tree, and the CSS counter draws and voices the number and its
+   plural from the switches; ore-places reads the count as a word: 1 is "place", anything else "places". */
+@counter-style ore-places-many{system:cyclic;symbols:"places";speak-as:words}
+@counter-style ore-places{system:fixed 0;symbols:"places" "place";fallback:ore-places-many;speak-as:words}
+.ore-flow:not([data-count]) .ore-v{display:none}
+.ore-flow:not([data-count]) .ore-n::before{content:counter(ore-on)}
+.ore-flow:not([data-count]) .ore-places::before{content:counter(ore-on,ore-places)}
 .ore-total{margin:0;font-size:.78rem;font-weight:700;color:var(--ore-muted);text-align:center;max-width:14ch}
 @media (min-width:641px){.ore-src{grid-column:1;grid-row:1/3}.ore-trunk{grid-column:2;grid-row:1/3}.ore-hub{grid-column:3;grid-row:1;align-self:end}.ore-total{grid-column:3;grid-row:2;align-self:start;justify-self:center;margin-top:8px}.ore-dests{grid-column:4;grid-row:1/3;padding-left:6px}}
 .ore-n{color:var(--ore-text);font-weight:900}
