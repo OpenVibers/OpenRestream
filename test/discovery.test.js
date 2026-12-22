@@ -121,7 +121,7 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         for (const name of ['Twitch', 'YouTube', 'Kick', 'X', 'Facebook', 'TikTok', 'LinkedIn', 'OpenVibe']) assert.match(flow, new RegExp('<span class="ore-dest-name">' + name + '</span>'), name);
         assert.match(flow, /<input type="checkbox" class="ore-dest-in" checked>/);
         assert.doesNotMatch(flow, /<script/);
-        assert.match(r.text, /<p class="ore-total" aria-live="polite" aria-atomic="true">Live on <span class="ore-n">4<\/span> <span class="ore-places">places<\/span> at once<\/p>/);
+        assert.match(r.text, /<p class="ore-total" aria-live="polite" aria-atomic="true">Live on <span class="ore-n"><span class="ore-v">4<\/span><\/span> <span class="ore-places"><span class="ore-v">places<\/span><\/span> at once<\/p>/);
         // The free tier's real limits, as the service runs them (market outcome 1): the cap from its own config.
         const tier = (/<section class="sc-sec ore-tier"[\s\S]*?<\/section>/.exec(r.text) || [''])[0];
         assert.match(tier, /<h2 id="ore-tier-h"[^>]*>[\s\S]*?The free tier, in numbers<\/h2>/);
