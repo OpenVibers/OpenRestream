@@ -110,6 +110,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
                 : platform === 'kick' ? 'channel_ref for kick is the channel slug, or empty'
                 : 'channel_ref is not used for custom destinations');
+        } else if (f.platform && basePlatform && f.platform !== basePlatform) {
+            // A platform change without a new channel: the old platform's channel names nobody on the new one (a Twitch
+            // login read as a Kick slug would count someone else's viewers), so it is cleared.
+            f.channel_ref = null;
         }
         if (input.name !== undefined) f.name = cleanText(input.name, 80, '') || null;
         if (creating || input.server_url !== undefined) {

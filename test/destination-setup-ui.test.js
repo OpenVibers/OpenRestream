@@ -74,4 +74,107 @@ t('an empty server takes the platform\'s usual one; Kick and custom still need t
     } finally { await api.close(); }
 });
 
+// Review of a71e5175 (1): the form's defaults (Twitch, enabled, no key) must not save a destination that is on but can
+// never start. Without a key it is refused unless enabled is unticked, which keeps it as an explicit draft.
+t('a blank form is refused; without a key a destination is only saved as a draft, and enabling it needs the key', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const blank = { platform: 'twitch', name: '', stream_key: '', server_url: '', channel_ref: '', quality_preset: 'auto', srt_latency_ms: '', srt_passphrase: '', _csrf: csrf };
+        const refused = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { ...blank, enabled: '1', auto_start: '1' } });
+        assert.strictEqual(refused.status, 400, 'the untouched form does not save');
+        assert.match(refused.text, /Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft/);
+        const spaces = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { ...blank, stream_key: '   ', enabled: '1' } });
+        assert.strictEqual(spaces.status, 400, 'a key of spaces is no key');
+        assert.strictEqual((await api.rt.store.outputs.destinations(def.id)).length, 0);
+
+        const draft = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { ...blank, auto_start: '1' } });
+        assert.strictEqual(draft.status, 303, 'enabled unticked: saved as a draft');
+        const [saved] = await api.rt.store.outputs.destinations(def.id);
+        assert.strictEqual(saved.enabled, false);
+        assert.strictEqual(saved.has_stream_key, false);
+
+        const edit = (form) => request(api.base, 'POST', `/destinations/${saved.id}`, { cookie, form: { ...blank, ...form } });
+        assert.strictEqual((await edit({ enabled: '1' })).status, 400, 'a draft without a key cannot be switched on');
+        assert.strictEqual((await api.rt.store.outputs.getDestination(saved.id)).enabled, false);
+        assert.strictEqual((await edit({ enabled: '1', stream_key: 'live_draft_5555' })).status, 303);
+        const on = await api.rt.store.outputs.getDestination(saved.id);
+        assert.strictEqual(on.enabled, true);
+        assert.strictEqual(on.stream_key_hint, '****5555');
+        assert.strictEqual((await edit({ enabled: '1' })).status, 303, 'once stored, an empty key keeps it');
+        assert.strictEqual((await api.rt.store.outputs.getDestination(saved.id)).stream_key_hint, '****5555');
+    } finally { await api.close(); }
+});
+
+// Review of a71e5175 (2): switching an existing destination's platform does not carry the old platform's server and
+// channel over; edits made in the same save, and every value on the same platform, are kept.
+t('switching platform resets the old server and channel; same-platform edits and overrides stay', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const make = () => api.rt.store.outputs.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_switch_6666', channel_ref: 'someone' });
+        // The edit form posts back what it shows: the stored server and channel, unless the owner changed them.
+        const post = (id, form) => request(api.base, 'POST', `/destinations/${id}`, { cookie, form: { name: '', stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', srt_latency_ms: '', _csrf: csrf, ...form } });
+
+        const a = await make();
+        const page = await request(api.base, 'GET', `/destinations/${a.id}`, { cookie });
+        assert.match(page.text, /name="server_url" maxlength="2048" value="rtmps:\/\/live\.twitch\.tv\/app"/);
+        assert.strictEqual((await post(a.id, { platform: 'youtube', server_url: 'rtmps://live.twitch.tv/app', channel_ref: 'someone' })).status, 303);
+        const yt = await api.rt.store.outputs.getDestination(a.id);
+        assert.strictEqual(yt.platform, 'youtube');
+        assert.strictEqual(yt.server_url, 'rtmp://a.rtmp.youtube.com/live2', 'Twitch\'s server is not kept for YouTube');
+        assert.strictEqual(yt.channel_ref, null, 'the Twitch login is not kept as a YouTube channel');
+        assert.strictEqual(yt.stream_key_hint, '****6666');
+
+        // Twitch → Kick: Kick has no usual server, so the owner is asked for it instead of keeping Twitch's.
+        const b = await make();
+        const kick = await post(b.id, { platform: 'kick', server_url: 'rtmps://live.twitch.tv/app', channel_ref: 'someone' });
+        assert.strictEqual(kick.status, 400);
+        assert.match(kick.text, /Server URL is required/);
+        assert.strictEqual((await api.rt.store.outputs.getDestination(b.id)).platform, 'twitch', 'nothing changed');
+        // Values typed for the new platform in the same save are kept.
+        assert.strictEqual((await post(b.id, { platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net', channel_ref: 'kickname' })).status, 303);
+        const k = await api.rt.store.outputs.getDestination(b.id);
+        assert.strictEqual(k.server_url, 'rtmps://fa723fc1b171.global-contribute.live-video.net');
+        assert.strictEqual(k.channel_ref, 'kickname');
+
+        // Same platform: a server override and a channel edit are saved as posted, and kept on the next save.
+        const c = await make();
+        assert.strictEqual((await post(c.id, { platform: 'twitch', server_url: 'rtmps://fra.contribute.live-video.net/app', channel_ref: 'other_name' })).status, 303);
+        assert.strictEqual((await post(c.id, { platform: 'twitch', server_url: 'rtmps://fra.contribute.live-video.net/app', channel_ref: 'other_name' })).status, 303);
+        const tw = await api.rt.store.outputs.getDestination(c.id);
+        assert.strictEqual(tw.server_url, 'rtmps://fra.contribute.live-video.net/app');
+        assert.strictEqual(tw.channel_ref, 'other_name');
+
+        // The store (and so the API): a platform change that names no channel clears the old one.
+        const d = await make();
+        const moved = await api.rt.store.outputs.updateDestination(d.id, { platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net' });
+        assert.strictEqual(moved.channel_ref, null);
+        const same = await make();
+        assert.strictEqual((await api.rt.store.outputs.updateDestination(same.id, { platform: 'twitch', name: 'N' })).channel_ref, 'someone', 'the same platform keeps it');
+    } finally { await api.close(); }
+});
+
+// Review of a71e5175 (3): every field in the destination form has a label tied to it.
+t('every destination field has an associated label', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const dest = await api.rt.store.outputs.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_label_7777' });
+        const stream = (await request(api.base, 'GET', `/streams/${def.id}`, { cookie })).text;
+        const add = stream.slice(stream.indexOf(`action="/streams/${def.id}/destinations"`));
+        const edit = (await request(api.base, 'GET', `/destinations/${dest.id}`, { cookie })).text;
+        for (const html of [add.slice(0, add.indexOf('</form>')), edit]) {
+            assert.match(html, /<label for="dest-channel">Channel \(optional, for viewer counts\)<\/label><input type="text" id="dest-channel" name="channel_ref"[^>]*aria-describedby="dest-channel-hint"/);
+            assert.match(html, /<p class="muted" id="dest-channel-hint">/);
+            for (const name of ['name', 'stream_key', 'server_url', 'channel_ref', 'quality_preset', 'srt_latency_ms', 'srt_passphrase']) {
+                const id = (new RegExp(`<(?:input|select)[^>]*\\bid="([^"]+)"[^>]*\\bname="${name}"`).exec(html) || [])[1];
+                assert.ok(id, `${name} has an id`);
+                assert.strictEqual(html.split(`<label for="${id}">`).length - 1, 1, `${name} has one label`);
+                assert.strictEqual(html.split(`id="${id}"`).length - 1, 1, `${id} is unique`);
+            }
+        }
+    } finally { await api.close(); }
+});
+
 t.run();
