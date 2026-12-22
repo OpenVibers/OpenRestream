@@ -17,6 +17,24 @@ const crypto = require('crypto');
 const TTL_SECONDS = 3600;
 
 /** turn:host[:port][?query] or turns:…, no credentials in it; '' when unusable. */
+function validHostPort(hp) {
+    let host = '';
+    let port = null;
+    if (hp.startsWith('[')) {
+        const m = /^\[([0-9A-Fa-f:.]+)\](?::(\d+))?$/.exec(hp);
+        if (!m || !m[1].includes(':')) return false;
+        host = m[1];
+        port = m[2] == null ? null : Number(m[2]);
+    } else {
+        const m = /^([A-Za-z0-9._-]+)(?::(\d+))?$/.exec(hp);
+        if (!m) return false;
+        host = m[1];
+        port = m[2] == null ? null : Number(m[2]);
+    }
+    if (!host || (port != null && (!Number.isInteger(port) || port < 1 || port > 65535))) return false;
+    return true;
+}
+
 function normalizeTurnUrl(raw) {
     const v = String(raw || '').trim();
     if (!v) return '';
@@ -25,15 +43,7 @@ function normalizeTurnUrl(raw) {
     const scheme = m[1].toLowerCase();
     const hostport = m[2];
     const query = m[3] || '';
-    const hp = hostport.split('@').pop();
-    const portMatch = hp.match(/:(\d+)$/);
-    if (portMatch) {
-        const port = Number(portMatch[1]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
-    } else if (/:/.test(hp) && !/^\[/.test(hp)) {
-        const afterColon = hp.slice(hp.lastIndexOf(':') + 1);
-        if (!/^\d+$/.test(afterColon)) return '';
-    }
+    if (!validHostPort(hostport)) return '';
     if (query) {
         const params = new URLSearchParams(query.slice(1));
         const transports = params.getAll('transport');
@@ -51,14 +61,7 @@ function normalizeTurnsUrl(raw) {
     if (!m) return '';
     const hostport = m[2];
     const query = m[3] || '';
-    const portMatch = hostport.match(/:(\d+)$/);
-    if (portMatch) {
-        const port = Number(portMatch[1]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return '';
-    } else if (/:/.test(hostport) && !/^\[/.test(hostport)) {
-        const afterColon = hostport.slice(hostport.lastIndexOf(':') + 1);
-        if (!/^\d+$/.test(afterColon)) return '';
-    }
+    if (!validHostPort(hostport)) return '';
     if (query) {
         const params = new URLSearchParams(query.slice(1));
         const transports = params.getAll('transport');
@@ -70,12 +73,13 @@ function normalizeTurnsUrl(raw) {
 }
 
 function turnConfig(env = process.env) {
+    const text = (a, b) => String(env[a] == null ? '' : env[a]).trim() || String(env[b] == null ? '' : env[b]).trim();
     return {
-        url: normalizeTurnUrl(env.OPENRE_WEBRTC_TURN_URL || env.TURN_URL),
-        tlsUrl: normalizeTurnsUrl(env.OPENRE_WEBRTC_TURN_TLS_URL || env.TURN_TLS_URL),
-        secret: String(env.OPENRE_WEBRTC_TURN_AUTH_SECRET || env.TURN_AUTH_SECRET || '').trim(),
-        username: String(env.OPENRE_WEBRTC_TURN_USERNAME || env.TURN_USERNAME || '').trim(),
-        credential: String(env.OPENRE_WEBRTC_TURN_CREDENTIAL || env.TURN_CREDENTIAL || '').trim(),
+        url: normalizeTurnUrl(env.OPENRE_WEBRTC_TURN_URL) || normalizeTurnUrl(env.TURN_URL),
+        tlsUrl: normalizeTurnsUrl(env.OPENRE_WEBRTC_TURN_TLS_URL) || normalizeTurnsUrl(env.TURN_TLS_URL),
+        secret: text('OPENRE_WEBRTC_TURN_AUTH_SECRET', 'TURN_AUTH_SECRET'),
+        username: text('OPENRE_WEBRTC_TURN_USERNAME', 'TURN_USERNAME'),
+        credential: text('OPENRE_WEBRTC_TURN_CREDENTIAL', 'TURN_CREDENTIAL'),
     };
 }
 
@@ -91,23 +95,27 @@ function turnCredentials(tag = 'openre', cfg = turnConfig(), now = Date.now(), t
 /** [{ urls, username, credential }] for browsers: the plain TURN url (and its tcp fallback) plus the TLS sibling. */
 function turnIceServers(env = process.env, { tag = 'openre', now = Date.now(), ttlSeconds = TTL_SECONDS } = {}) {
     const cfg = turnConfig(env);
-    if (!cfg.url) return [];
+    if (!cfg.url && !cfg.tlsUrl) return [];
     const creds = turnCredentials(tag, cfg, now, ttlSeconds);
     if (!creds) return [];
-    // The fallback replaces an explicit UDP transport rather than adding a second transport parameter
-    // (Chromium rejects invalid TURN URIs before it can connect).
-    const split = cfg.url.indexOf('?');
-    const base = split < 0 ? cfg.url : cfg.url.slice(0, split);
-    const query = new URLSearchParams(split < 0 ? '' : cfg.url.slice(split + 1));
-    const configuredTcp = query.getAll('transport').length === 1 && query.get('transport').toLowerCase() === 'tcp';
-    query.set('transport', 'tcp');
-    const tcp = `${base}?${query}`;
-    const entries = (configuredTcp ? [cfg.url] : [cfg.url, tcp])
-        .map((urls) => ({ urls, username: creds.username, credential: creds.credential }));
+    const entries = [];
+    if (cfg.url) {
+        // The fallback replaces an explicit UDP transport rather than adding a second transport parameter
+        // (Chromium rejects invalid TURN URIs before it can connect).
+        const split = cfg.url.indexOf('?');
+        const base = split < 0 ? cfg.url : cfg.url.slice(0, split);
+        const query = new URLSearchParams(split < 0 ? '' : cfg.url.slice(split + 1));
+        const configuredTcp = query.getAll('transport').length === 1 && query.get('transport').toLowerCase() === 'tcp';
+        query.set('transport', 'tcp');
+        const tcp = `${base}?${query}`;
+        for (const urls of (configuredTcp ? [cfg.url] : [cfg.url, tcp])) {
+            entries.push({ urls, username: creds.username, credential: creds.credential });
+        }
+    }
     // The same relay over TLS, when one is configured: a turns: URL, never a turn: one, and never a second
     // copy of an address the list already carries.
     const tls = normalizeTurnsUrl(cfg.tlsUrl);
-    if (tls && !/^turns:/i.test(cfg.url) && !entries.some((e) => e.urls === tls)) {
+    if (tls && !entries.some((e) => e.urls === tls)) {
         entries.push({ urls: tls, username: creds.username, credential: creds.credential });
     }
     return entries;

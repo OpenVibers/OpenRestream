@@ -67,7 +67,7 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console, tu
                         break;
                     case 'sfu-create-transport': {
                         const t = await sfu.createTransport(sessionId, peerId);
-                        safeSend(ws, { type: 'sfu-transport-created', id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters, iceServers: ice() }, log);
+                        safeSend(ws, { type: 'sfu-transport-created', id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters, iceServers: ice(), iceTransportPolicy: 'relay' }, log);
                         break;
                     }
                     case 'sfu-connect-transport':
@@ -130,7 +130,7 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console, tu
                         break;
                     case 'sfu-viewer-create-transport': {
                         const t = await sfu.createTransport(sessionId, peerId);
-                        safeSend(ws, { type: 'sfu-viewer-transport-created', id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters, iceServers: ice() }, log);
+                        safeSend(ws, { type: 'sfu-viewer-transport-created', id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters, iceServers: ice(), iceTransportPolicy: 'relay' }, log);
                         break;
                     }
                     case 'sfu-viewer-connect-transport':
@@ -182,7 +182,7 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console, tu
                     if (ending) Promise.resolve(ending).catch((err) => log.error(`[webrtc] broadcaster close could not end ${adm.sessionId}: ${err && (err.stack || err.message) || err}`));
                 });
                 ws.on('error', () => {});
-                safeSend(ws, { type: 'welcome', peerId, role: 'broadcaster', sessionId: adm.sessionId, iceServers: ice() }, log);
+                safeSend(ws, { type: 'welcome', peerId, role: 'broadcaster', sessionId: adm.sessionId, iceServers: ice(), iceTransportPolicy: 'relay' }, log);
                 handleBroadcaster(ws, adm);
             });
             return true;
@@ -195,7 +195,7 @@ function createSignaling({ sfu, iceServers, admit, endSession, log = console, tu
             clients.set(ws, { role: 'viewer', sessionId: wMatch[1], peerId });
             ws.on('close', () => { clients.delete(ws); sfu.closePeer(wMatch[1], peerId); });
             ws.on('error', () => {});
-            safeSend(ws, { type: 'welcome', peerId, role: 'viewer', sessionId: wMatch[1], viewerCount: sfu.getViewerCount(wMatch[1]), iceServers: ice() }, log);
+            safeSend(ws, { type: 'welcome', peerId, role: 'viewer', sessionId: wMatch[1], viewerCount: sfu.getViewerCount(wMatch[1]), iceServers: ice(), iceTransportPolicy: 'relay' }, log);
             handleViewer(ws, wMatch[1]);
         });
         return true;

@@ -68,4 +68,22 @@ assert.deepStrictEqual(iceList(['stun:stun.example.org', { urls: 'turns:turn.exa
 ]);
 assert.deepStrictEqual(iceList(null), []);
 
+
+// TLS-only and invalid primary plus valid TLS still relay over TLS.
+const tlsOnly = turn.turnIceServers({ OPENRE_WEBRTC_TURN_TLS_URL: 'turns:relay.example.org:443', TURN_AUTH_SECRET: 's' });
+assert.strictEqual(tlsOnly.length, 1); assert.strictEqual(tlsOnly[0].urls, 'turns:relay.example.org:443');
+const badPrimary = turn.turnIceServers({ OPENRE_WEBRTC_TURN_URL: 'turn:relay.example.org:99999', OPENRE_WEBRTC_TURN_TLS_URL: 'turns:relay.example.org:443', TURN_AUTH_SECRET: 's' });
+assert.strictEqual(badPrimary.length, 1); assert.strictEqual(badPrimary[0].urls, 'turns:relay.example.org:443');
+// A turns: primary still gets its distinct TLS sibling.
+const turnsPlusTls = turn.turnIceServers({ TURN_URL: 'turns:relay.example.org:5349', TURN_TLS_URL: 'turns:relay.example.org:443', TURN_USERNAME: 'u', TURN_CREDENTIAL: 'c' });
+assert.ok(turnsPlusTls.some(e => e.urls === 'turns:relay.example.org:443'));
+// Bracket hosts must carry numeric ports; empty hosts are refused.
+assert.strictEqual(turn.normalizeTurnsUrl('turns:[::1]:abc'), '');
+assert.strictEqual(turn.normalizeTurnUrl('turn::3478'), '');
+assert.strictEqual(turn.normalizeTurnsUrl('turns:[::1]:443'), 'turns:[::1]:443');
+assert.strictEqual(turn.normalizeTurnUrl('turn:[::1]:3478'), 'turn:[::1]:3478');
+// Blank/invalid OPENRE_* overrides fall back to the shared TURN_* names instead of dropping relay.
+const fallback = turn.turnIceServers({ OPENRE_WEBRTC_TURN_URL: '   ', OPENRE_WEBRTC_TURN_AUTH_SECRET: '   ', OPENRE_WEBRTC_TURN_USERNAME: '  ', TURN_URL: 'turn:shared.example.org:3478', TURN_AUTH_SECRET: 'shared-secret' }, { now });
+assert.strictEqual(fallback.length, 2); assert.strictEqual(fallback[0].urls, 'turn:shared.example.org:3478'); assert.ok(fallback[0].credential);
+
 console.log('webrtc turn: TURN and TURN-over-TLS credentials join OpenRestream ICE lists; no credentials means no entry');
