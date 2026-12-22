@@ -11,6 +11,7 @@ const { hintOf } = require('../secrets');
 const { TYPES } = require('../events');
 const { validateDestinationUrl } = require('../destination-url');
 const { StoreError, cleanText, parseJson } = require('./definitions');
+const { createOutputDeliveries } = require('./output-deliveries');
 
 const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
@@ -19,12 +20,14 @@ const OPEN = "('pending', 'starting', 'live', 'error')";
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
     const now = () => clock.now();
+    const delivery = createOutputDeliveries({ db, config, clock });
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
         destsOf: db.prepare('SELECT * FROM destinations WHERE definition_id = ? ORDER BY created_at'),
         countOf: db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?'),
         deleteDest: db.prepare('DELETE FROM destinations WHERE id = ?'),
         getOut: db.prepare('SELECT * FROM outputs WHERE id = ?'),
+        lockOut: db.prepare('SELECT * FROM outputs WHERE id = ? FOR UPDATE'),
         outBySessionDest: db.prepare('SELECT * FROM outputs WHERE session_id = ? AND destination_id = ?'),
         outsOfSession: db.prepare('SELECT * FROM outputs WHERE session_id = ? ORDER BY created_at'),
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
@@ -36,6 +39,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
             WHERE worker_id = ? AND state IN ${OPEN} AND desired = 'run'`),
+        handBack: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
+            WHERE id = ? AND worker_id = ? AND delivery_epoch = ? AND state IN ${OPEN} AND desired = 'run'`),
         stopOrphans: db.prepare(`UPDATE outputs SET state = 'stopped', ended_at = ?, updated_at = ?
             WHERE state IN ${OPEN} AND (desired = 'stop' AND (worker_id IS NULL OR worker_id IN (SELECT id FROM workers WHERE state IN ('stopped', 'lost'))))`),
         insertLog: db.prepare('INSERT INTO output_logs (output_id, destination_id, level, message, at) VALUES (?, ?, ?, ?, ?)'),
@@ -299,14 +304,15 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     /** State changes reported by the restream worker, with the events they imply. */
     /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
-     * is still assigned to that worker: a worker the coordinator has given up (lost) or that handed
-     * the output over must not overwrite what the new owner does.
+     * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
+     * the same worker. Lock the row through the check, update, and any resulting event.
      */
-    async function report(outputId, change, { workerId } = {}) {
+    async function report(outputId, change, { workerId, outputEpoch } = {}) {
         return await db.tx(async () => {
-            const o = await q.getOut.get(outputId);
+            const o = await q.lockOut.get(outputId);
             if (!o) return null;
             if (workerId && o.worker_id !== workerId) return null;
+            if (outputEpoch != null && o.delivery_epoch !== outputEpoch) return null;
             const set = { updated_at: now() };
             for (const k of ['state', 'last_error', 'restart_attempts', 'next_restart_at', 'started_at', 'live_at', 'ended_at']) {
                 if (change[k] !== undefined) set[k] = change[k];
@@ -371,8 +377,11 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,
+        /** A draining worker returns one open output it no longer runs, only while it still owns that exact epoch. */
+        handBack: async (outputId, { workerId, outputEpoch }) => (await q.handBack.run(now(), outputId, workerId, outputEpoch)).changes,
         stopOrphans: async () => (await q.stopOrphans.run(now(), now())).changes,
         report,
+        delivery,
         log,
         logsOfOutput: async (id, limit = 100) => await q.logsOfOutput.all(id, limit),
         logsOfDestination: async (id, limit = 100) => await q.logsOfDest.all(id, limit),

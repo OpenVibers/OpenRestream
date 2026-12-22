@@ -8,9 +8,9 @@
   "port": 4500,
   "rtmpPort": 1936,
   "domain": "openre.stream",
-  "contracts": "openvibe-contracts v0.485.0",
-  "sdk": "openvibe-sdk v0.234.0",
-  "shared": "openvibe-shared v4.487.0",
+  "contracts": "openvibe-contracts v0.487.0",
+  "sdk": "openvibe-sdk v0.237.0",
+  "shared": "openvibe-shared v4.490.0",
   "protocols": {
     "rtmp": "ingest ported (openre-rtmp-ingest)",
     "restream": "RTMP source to RTMP/RTMPS/SRT destinations ported (openre-restream-worker)",

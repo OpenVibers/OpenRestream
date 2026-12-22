@@ -25,6 +25,7 @@
  *   GET    /api/v1/sessions/:id/playback        openre.session.read    playback descriptor
  *   POST   /api/v1/sessions/:id/end             openre.session.end     the owning worker disconnects the encoder
  *   GET    /api/v1/sessions/:id/outputs         openre.output.read     outputs with health
+ *   GET    /api/v1/sessions/:id/output-deliveries openre.session.read   direct Live only, worker receipts
  *   GET    /api/v1/outputs/:id/logs             openre.output.read
  *   GET    /api/v1/workers                      openre.session.read    worker generations (staff/services)
  *   POST   /api/v1/sessions/:id/taps            openre.session.read    services: the live WebRTC session's media as RTP
@@ -346,6 +347,28 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.get('/sessions/:id/outputs', guard('openre.output.read'), handle(async (req, res) => {
         const s = await loadSession(req, res, req.params.id);
         if (s) res.json({ outputs: await store.outputs.outputsOfSession(s.id) });
+    }));
+
+    // A private, additive view for Live. An existing owner-visible output is not an actual delivery receipt.
+    router.get('/sessions/:id/output-deliveries', guard('openre.session.read'), handle(async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const c = req.caller;
+        if (c.kind !== 'service' || c.sub !== 'svc:live' || c.claims.actor_type !== 'service'
+            || c.claims.on_behalf_of || !c.subject) {
+            return fail(req, res, 403, 'capability.denied', 'the direct Live service and an owner subject are required');
+        }
+        const slot = req.query.live_slot_id;
+        if (typeof slot !== 'string' || !/^[1-9][0-9]{0,19}$/.test(slot)) {
+            return fail(req, res, 400, 'openre.invalid_request', 'live_slot_id must be a Live managed stream id');
+        }
+        const s = await loadSession(req, res, req.params.id);
+        if (!s) return;
+        const d = await store.definitions.get(s.definition_id);
+        if (!d || d.owner_subject !== c.subject || !d.external_refs.some(x =>
+            x.service === 'live' && x.type === 'managed_stream' && x.id === slot)) {
+            return fail(req, res, 404, 'openre.session_not_found', 'no session for this Live managed stream');
+        }
+        res.json({ session_id: s.id, deliveries: await store.outputs.delivery.currentForSession(s.id, c.subject, slot) });
     }));
 
     router.get('/outputs/:id/logs', guard('openre.output.read'), handle(async (req, res) => {
