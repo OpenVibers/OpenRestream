@@ -7,6 +7,8 @@
  * failure only ever ends this output — the source session is never touched from here.
  */
 const { spawn } = require('child_process');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,9 +27,16 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, fetchImpl = globalThis.fetch }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true }) {
         this.outputId = outputId;
         this.workerId = workerId;
+        this.workerGeneration = workerGeneration;
+        this.outputEpoch = outputEpoch;
+        // The store's clock: a receipt carries the time this worker saw the progress, not when its write landed.
+        this.clock = clock || { now: () => Date.now() };
+        this.mayStart = mayStart;
+        this.delivery = null;
+        this.deliveryWrites = Promise.resolve();
         this.secrets = [];
         this.destinationId = destinationId;
         this.inputUrl = inputUrl;
@@ -46,6 +55,9 @@ class OutputRunner {
         this.o = config.outputs;
         this.status = 'starting';
         this.proc = null;
+        this.starting = null;
+        this.retiring = null;
+        this.retiringProc = null;
         this.restartAttempts = 0;
         this.restartDelay = this.o.restartBaseMs;
         this.rapidCrashCount = 0;
@@ -62,7 +74,7 @@ class OutputRunner {
         return t;
     }
 
-    async report(change) { try { return await this.store.outputs.report(this.outputId, change, { workerId: this.workerId }); } catch (err) { this.log.error(`[restream] report ${this.outputId}: ${err.message}`); return null; } }
+    async report(change, outputEpoch = this.outputEpoch) { try { return await this.store.outputs.report(this.outputId, change, { workerId: this.workerId, outputEpoch }); } catch (err) { this.log.error(`[restream] report ${this.outputId}: ${err.message}`); return null; } }
     async note(level, message) { try { await this.store.outputs.log(this.outputId, this.destinationId, level, this.scrub(message)); } catch { /* logs are best effort */ } }
 
     /** ffmpeg's stderr can echo the output URL: never let a destination key reach a log or event. */
@@ -74,17 +86,36 @@ class OutputRunner {
 
     async start() {
         if (this.stopped) return;
+        if (!this.starting) this.starting = this.startOutput().finally(() => { this.starting = null; });
+        return this.starting;
+    }
+
+    canStartOutput() {
+        if (this.stopped) return false;
+        if (this.mayStart()) return true;
+        this.stop('worker draining', { reportState: false });
+        return false;
+    }
+
+    async startOutput() {
+        if (!this.canStartOutput()) return;
+        // Bind this child before reading its destination or preparing input. A later Stop/Start
+        // must replace it, not let a stale destination snapshot adopt the new epoch.
+        if (!await this.refreshDeliveryEpoch()) return this.stop('no longer assigned', { reportState: false });
+        if (!this.canStartOutput()) return;
         let dest;
         try { dest = await this.store.outputs.destinationForWorker(this.destinationId); } catch (err) {
+            if (!this.canStartOutput()) return;
             return this.fail(`destination secrets unavailable: ${err.message}`, { cooldown: false });
         }
+        if (!this.canStartOutput()) return;
         if (!dest || !dest.enabled || dest.hold_reason) return this.stop('destination disabled');
         this.platform = dest.platform || 'custom';
         this.secrets = [dest.stream_key, dest.srt_passphrase].filter(Boolean);
         const v = validateDestinationUrl(dest.server_url, { allowPrivate: this.o.allowPrivateHosts });
         if (!v.ok) return this.fail(v.error, { cooldown: false });
         const resolved = await checkResolvedHost(v.host, { allowPrivate: this.o.allowPrivateHosts, ...(this.lookup ? { lookup: this.lookup } : {}) });
-        if (this.stopped) return;
+        if (!this.canStartOutput()) return;
         if (!resolved.ok) return this.fail(`destination refused: ${resolved.error}`, { cooldown: false });
         const destUrl = buildDestUrl(dest);
         if (!destUrl) return this.fail('destination has no usable URL or stream key', { cooldown: false });
@@ -92,10 +123,11 @@ class OutputRunner {
         this.overrides = customOverrides(dest);
         if (this.source === 'webrtc') {
             const prep = await this.prepareWebrtc();
-            if (this.stopped) return;
+            if (!this.canStartOutput()) return;
             // No source yet (the producer has not appeared): retry with the usual backoff.
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
+        this.prepareDelivery(dest);
         this.spawn(destUrl, resolved.addresses[0]);
     }
 
@@ -106,28 +138,57 @@ class OutputRunner {
      */
     async prepareWebrtc() {
         if (this.sdpPath && this.egressHandle) return { ok: true };
+        // A prior open whose local setup failed still owns a handle. Never open another until it is gone.
+        if (this.egressHandle && !await this.cleanupEgress()) return { ok: false, error: 'previous egress cleanup pending' };
+        if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
         if (!this.egressBase || !this.sessionId) return { ok: false, error: 'no WebRTC egress endpoint for this session' };
         let res;
         try {
             const port = await allocateUdpPortPair();
+            if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
             const r = await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}?vport=${port}&aport=${port + 2}`, { signal: AbortSignal.timeout(8000) });
             if (!r.ok) { const body = await r.json().catch(() => ({})); return { ok: false, error: `WebRTC source not ready (${body.error || r.status})` }; }
             res = await r.json();
         } catch (err) {
             return { ok: false, error: `WebRTC egress request failed: ${err.message}` };
         }
+        if (typeof res?.handle !== 'string' || !res.handle) return { ok: false, error: 'egress returned no handle' };
+        this.egressHandle = res.handle; // retain ownership even if local setup below fails
+        if (!this.canStartOutput()) return { ok: false, error: 'output no longer starting' };
         const sdpPath = path.join(os.tmpdir(), `openre-restream-${this.outputId}.sdp`);
         try { fs.writeFileSync(sdpPath, res.sdp, 'utf8'); } catch (err) { return { ok: false, error: `SDP not writable: ${err.message}` }; }
         this.sdpPath = sdpPath;
-        this.egressHandle = res.handle;
         this.hasAudio = Array.isArray(res.transports) && res.transports.length > 1;
         return { ok: true };
     }
 
     async cleanupEgress() {
-        if (this.egressHandle && this.egressBase) { try { await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}/${this.egressHandle}`, { method: 'DELETE', signal: AbortSignal.timeout(5000) }); } catch { /* best effort */ } }
-        this.egressHandle = null;
-        if (this.sdpPath) { try { fs.unlinkSync(this.sdpPath); } catch { /* gone */ } this.sdpPath = null; }
+        if (this.egressHandle) {
+            if (!this.egressBase) return false;
+            try {
+                const res = await this.fetchImpl(`${this.egressBase}/rtp/${this.sessionId}/${this.egressHandle}`, { method: 'DELETE', signal: AbortSignal.timeout(5000) });
+                if (res.status !== 200 && res.status !== 404) return false;
+                const result = await res.json();
+                // The worker's typed session absence is conclusive; a generic 404 is not.
+                if (!(res.status === 200 && result?.ok === true)
+                    && !(res.status === 404 && result?.error === 'session_not_found')) return false;
+            } catch { return false; }
+            this.egressHandle = null;
+        }
+        if (this.sdpPath) {
+            try { fs.unlinkSync(this.sdpPath); } catch (err) { if (err.code !== 'ENOENT') return false; }
+            this.sdpPath = null;
+        }
+        return true;
+    }
+
+    waitForCleanupRetry(ms) { return sleep(ms); }
+
+    async confirmCleanup() {
+        for (let delay = 1000; ; delay = Math.min(10000, delay * 2)) {
+            if (await this.cleanupEgress()) return;
+            await this.waitForCleanupRetry(delay);
+        }
     }
 
     spawn(destUrl, address = null) {
@@ -152,6 +213,8 @@ class OutputRunner {
         const startedAt = Date.now();
         this.startedAt = startedAt;
         this.liveThisRun = false;
+        this.liveUnreported = false;
+        this.liveWrite = null;
         this.status = 'starting';
         this.report({ state: 'starting', started_at: startedAt, restart_attempts: this.restartAttempts, next_restart_at: null });
 
@@ -159,8 +222,10 @@ class OutputRunner {
         let progressBuf = '';
         let progressSeen = false;
         const cur = {};
+        const last = { frame: 0, outMs: 0 };
         proc.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 4096) stderr = stderr.slice(-4096); });
         proc.stdout.on('data', (d) => {
+            if (this.proc !== proc || this.stopped) return;
             progressBuf += d.toString();
             if (progressBuf.length > 8192) progressBuf = progressBuf.slice(-8192);
             let nl;
@@ -180,7 +245,13 @@ class OutputRunner {
                 else if (k === 'progress') {
                     progressSeen = true;
                     cur.at = Date.now();
+                    const observedAt = this.clock.now();
+                    const advanced = (cur.frame || 0) > last.frame || (cur.out_ms || 0) > last.outMs;
+                    last.frame = Math.max(last.frame, cur.frame || 0);
+                    last.outMs = Math.max(last.outMs, cur.out_ms || 0);
                     if (!this.liveThisRun && ((cur.frame || 0) > 0 || (cur.out_ms || 0) > 0)) this.confirmLive(proc);
+                    else if (advanced) this.reportLive(proc); // a failed one-time live write is retried on new media
+                    if (advanced) this.deliveryProgress(proc, cur, observedAt);
                     if (Date.now() - this.lastProgressReport > 2000) {
                         this.lastProgressReport = Date.now();
                         this.report({ progress: { ...cur } });
@@ -204,6 +275,70 @@ class OutputRunner {
         }, this.o.liveAckTimeoutMs);
     }
 
+    async refreshDeliveryEpoch() {
+        if (!this.store.outputs.delivery || !this.workerId || this.outputEpoch == null) return true;
+        let row;
+        try {
+            row = await this.store.outputs.outputRow(this.outputId);
+        } catch {
+            // Keep the last known epoch through the outage. The database still fences its writes;
+            // a later successful worker poll retires this child if the epoch changed.
+            return true;
+        }
+        if (!row || row.desired !== 'run' || row.worker_id !== this.workerId || row.worker_generation !== this.workerGeneration
+            || row.session_id !== this.sessionId || row.destination_id !== this.destinationId
+            || !['pending', 'starting', 'live', 'error'].includes(row.state)) return false;
+        this.outputEpoch = row.delivery_epoch;
+        return true;
+    }
+
+    prepareDelivery(dest) {
+        if (!this.store.outputs.delivery || !this.workerId || !this.sessionId
+            || this.workerGeneration == null || this.outputEpoch == null || dest.delivery_generation == null) return;
+        const attempt = {
+            outputId: this.outputId, sessionId: this.sessionId, outputEpoch: this.outputEpoch,
+            destinationId: this.destinationId, destinationGeneration: dest.delivery_generation,
+            workerId: this.workerId, workerGeneration: this.workerGeneration, attemptId: randomUUID(),
+            platform: dest.platform, channelRef: dest.channel_ref ?? null,
+        };
+        this.delivery = { attempt, frame: 0, outMs: 0, lastAt: null, observedAt: null, pending: false, attempted: false, registered: false };
+    }
+
+    deliveryProgress(proc, progress, observedAt = this.clock.now()) {
+        const p = this.delivery;
+        const current = () => this.proc === proc && !this.stopped && this.delivery === p;
+        if (!p || !current() || p.pending
+            || ((progress.frame || 0) <= p.frame && (progress.out_ms || 0) <= p.outMs)
+            || (p.lastAt !== null && progress.at - p.lastAt < 2000)) return;
+        p.lastAt = progress.at;
+        p.observedAt = observedAt;
+        p.frame = Math.max(p.frame, progress.frame || 0);
+        p.outMs = Math.max(p.outMs, progress.out_ms || 0);
+        p.pending = true;
+        // Serialize registration, ack and cleanup across reconnects even within the same epoch.
+        // Each new advancing progress tick can recover a transient failed write, without holding up FFmpeg.
+        this.deliveryWrites = this.deliveryWrites.then(async () => {
+            if (!current()) return;
+            if (!p.registered) {
+                p.attempted = true;
+                p.registered = await this.store.outputs.delivery.begin(p.attempt);
+            }
+            // Stamp the time this progress was seen: a write that waited must not make old media look fresh.
+            if (p.registered && current()) await this.store.outputs.delivery.acknowledge({ ...p.attempt, observedAt: p.observedAt });
+        }).catch(() => {}).finally(() => { p.pending = false; });
+    }
+
+    endDelivery() {
+        const p = this.delivery;
+        this.delivery = null;
+        if (p) {
+            this.deliveryWrites = this.deliveryWrites.then(async () => {
+                // A failed/ambiguous write may have committed. Deleting by this attempt ID is safe.
+                if (p.attempted) await this.store.outputs.delivery.end(p.attempt);
+            }).catch(() => {});
+        }
+    }
+
     async confirmLive(proc) {
         if (this.proc !== proc || this.liveThisRun || this.stopped) return;
         this.liveThisRun = true;
@@ -211,7 +346,10 @@ class OutputRunner {
         this.rapidCrashCount = 0;
         this.status = 'live';
         try { await this.store.outputs.clearDestinationCooldown(this.destinationId); } catch { /* */ }
-        this.report({ state: 'live', live_at: Date.now(), last_error: null });
+        if (this.proc !== proc || this.stopped) return;
+        this.liveAt = Date.now();
+        this.liveUnreported = true;
+        this.reportLive(proc);
         this.note('info', 'output is live');
         this.timer(() => {
             if (this.proc === proc && this.status === 'live') {
@@ -223,16 +361,30 @@ class OutputRunner {
         }, this.o.stableMs);
     }
 
+    /**
+     * The run's one `live` state write (epoch-guarded like every report). Live reads a receipt only while the row says
+     * live, so until this write lands it is retried on each advancing progress tick, one at a time, without touching
+     * the encoder.
+     */
+    reportLive(proc) {
+        if (!this.liveUnreported || this.liveWrite || this.proc !== proc || this.stopped) return;
+        this.liveWrite = this.report({ state: 'live', live_at: this.liveAt, last_error: null })
+            .then((row) => { if (row && this.proc === proc) this.liveUnreported = false; })
+            .finally(() => { this.liveWrite = null; });
+    }
+
     onExit(code, raw) {
         this.proc = null;
+        this.endDelivery();
         if (this.stopped) return;
         const ran = Date.now() - (this.startedAt || Date.now());
         if (code === 0) {
             this.status = 'stopped';
-            this.note('info', `ffmpeg exited cleanly after ${(ran / 1000).toFixed(1)}s`);
-            // A clean exit means the source ended; the session transition stops the output.
-            this.report({ state: 'stopped', ended_at: Date.now() });
             this.stopped = true;
+            this.note('info', `ffmpeg exited cleanly after ${(ran / 1000).toFixed(1)}s`);
+            // A clean exit means the source ended; the session transition stops the output. This run is over, so its
+            // WebRTC egress goes too, before the worker may start a replacement (which opens its own).
+            this.retire(null, () => this.report({ state: 'stopped', ended_at: Date.now() }));
             return;
         }
         const message = this.scrub(this.ackTimeout
@@ -270,33 +422,56 @@ class OutputRunner {
         if (this.stopped) return;
         message = this.scrub(message);
         this.stopped = true;
+        this.endDelivery();
         this.clearTimers();
-        let cooldownMinutes = null;
-        if (cooldown) {
-            const r = await this.store.outputs.markDestinationFailure(this.destinationId, message);
-            cooldownMinutes = r ? r.cooldownMinutes : null;
-        }
-        this.status = 'failed';
-        this.note('error', `output failed: ${message}${cooldownMinutes ? ` (destination cooling down ${cooldownMinutes} min)` : ''}`);
-        this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
-        this.cleanupEgress().catch(() => {});
+        this.retire(null, async () => {
+            let cooldownMinutes = null;
+            if (cooldown) {
+                const r = await this.store.outputs.markDestinationFailure(this.destinationId, message);
+                cooldownMinutes = r ? r.cooldownMinutes : null;
+            }
+            this.status = 'failed';
+            this.note('error', `output failed: ${message}${cooldownMinutes ? ` (destination cooling down ${cooldownMinutes} min)` : ''}`);
+            await this.report({ state: 'failed', last_error: message, ended_at: Date.now(), next_restart_at: null, cooldown_minutes: cooldownMinutes });
+        });
     }
 
-    stop(reason = 'stopped') {
+    /**
+     * The end of this runner, whatever ended it: wait for a pending start (it may still open a WebRTC egress) and for
+     * `pending` (the encoder's exit), settle old receipt writes, confirm egress removal, and then run `after`. The worker starts
+     * no replacement and hands nothing over while `retiring` is set, so two encoders or two egresses never overlap.
+     * A start that fails calls this from inside itself: `pending` must never wait on `retiring`.
+     */
+    retire(pending = null, after = null) {
+        if (this.retiring) return this.retiring;
+        this.retiring = Promise.allSettled([this.starting, pending, this.deliveryWrites])
+            .then(() => this.confirmCleanup())
+            .then(async () => {
+                try { await after?.(); } catch { /* terminal reporting is best effort after confirmed cleanup */ }
+                this.retiring = null;
+            });
+        return this.retiring;
+    }
+
+    stop(reason = 'stopped', { outputEpoch = this.outputEpoch, reportState = true } = {}) {
         if (this.stopped && !this.proc) return;
         this.stopped = true;
+        this.endDelivery();
         this.clearTimers();
-        this.cleanupEgress().catch(() => {});
         const proc = this.proc;
-        this.proc = null;
-        if (proc) {
+        this.proc = null; // Retired callbacks must no longer report or attest.
+        this.retiringProc = proc;
+        const exited = proc && new Promise(resolve => {
+            const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 5000);
+            timer.unref?.();
+            proc.once('close', () => { clearTimeout(timer); this.retiringProc = null; resolve(); });
             try { proc.kill('SIGTERM'); } catch { /* */ }
-            const t = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 5000);
-            t.unref?.();
-        }
+        });
+        // A delayed start may still finish setting up WebRTC egress. Only clean up and allow a
+        // replacement after setup and process teardown finish; both use the same output's SDP path.
+        this.retire(exited, () => reportState && this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch));
         this.status = 'stopped';
         this.note('info', `output stopped (${reason})`);
-        this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null });
     }
 
     clearTimers() { for (const t of this.timers) clearTimeout(t); this.timers.clear(); }
