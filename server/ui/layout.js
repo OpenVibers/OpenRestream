@@ -76,23 +76,28 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--c) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
 .ore-dest:has(.ore-dest-in:checked) .ore-wire{background:none}
 @keyframes ore-flow{to{transform:translateX(36px)}}
-.ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--c)}
+/* A mark is its brand colour mixed with the theme's text colour, by the share platforms.js gives it (--k dark, --kl light), so it reads at 3:1 on every theme,
+   hovered or not. Switched off it takes the muted text colour (a grey at half opacity fell to 2:1 on Paper), and the thumb is the text colour on the
+   faint track when off and the panel colour on the mark-coloured track when on (a white thumb was 1.2 to 2.9:1 on the lighter tracks). */
+.ore-dest,.ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--k,100%),var(--ore-text))}
+:root[data-theme-mode="light"] .ore-dest,:root[data-theme-mode="light"] .ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--kl,100%),var(--ore-text))}
+.ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--ore-mark)}
 .ore-dest-mark svg{width:24px;height:24px}
 .ore-dest-ov{font-size:.75rem;font-weight:900;color:var(--accent,#3b82f6)}
 .ore-dest-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;font-size:.95rem;color:var(--ore-muted);transition:color .2s}
 .ore-dest:has(.ore-dest-in:checked) .ore-dest-name{color:var(--ore-text)}
-.ore-dest:not(:has(.ore-dest-in:checked)) .ore-dest-mark{filter:grayscale(1);opacity:.5}
+.ore-dest:not(:has(.ore-dest-in:checked)) .ore-dest-mark{color:var(--ore-muted)}
 .ore-switch{position:relative;width:38px;height:22px;border-radius:999px;background:color-mix(in srgb,var(--ore-text) 18%,transparent);transition:background-color .2s}
-.ore-switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .2s cubic-bezier(.2,1.4,.4,1)}
-.ore-dest:has(.ore-dest-in:checked) .ore-switch{background:var(--c)}
+.ore-switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--ore-text);transition:transform .2s cubic-bezier(.2,1.4,.4,1)}
+.ore-dest:has(.ore-dest-in:checked) .ore-switch{background:var(--ore-mark)}
 .ore-dest-own:has(.ore-dest-in:checked) .ore-switch{background:var(--accent,#3b82f6)}
-.ore-dest:has(.ore-dest-in:checked) .ore-switch::after{transform:translateX(16px)}
+.ore-dest:has(.ore-dest-in:checked) .ore-switch::after{transform:translateX(16px);background:var(--ore-panel)}
 .ore .ore-dest:has(.ore-dest-in:focus-visible) label{outline:2px solid var(--accent,#3b82f6);outline-offset:2px}
 .ore .ore-dest label:hover{background:color-mix(in srgb,var(--ore-text) 5%,transparent)}
 /* A phone: top to bottom (stream, then OpenRestream, then the switches), the wires short and to the left. */
 @media (max-width:640px){.ore-flow{grid-template-columns:1fr;justify-items:stretch;padding:16px;gap:0}.ore-src,.ore-hub{justify-self:center;grid-auto-flow:row}.ore-total{order:3;grid-column:1;grid-row:auto;justify-self:center;margin:10px 0 0}.ore-dests{order:4}.ore .ore-flow .ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}.ore-trunk{justify-self:center;width:3px;height:22px}.ore-trunk::before{left:0;right:0;top:-32px;bottom:0;background:repeating-linear-gradient(180deg,var(--accent,#3b82f6) 0 8px,transparent 8px 16px);animation:ore-flow-v 1s linear infinite}.ore-dests{margin-top:12px}.ore-dest label{grid-template-columns:18px 26px minmax(0,1fr) auto;min-height:46px}}
 @keyframes ore-flow-v{to{transform:translateY(32px)}}
-.ore-logos{display:none;list-style:none;margin:14px 0 0;padding:0;gap:14px;align-items:center}.ore-logos li{display:grid;place-items:center;width:28px;height:28px;color:var(--c)}.ore-logos svg{width:26px;height:26px}.ore-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.ore-logos{display:none;list-style:none;margin:14px 0 0;padding:0;gap:14px;align-items:center}.ore-logos li{display:grid;place-items:center;width:28px;height:28px;color:var(--ore-mark)}.ore-logos svg{width:26px;height:26px}.ore-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:640px){.ore-logos{display:flex}.ore-logos li:nth-child(3){width:44px}.ore-logos li:nth-child(3) svg{width:44px}}
 .ore-stats-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin:18px 0 6px}
 @media (prefers-reduced-motion:reduce){.ore-src-dot::after,.ore-trunk::before,.ore-dest .ore-wire::before{animation:none!important}}
@@ -133,8 +138,7 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-session-destinations{display:flex;gap:8px;overflow:auto;position:relative;padding-bottom:8px}
 .ore-platform{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;border-radius:999px;background:var(--bg-secondary);padding:6px 10px;font-size:.85rem}
 .ore-platform svg{width:20px;height:20px;flex:none}
-:root[data-theme-mode="light"] .ore-dest[style*="--c:#E7E9EA"] .ore-dest-mark,
-:root[data-theme-mode="light"] .ore-logos li[style*="--c:#E7E9EA"] { color: #111; } :root[data-theme-mode="light"] .ore-logos li[style*="--c:#53FC18"], :root[data-theme-mode="light"] .ore-dest[style*="--c:#53FC18"] .ore-dest-mark { color: #111; } #ov-footer .ovf-col a { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#ov-footer .ovf-col a { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 :root[data-theme-mode="light"] .ore-platform svg path[fill="#fff"],
 :root[data-theme-mode="light"] .ore-platform svg path[fill="#ffffff"],
 :root[data-theme-mode="light"] .ore-platform svg path[fill="white"],
