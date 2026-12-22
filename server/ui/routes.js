@@ -13,7 +13,7 @@
  * CSRF: every form carries a token derived from the session cookie (an attacker's page cannot
  * read the cookie, so it cannot produce the token); SameSite=Lax cookies are the second layer.
  */
-const { PLATFORMS, markSvg } = require('./platforms');
+const { PLATFORMS, markSvg, markStyle } = require('./platforms');
 const crypto = require('crypto');
 const cache = require('openvibe-shared/cache-policy');
 const ovServe = require('openvibe-shared/serve');
@@ -236,7 +236,7 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
         // it out, and each platform has its own switch; the wires carry pulses only while their switch is on, and the
         // count says how many places you would be live. Checkboxes, :has() and a CSS counter: no script, so it works
         // under any CSP and without JavaScript. Left to right on a wide screen, top to bottom on a phone.
-        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="--c:${pl.color};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < 3 ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
+        const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="${markStyle(pl)};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < 3 ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
         const flow = `<div class="ore-flow" role="group" aria-label="Try it: switch platforms on and off">
 <div class="ore-src"><span class="ore-src-dot" aria-hidden="true"></span><b>Your stream</b><small>OBS, any encoder, or your browser</small></div>
 <span class="ore-trunk" aria-hidden="true"></span>
@@ -248,7 +248,7 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
 <div class="ore-hero-copy">
 <p class="ore-eyebrow">Open restreaming · free · no follower minimum</p>
 ${kit.pageHead({ title: 'Go live once. Stream everywhere.', icon: 'live', lede: 'Send one stream from OBS or your browser to Twitch, YouTube, Kick and any RTMP or SRT server at once. Your OpenVibe Live channel comes with it.' })}
-<ul data-ovk-scroll="drift" class="ore-logos" aria-label="Streams to">${PLATFORMS.map((pl) => `<li style="--c:${pl.color}" title="${esc(pl.name)}">${markSvg(pl)}<span class="ore-sr">${esc(pl.name)}</span></li>`).join('')}</ul>
+<ul data-ovk-scroll="drift" class="ore-logos" aria-label="Streams to">${PLATFORMS.map((pl) => `<li style="${markStyle(pl)}" title="${esc(pl.name)}">${markSvg(pl)}<span class="ore-sr">${esc(pl.name)}</span></li>`).join('')}</ul>
 
 <div class="ore-actions"><a class="ore-btn ore-btn-primary" href="/streams">Start restreaming</a><a class="ore-btn" href="${esc(live)}">Go live from your browser</a></div>
 <p class="ore-note">Alpha: RTMP in; RTMP, RTMPS and SRT out. Going live from a browser happens on OpenVibe.Live for now (<a href="${esc(live)}/docs/go-live-in-your-browser">how it works</a>).</p>
