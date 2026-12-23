@@ -69,16 +69,31 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 @media (min-width:641px){.ore-src{grid-column:1;grid-row:1/3}.ore-trunk{grid-column:2;grid-row:1/3}.ore-hub{grid-column:3;grid-row:1;align-self:end}.ore-total{grid-column:3;grid-row:2;align-self:start;justify-self:center;margin-top:8px}.ore-dests{grid-column:4;grid-row:1/3;padding-left:6px}}
 .ore-n{color:var(--ore-text);font-weight:900}
 .ore-dests{list-style:none;margin:0;padding:0 0 0 0;display:grid;gap:6px}
+/* The fan (owner, 12-16: "coherent connecting shapes"): one line leaves OpenRe.Stream and a rail runs from the first platform
+   row to the last, where each row's wire starts, so every platform is visibly joined to the hub. Wide: the hub's right side
+   to a rail at the list's left edge. Phone: the hub's left side, round the corner and down the rows' left edge. The rail is
+   placed by anchors (the hub and the first and last rows); a browser without them draws no fan, as before. It never moves,
+   so it reads the same with reduced motion; it is the accent while any switch is on and as faint as an off wire when none are. */
+.ore-flow{--ore-fan:color-mix(in srgb,var(--accent,#3b82f6) 80%,var(--ore-text))}
+.ore-flow:not(:has(.ore-dest-in:checked)){--ore-fan:color-mix(in srgb,var(--ore-text) 14%,transparent)}
+.ore-fan{display:none}
+@supports (anchor-name:--ore-a){
+.ore-hub{anchor-name:--ore-hub}.ore-dest:first-child{anchor-name:--ore-first}.ore-dest:last-child{anchor-name:--ore-last}
+.ore-fan{display:block;position:absolute;pointer-events:none;box-sizing:border-box;top:anchor(--ore-first center);bottom:anchor(--ore-last center);left:anchor(--ore-hub right);right:anchor(--ore-first left);margin:-1.5px 0;border-right:3px solid var(--ore-fan)}
+@media (min-width:641px){.ore-dests{padding-left:16px}.ore-hub::after{content:"";position:absolute;left:100%;top:50%;width:17px;height:3px;margin-top:-1.5px;background:var(--ore-fan);pointer-events:none}}
+@media (max-width:640px){.ore-fan{top:anchor(--ore-hub center);left:anchor(--ore-first left);right:anchor(--ore-hub left);border-right:0;border-left:3px solid var(--ore-fan);border-top:3px solid var(--ore-fan);border-top-left-radius:14px}}
+}
 .ore .ore-dest label{margin:0;color:inherit;font-size:inherit;position:relative;display:grid;grid-template-columns:26px 26px minmax(0,1fr) auto;align-items:center;gap:10px;min-height:42px;padding:0 10px 0 0;border-radius:12px;cursor:pointer}
 .ore-dest-in{position:absolute;opacity:0;pointer-events:none}
 .ore-dest:has(.ore-dest-in:checked){counter-increment:ore-on}
 .ore-wire{position:relative;overflow:hidden;height:3px;border-radius:2px;background:color-mix(in srgb,var(--ore-text) 14%,transparent)}
-.ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--c) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
+.ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--ore-mark) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
 .ore-dest:has(.ore-dest-in:checked) .ore-wire{background:none}
 @keyframes ore-flow{to{transform:translateX(36px)}}
 /* A mark is its brand colour mixed with the theme's text colour, by the share platforms.js gives it (--k dark, --kl light), so it reads at 3:1 on every theme,
    hovered or not. Switched off it takes the muted text colour (a grey at half opacity fell to 2:1 on Paper), and the thumb is the text colour on the
-   faint track when off and the panel colour on the mark-coloured track when on (a white thumb was 1.2 to 2.9:1 on the lighter tracks). */
+   faint track when off and the panel colour on the mark-coloured track when on (a white thumb was 1.2 to 2.9:1 on the lighter tracks).
+   The moving dashes on a switched-on row's wire are the same mixed colour (Kick's raw green was 1.3:1 on Bright). */
 .ore-dest,.ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--k,100%),var(--ore-text))}
 :root[data-theme-mode="light"] .ore-dest,:root[data-theme-mode="light"] .ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--kl,100%),var(--ore-text))}
 .ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--ore-mark)}
