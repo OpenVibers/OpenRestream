@@ -250,7 +250,8 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
         // region all got "Live on places at once"): the server writes the starting number, a few lines of script keep it
         // and its plural right as switches change, and without JavaScript the server's words leave layout and the
         // accessibility tree while a CSS counter draws and voices the number and place/places from the switches.
-        // Left to right on a wide screen, top to bottom on a phone.
+        // Left to right on a wide screen, top to bottom on a phone. One fan joins the hub to every platform (the owner,
+        // 12-16): a line from OpenRe.Stream to a rail that runs past each row, where that row's wire starts.
         const ON = 3;   // the first three platforms start on, and OpenVibe Live
         const dests = PLATFORMS.map((pl, i) => `<li class="ore-dest" style="${markStyle(pl)};--i:${i}"><label><input type="checkbox" class="ore-dest-in"${i < ON ? ' checked' : ''}><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark">${markSvg(pl)}</span><span class="ore-dest-name">${esc(pl.name)}</span><span class="ore-switch" aria-hidden="true"></span></label></li>`).join('');
         const flow = `<div class="ore-flow" role="group" aria-label="Try it: switch platforms on and off">
@@ -259,6 +260,7 @@ ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' 
 <div class="ore-hub"><span class="ore-hub-ring" aria-hidden="true"></span><b>OpenRe.Stream</b></div>
 <ul class="ore-dests">${dests}<li class="ore-dest ore-dest-own" style="--c:var(--accent,#3b82f6);--i:${PLATFORMS.length}"><label><input type="checkbox" class="ore-dest-in" checked><span class="ore-wire" aria-hidden="true"></span><span class="ore-dest-mark ore-dest-ov" aria-hidden="true">OV</span><span class="ore-dest-name">OpenVibe</span><span class="ore-switch" aria-hidden="true"></span></label></li></ul>
 <p class="ore-total" aria-live="polite" aria-atomic="true">${countText(Math.min(ON, PLATFORMS.length) + 1)}</p>
+<span class="ore-fan" aria-hidden="true"></span>
 </div>
 <script>${COUNT_SCRIPT}</script>`;
         const hero = `<section class="ore-hero" aria-label="OpenRe.Stream">
