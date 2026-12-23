@@ -223,6 +223,12 @@ function failures({ rules, logos, dests }) {
                     const thumbSels = ['.ore-switch::after', `${state} .ore-switch::after`, ...(item.own && on ? ['.ore-dest-own:has(.ore-dest-in:checked) .ore-switch::after'] : [])];
                     const track = colour(pick(rules, width, trackSels, 'background'), vars);
                     const thumb = colour(pick(rules, width, thumbSels, 'background'), vars);
+                    // The wire's moving dashes, drawn only while the row is on: the gradient's first stop, over the
+                    // wire's own background (none when on) and the row's ground.
+                    const wireBg = pick(rules, width, ['.ore-wire', `${state} .ore-wire`], 'background');
+                    const dashes = on ? pick(rules, width, [`${state} .ore-wire::before`], 'background') : null;
+                    const dash = dashes == null ? null
+                        : colour(args(dashes, 'repeating-linear-gradient')[1].replace(/(\s+[\d.]+(?:px|%)?)+$/, ''), vars);
                     for (const hover of [false, true]) {
                         const labelSels = ['.ore .ore-dest label', ...(hover ? ['.ore .ore-dest label:hover'] : [])];
                         const tint = pick(rules, width, labelSels, 'background');
@@ -233,6 +239,11 @@ function failures({ rules, logos, dests }) {
                             const trackOnGround = over(track, g);
                             check(`${label}: thumb on its track`, over(thumb, trackOnGround), trackOnGround);
                             if (on) check(`${label}: track`, trackOnGround, g);
+                            if (on && !item.own) {
+                                assert.ok(dash, 'a switched-on row has moving dashes');
+                                const wg = wireBg && wireBg !== 'none' ? over(colour(wireBg, vars), g) : g;
+                                check(`${label}: wire`, over(dash, wg), wg);
+                            }
                         }
                     }
                     // Focus draws a ring around the row and changes nothing else; the ring sits on the ground.
@@ -251,7 +262,7 @@ function failures({ rules, logos, dests }) {
     return out;
 }
 
-t('every provider mark, switch thumb and focus ring on the front page reads at 3:1 on every built-in theme, at 390 and 1280, on, off, hovered and focused', async () => {
+t('every provider mark, moving wire, switch thumb and focus ring on the front page reads at 3:1 on every built-in theme, at 390 and 1280, on, off, hovered and focused', async () => {
     const page = await frontPage();
     assert.strictEqual(page.logos.length, PLATFORMS.length, 'the phone row has all seven platforms');
     assert.strictEqual(page.dests.filter((d) => !d.own).length, PLATFORMS.length, 'the diagram has all seven platforms');
@@ -284,5 +295,18 @@ t('the model sees what the review measured: a grey half-opacity off mark and a w
     has(/^paper (390|1280) X off on page: mark 2\.\d\d:1$/);
     has(/^high-contrast (390|1280) YouTube on on \w+: thumb on its track 2\.80:1$/);
     has(/^high-contrast (390|1280) LinkedIn on on \w+: thumb on its track 2\.91:1$/);
+});
+
+t('the wire check sees the raw brand colour: Kick\'s dashes in its own green fail on Bright at 1280', async () => {
+    // The dashes were var(--c) until the moving lines were mixed like the marks (plan 202, #1204). Put that back and
+    // the check must catch it, or the first test would pass without looking at the wires.
+    const page = await frontPage();
+    const sel = '.ore-dest:has(.ore-dest-in:checked) .ore-wire::before';
+    const rule = page.rules.find((r) => r.selectors.includes(sel));
+    assert.ok(rule && rule.decls.background.includes('var(--ore-mark)'), 'the dashes use the mixed mark colour');
+    const old = page.rules.map((r) => (r === rule ? { ...r, decls: { ...r.decls, background: r.decls.background.replace('var(--ore-mark)', 'var(--c)') } } : r));
+    const bad = failures({ ...page, rules: old });
+    assert.ok(bad.some((l) => /^bright 1280 Kick on on \w+: wire 1\.\d\d:1$/.test(l)), `expected Kick's wire to fail on Bright:\n${bad.slice(0, 20).join('\n')}`);
+    assert.ok(bad.every((l) => / wire [\d.]+:1$/.test(l)), 'only the wires fail');
 });
 t.run();

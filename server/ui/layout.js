@@ -73,12 +73,13 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore-dest-in{position:absolute;opacity:0;pointer-events:none}
 .ore-dest:has(.ore-dest-in:checked){counter-increment:ore-on}
 .ore-wire{position:relative;overflow:hidden;height:3px;border-radius:2px;background:color-mix(in srgb,var(--ore-text) 14%,transparent)}
-.ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--c) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
+.ore-dest:has(.ore-dest-in:checked) .ore-wire::before{content:"";position:absolute;top:0;bottom:0;left:-36px;right:0;background:repeating-linear-gradient(90deg,var(--ore-mark) 0 8px,transparent 8px 18px);animation:ore-flow .9s linear infinite;animation-delay:calc(var(--i) * -.13s)}
 .ore-dest:has(.ore-dest-in:checked) .ore-wire{background:none}
 @keyframes ore-flow{to{transform:translateX(36px)}}
 /* A mark is its brand colour mixed with the theme's text colour, by the share platforms.js gives it (--k dark, --kl light), so it reads at 3:1 on every theme,
    hovered or not. Switched off it takes the muted text colour (a grey at half opacity fell to 2:1 on Paper), and the thumb is the text colour on the
-   faint track when off and the panel colour on the mark-coloured track when on (a white thumb was 1.2 to 2.9:1 on the lighter tracks). */
+   faint track when off and the panel colour on the mark-coloured track when on (a white thumb was 1.2 to 2.9:1 on the lighter tracks).
+   The moving dashes on a switched-on row's wire are the same mixed colour (Kick's raw green was 1.3:1 on Bright). */
 .ore-dest,.ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--k,100%),var(--ore-text))}
 :root[data-theme-mode="light"] .ore-dest,:root[data-theme-mode="light"] .ore-logos li{--ore-mark:color-mix(in srgb,var(--c) var(--kl,100%),var(--ore-text))}
 .ore-dest-mark{display:grid;place-items:center;width:26px;height:26px;color:var(--ore-mark)}
