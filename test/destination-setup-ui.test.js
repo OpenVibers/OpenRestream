@@ -166,6 +166,47 @@ t('switching platform resets the old server and channel; same-platform edits and
     } finally { await api.close(); }
 });
 
+// Switching to Kick or to your own server with the right server already stored: the form posts that server back
+// unchanged, and a reset of it would refuse the save every time, even with the URL typed again. Kept; the old
+// platform's server is still dropped where it cannot be the new one's.
+t('switching to Kick or your own server keeps a server that can be theirs', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const KICK = 'rtmps://fa723fc1b171.global-contribute.live-video.net/app';
+        const out = api.rt.store.outputs;
+        const post = (id, form) => request(api.base, 'POST', `/destinations/${id}`, { cookie, form: { name: '', stream_key: '', channel_ref: '', quality_preset: 'auto', enabled: '1', auto_start: '1', srt_latency_ms: '', _csrf: csrf, ...form } });
+
+        // A Kick destination set up as a custom server becomes Kick, its URL and key kept.
+        const a = await out.createDestination(def.id, { platform: 'custom', server_url: KICK, stream_key: 'sk_keep_1111' });
+        assert.strictEqual((await post(a.id, { platform: 'kick', server_url: KICK, channel_ref: 'kickname' })).status, 303);
+        const k = await out.getDestination(a.id);
+        assert.strictEqual(k.platform, 'kick');
+        assert.strictEqual(k.server_url, KICK);
+        assert.strictEqual(k.channel_ref, 'kickname');
+        assert.strictEqual(k.stream_key_hint, '****1111');
+
+        // Kick to your own server: any URL is right for your own server, so Kick's stays; its channel does not.
+        assert.strictEqual((await post(a.id, { platform: 'custom', server_url: KICK, channel_ref: 'kickname' })).status, 303);
+        const c = await out.getDestination(a.id);
+        assert.strictEqual(c.platform, 'custom');
+        assert.strictEqual(c.server_url, KICK);
+        assert.strictEqual(c.channel_ref, null);
+
+        // Your own server to Twitch with a Twitch regional ingest: kept, not swapped for the usual one.
+        const b = await out.createDestination(def.id, { platform: 'custom', server_url: 'rtmps://fra.contribute.live-video.net/app', stream_key: 'sk_keep_2222' });
+        assert.strictEqual((await post(b.id, { platform: 'twitch', server_url: 'rtmps://fra.contribute.live-video.net/app' })).status, 303);
+        assert.strictEqual((await out.getDestination(b.id)).server_url, 'rtmps://fra.contribute.live-video.net/app');
+
+        // Still dropped: another platform's usual server, even when it was stored for your own server.
+        const d = await out.createDestination(def.id, { platform: 'custom', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'sk_keep_3333' });
+        const refused = await post(d.id, { platform: 'kick', server_url: 'rtmps://live.twitch.tv/app' });
+        assert.strictEqual(refused.status, 400);
+        assert.match(refused.text, /Server URL is required/);
+        assert.strictEqual((await out.getDestination(d.id)).platform, 'custom', 'nothing changed');
+    } finally { await api.close(); }
+});
+
 // Review of a71e5175 (3): every field in the destination form has a label tied to it.
 t('every destination field has an associated label', async () => {
     const api = await bootApi();

@@ -480,7 +480,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
 <label for="dest-name">Name</label><input type="text" id="dest-name" name="name" maxlength="80" value="${esc(x.name || '')}" placeholder="Shown only to you">
 <label for="dest-key">Stream key ${x.id ? '(leave empty to keep the stored key)' : ''}</label><input type="password" id="dest-key" name="stream_key" autocomplete="off" maxlength="512">
 <label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
-<p class="muted" id="dest-server-hint">Empty uses the usual server: ${esc(known)}. For Kick, paste the URL from your dashboard. A server or channel left from another platform is cleared when you switch.</p>
+<p class="muted" id="dest-server-hint">Empty uses the usual server: ${esc(known)}. For Kick, paste the URL from your dashboard. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
 <label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
@@ -496,9 +496,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
     /**
      * Form fields to store input. An empty server takes the platform's usual one; the store still checks every URL.
      * `stored` is the destination being edited (its row). When the edit switches platform, the server and channel the
-     * form still shows from the old platform are not carried over: an unchanged server (or another platform's usual one)
-     * becomes the new platform's usual server, or empty so Kick and custom ask for theirs, and an unchanged channel is
-     * cleared. A value changed in the same save stays, and on the same platform every value is kept as posted.
+     * form still shows from the old platform are not carried over: an unchanged server of the old platform (or another
+     * platform's usual one) becomes the new platform's usual server, or empty so Kick asks for its own, and an unchanged
+     * channel is cleared. Switching to or from your own server (custom) keeps its URL. A value changed in the same save stays, and on the same platform every value is kept as posted.
      * An enabled destination needs a stream key (posted now, or already stored); without one it is refused unless the
      * owner unticks enabled and so saves it as a draft, which never starts. On edit a key that is empty or only spaces
      * keeps the stored key.
@@ -509,7 +509,11 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         const p = platformOf(platform);
         const switched = editing && Boolean(b.platform) && b.platform !== stored.platform;
         let server = String(b.server_url || '').trim();
-        if (switched && (server === String(stored.server_url || '') || DESTINATIONS.some((x) => x.server && x.server === server))) server = '';
+        // The old server is dropped on a switch only when it is the old platform's (not your own server's) or another
+        // platform's usual one, and never for your own server, which takes any URL. Dropping more would leave no way to
+        // keep a right URL: the form posts it back unchanged, so retyping it would be dropped again on every save.
+        if (switched && b.platform !== 'custom' && ((server === String(stored.server_url || '') && stored.platform !== 'custom')
+            || DESTINATIONS.some((x) => x.server && x.server === server))) server = '';
         server = server || (p && p.server) || '';
         let channel = b.channel_ref;
         if (switched && channel !== undefined && String(channel).trim().toLowerCase() === String(stored.channel_ref || '').toLowerCase()) channel = '';
