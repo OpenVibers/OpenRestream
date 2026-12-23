@@ -93,6 +93,16 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
         return false;
     }
 
+    // What signing in opens on each private page. The line is the same for every id, so a guest learns nothing about
+    // whether a stream, destination or session exists; these pages stay 401 and are checked before any lookup.
+    const GUEST = {
+        stream: { title: 'Sign in to open this stream', about: 'Signing in shows this stream\'s RTMP server and key, its destinations, its sessions and its settings, if the stream is yours.' },
+        destination: { title: 'Sign in to open this destination', about: 'Signing in lets you change this destination\'s server and key, test it and read its log, if the stream it belongs to is yours.' },
+        sessions: { title: 'Sign in to see your sessions', about: 'Signing in shows each time you went live: when it started and ended, where it went and its recording.' },
+        session: { title: 'Sign in to open this session', about: 'Signing in shows this session\'s outputs, recording and history, and lets you end it while it runs, if the stream is yours.' },
+        settings: { title: 'Sign in to see your settings', about: 'Signing in opens your stream settings, a link to your OpenVibe account settings and Sign out.' },
+    };
+
     function checkCsrf(req, res) {
         const given = String((req.body && req.body._csrf) || '');
         const expected = csrfFor(req.caller.token || '');
@@ -397,12 +407,12 @@ ${liveNote(live)}${recordNote(definition)}
         page(req, res, { title: 'Go live', canonicalPath: '/go-live', body: kit.pageHead({ title: 'Go live', icon: 'live', back: { href: '/', label: 'Home' }, lede: 'Choose your encoder, check your destinations and start broadcasting.' }) + kit.section({ title: 'From your browser', icon: 'video', body: kit.empty({ icon: 'video', text: 'Use your camera or share your screen on OpenVibe Live.', action: { href: config.liveUrl + '/broadcast', icon: 'live', label: 'Open the studio' } }) }) + kit.section({ title: 'From OBS or an encoder', icon: 'live', body: definitions.length ? await streamTable(definitions) : cards.emptyStreams() }) });
     });
     router.get('/settings', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, GUEST.settings.about, { title: GUEST.settings.title, status: 401 })) return;
         page(req, res, { title: 'You', canonicalPath: '/settings', body: kit.pageHead({ title: 'You', icon: 'user', back: { href: '/', label: 'Home' }, lede: 'Your account and stream preferences.' }) + kit.section({ title: 'Stream settings', icon: 'gear', body: kit.empty({ icon: 'gear', text: 'Recording, playback and destination settings belong to each stream.', action: { href: '/streams', label: 'Manage streams', icon: 'gear' } }) }) + kit.section({ title: 'Your account', icon: 'user', body: kit.button({ href: 'https://openvibe.network/settings', label: 'Account settings', icon: 'gear', kind: 'quiet' }) + kit.button({ href: '/auth/logout', label: 'Sign out', icon: 'back', kind: 'quiet' }) }) });
     });
 
     router.get('/streams/:id', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, GUEST.stream.about, { title: GUEST.stream.title, status: 401 })) return;
         const d = await ownDefinition(req, res, req.params.id);
         if (!d) return;
         const ep = await store.definitions.ingestEndpoints(d);
@@ -534,7 +544,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     });
 
     router.get('/destinations/:id', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, GUEST.destination.about, { title: GUEST.destination.title, status: 401 })) return;
         const own = await ownDestination(req, res, req.params.id);
         if (!own) return;
         const x = store.outputs.publicDest(own.dest);
@@ -588,13 +598,13 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     });
 
     router.get('/sessions', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, GUEST.sessions.about, { title: GUEST.sessions.title, status: 401 })) return;
         const all = req.caller.staff && req.query.all === '1';
         page(req, res, { title: 'Sessions', canonicalPath: '/sessions', body: `${kit.pageHead({ title: 'Sessions', icon: 'clock', back: { href: '/', label: 'Home' }, lede: 'Your live history, from first frame to final viewer.', actions: [{ href: '/go-live', label: 'Go live', icon: 'live' }] })}${req.caller.staff ? cards.scope(all) : ''}${await sessionTable(await store.sessions.list({ owner_subject: all ? undefined : req.caller.subject, limit: 100 }))}` });
     });
 
     router.get('/sessions/:id', async (req, res) => {
-        if (!needUser(req, res)) return;
+        if (!needUser(req, res, GUEST.session.about, { title: GUEST.session.title, status: 401 })) return;
         const s = await store.sessions.get(req.params.id);
         const d = s ? await store.definitions.row(s.definition_id) : null;
         if (!s || !d || !auth.canAccess(req.caller, d.owner_subject)) return notFound(req, res, 'session');
