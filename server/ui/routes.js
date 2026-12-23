@@ -28,6 +28,7 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { PLATFORMS: PLATFORM_LIST } = require('../platforms');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -61,6 +62,13 @@ const DESTINATIONS = [
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
 const platformOf = (id) => DESTINATIONS.find((p) => p.id === id) || null;
+// Whether a platform takes a server's transport (server/platforms.js `transports`: Kick only RTMPS, no SRT but on your own
+// server). A platform not in that list is not judged here.
+const takesServer = (id, url) => {
+    const p = PLATFORM_LIST.find((x) => x.id === id);
+    const scheme = (/^([a-z]+):\/\//i.exec(String(url || '')) || [])[1];
+    return !p || !scheme || p.transports.includes(scheme.toLowerCase());
+};
 
 function csrfFor(token) { return crypto.createHash('sha256').update(`openre-csrf:${token}`).digest('hex').slice(0, 32); }
 
@@ -476,7 +484,10 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         const known = DESTINATIONS.filter((p) => p.server).map((p) => `${p.name} ${p.server}`).join(', ');
         const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
-        return `<fieldset class="ore-choice"><legend>Platform</legend><div class="ore-options ore-tiles">${DESTINATIONS.map(tile).join('')}</div></fieldset>
+        // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
+        // timeout) is judged against what the owner saw, not against what the first save already wrote.
+        const shown = x.id ? `<input type="hidden" name="from_platform" value="${esc(x.platform || '')}"><input type="hidden" name="from_server" value="${esc(x.server_url || '')}"><input type="hidden" name="from_channel" value="${esc(x.channel_ref || '')}">` : '';
+        return `${shown}<fieldset class="ore-choice"><legend>Platform</legend><div class="ore-options ore-tiles">${DESTINATIONS.map(tile).join('')}</div></fieldset>
 <label for="dest-name">Name</label><input type="text" id="dest-name" name="name" maxlength="80" value="${esc(x.name || '')}" placeholder="Shown only to you">
 <label for="dest-key">Stream key ${x.id ? '(leave empty to keep the stored key)' : ''}</label><input type="password" id="dest-key" name="stream_key" autocomplete="off" maxlength="512">
 <label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
@@ -498,7 +509,11 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
      * `stored` is the destination being edited (its row). When the edit switches platform, the server and channel the
      * form still shows from the old platform are not carried over: an unchanged server of the old platform (or another
      * platform's usual one) becomes the new platform's usual server, or empty so Kick asks for its own, and an unchanged
-     * channel is cleared. Switching to or from your own server (custom) keeps its URL. A value changed in the same save stays, and on the same platform every value is kept as posted.
+     * channel is cleared. Switching to or from your own server (custom) keeps its URL, unless the new platform does not
+     * take its transport (an SRT server for Twitch, plain RTMP for Kick). A value changed in the same save stays, and on
+     * the same platform every value is kept as posted. "Switched" and "unchanged" are measured against what the form
+     * showed (from_platform, from_server, from_channel), so the same save sent twice gives the same row; a form without
+     * them (a page from the previous release) is measured against the stored row.
      * An enabled destination needs a stream key (posted now, or already stored); without one it is refused unless the
      * owner unticks enabled and so saves it as a draft, which never starts. On edit a key that is empty or only spaces
      * keeps the stored key.
@@ -507,16 +522,22 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
         const p = platformOf(platform);
-        const switched = editing && Boolean(b.platform) && b.platform !== stored.platform;
+        const fromForm = editing && typeof b.from_platform === 'string';
+        const shown = !editing ? null : fromForm
+            ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
+            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+        const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
         let server = String(b.server_url || '').trim();
-        // The old server is dropped on a switch only when it is the old platform's (not your own server's) or another
-        // platform's usual one, and never for your own server, which takes any URL. Dropping more would leave no way to
-        // keep a right URL: the form posts it back unchanged, so retyping it would be dropped again on every save.
-        if (switched && b.platform !== 'custom' && ((server === String(stored.server_url || '') && stored.platform !== 'custom')
+        // The old server is dropped on a switch only when it is the old platform's (not your own server's), another
+        // platform's usual one, or your own server's on a transport the new platform does not take; never for your own
+        // server, which takes any URL. Dropping more would leave no way to keep a right URL: the form posts it back
+        // unchanged, so retyping it would be dropped again on every save.
+        const unchanged = Boolean(shown) && server === shown.server;
+        if (switched && b.platform !== 'custom' && ((unchanged && (shown.platform !== 'custom' || !takesServer(b.platform, server)))
             || DESTINATIONS.some((x) => x.server && x.server === server))) server = '';
         server = server || (p && p.server) || '';
         let channel = b.channel_ref;
-        if (switched && channel !== undefined && String(channel).trim().toLowerCase() === String(stored.channel_ref || '').toLowerCase()) channel = '';
+        if (switched && channel !== undefined && String(channel).trim().toLowerCase() === shown.channel.trim().toLowerCase()) channel = '';
         const out = {
             platform: b.platform, name: b.name, server_url: server, quality_preset: b.quality_preset,
             enabled: b.enabled === '1', auto_start: b.auto_start === '1',

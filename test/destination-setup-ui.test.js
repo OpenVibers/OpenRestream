@@ -207,6 +207,78 @@ t('switching to Kick or your own server keeps a server that can be theirs', asyn
     } finally { await api.close(); }
 });
 
+// A platform switch sent twice (a double click, a retry after the reply was lost): the second save must give the row
+// the first one gave, not read the first save's result as the owner's choice and store the old platform's server
+// (a YouTube key sent to Twitch's ingest) or its channel (a Twitch login counted as someone's Kick channel).
+t('a platform switch sent again gives the same row', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const out = api.rt.store.outputs;
+        // The edit page's own form, as the browser posts it: every field it shows, hidden ones included.
+        const shownForm = async (id) => {
+            const html = (await request(api.base, 'GET', `/destinations/${id}`, { cookie })).text;
+            const f = html.slice(html.indexOf(`action="/destinations/${id}"`));
+            const form = {};
+            for (const m of f.slice(0, f.indexOf('</form>')).matchAll(/<input type="(?:text|number|hidden)"[^>]*\bname="([^"]+)"[^>]*\bvalue="([^"]*)"/g)) form[m[1]] = m[2].replace(/&amp;/g, '&');
+            return form;
+        };
+        const send = (id, form) => request(api.base, 'POST', `/destinations/${id}`, { cookie, form: { stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf, ...form } });
+
+        const a = await out.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_twice_1111' });
+        const toYoutube = { ...(await shownForm(a.id)), platform: 'youtube', stream_key: 'yt-twice-2222' };
+        assert.strictEqual(toYoutube.server_url, 'rtmps://live.twitch.tv/app');
+        assert.strictEqual((await send(a.id, toYoutube)).status, 303);
+        assert.strictEqual((await out.getDestination(a.id)).server_url, 'rtmp://a.rtmp.youtube.com/live2');
+        assert.strictEqual((await send(a.id, toYoutube)).status, 303, 'sent again');
+        const yt = await out.getDestination(a.id);
+        assert.strictEqual(yt.platform, 'youtube');
+        assert.strictEqual(yt.server_url, 'rtmp://a.rtmp.youtube.com/live2', 'Twitch\'s server does not come back on the resend');
+        assert.strictEqual(toYoutube.from_platform, 'twitch', 'the edit form says what it showed');
+
+        const b = await out.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_twice_3333', channel_ref: 'someone' });
+        const toKick = { ...(await shownForm(b.id)), platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app' };
+        assert.strictEqual(toKick.channel_ref, 'someone');
+        assert.strictEqual((await send(b.id, toKick)).status, 303);
+        assert.strictEqual((await send(b.id, toKick)).status, 303, 'sent again');
+        const k = await out.getDestination(b.id);
+        assert.strictEqual(k.platform, 'kick');
+        assert.strictEqual(k.channel_ref, null, 'the Twitch login is not stored as a Kick channel on the resend');
+
+        // Then a save on the new platform's own page keeps what that page shows.
+        assert.strictEqual((await send(b.id, { ...(await shownForm(b.id)), platform: 'kick', channel_ref: 'kickname' })).status, 303);
+        assert.strictEqual((await out.getDestination(b.id)).channel_ref, 'kickname');
+    } finally { await api.close(); }
+});
+
+// Your own server kept on a switch only when the new platform takes its transport (server/platforms.js): an SRT relay
+// switched to Twitch, or a plain RTMP server switched to Kick, would send the platform's key where it cannot go.
+t('switching your own server to a platform drops a server on a transport that platform does not take', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const out = api.rt.store.outputs;
+        const post = (id, form) => request(api.base, 'POST', `/destinations/${id}`, { cookie, form: { name: '', stream_key: '', channel_ref: '', quality_preset: 'auto', enabled: '1', auto_start: '1', srt_latency_ms: '', _csrf: csrf, ...form } });
+
+        const s = await out.createDestination(def.id, { platform: 'custom', server_url: 'srt://relay.example.com:9000', stream_key: 'sk_srt_1111', srt_latency_ms: 300 });
+        assert.strictEqual((await post(s.id, { platform: 'twitch', server_url: 'srt://relay.example.com:9000' })).status, 303);
+        const tw = await out.getDestination(s.id);
+        assert.strictEqual(tw.platform, 'twitch');
+        assert.strictEqual(tw.server_url, 'rtmps://live.twitch.tv/app', 'Twitch takes no SRT: its usual server');
+
+        const r = await out.createDestination(def.id, { platform: 'custom', server_url: 'rtmp://ingest.example.com/app', stream_key: 'sk_rtmp_2222' });
+        const refused = await post(r.id, { platform: 'kick', server_url: 'rtmp://ingest.example.com/app' });
+        assert.strictEqual(refused.status, 400, 'Kick takes only RTMPS: its URL is asked for');
+        assert.match(refused.text, /Server URL is required/);
+        assert.strictEqual((await out.getDestination(r.id)).platform, 'custom', 'nothing changed');
+
+        // Your own server on a transport the platform takes is still kept (a Twitch regional ingest over RTMP).
+        const ok = await out.createDestination(def.id, { platform: 'custom', server_url: 'rtmp://fra.contribute.live-video.net/app', stream_key: 'sk_rtmp_3333' });
+        assert.strictEqual((await post(ok.id, { platform: 'twitch', server_url: 'rtmp://fra.contribute.live-video.net/app' })).status, 303);
+        assert.strictEqual((await out.getDestination(ok.id)).server_url, 'rtmp://fra.contribute.live-video.net/app');
+    } finally { await api.close(); }
+});
+
 // Review of a71e5175 (3): every field in the destination form has a label tied to it.
 t('every destination field has an associated label', async () => {
     const api = await bootApi();
