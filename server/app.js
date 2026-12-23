@@ -47,6 +47,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     app.use(contracts.http.middleware());
     // Public streaming capability discovery (Streaming Core order step 8): anonymous metadata, before credentialed /api/v1.
     require('./streaming-capabilities').mountPublicCapabilities(app, { config, contracts });
+    // Public destination-platform list (plan 66): one typed list for Live, the SDK and the site, before /api/v1 auth.
+    require('./platforms').mountPublicPlatforms(app);
     // One W3C trace across services (openvibe-shared/trace): calls made while serving a request carry its traceparent.
     require('openvibe-shared/trace').install(app);
     app.use((req, res, next) => {
