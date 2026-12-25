@@ -37,7 +37,7 @@ t('config: the WebRTC ports never collide with Live and the RTC range is OpenRes
     assert.strictEqual(c.webrtc.media.workers, 1);
     assert.deepStrictEqual(c.webrtc.media.mediaCodecs.map(x => x.mimeType), ['audio/opus', 'video/VP8', 'video/H264']);
     assert.strictEqual(load({ MEDIASOUP_ANNOUNCED_IP: '203.0.113.7' }).webrtc.media.announcedIp, '203.0.113.7');
-    assert.strictEqual(load({ OPENRE_WEBRTC_STUN: 'stun:a:1,stun:b:2' }).webrtc.stunUrls.length, 2);
+    assert.ok(!/stun:/i.test(JSON.stringify(load({ OPENRE_WEBRTC_STUN: 'stun:a:1' }).webrtc)), 'no public STUN server, set or not');
 });
 
 t('WHIP SDP: parse, DTLS role, RTP parameters and the answer', () => {
