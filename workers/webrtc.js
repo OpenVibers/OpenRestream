@@ -591,7 +591,6 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
 
     signaling = createSignaling({
         sfu,
-        iceServers: w.stunUrls,
         log,
         admit: async (key) => {
             const r = await admit(key, 'browser');

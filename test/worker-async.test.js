@@ -93,7 +93,6 @@ t('the signaling broadcaster close handles a failing endSession(): logged, not u
     const closed = [];
     const signaling = createSignaling({
         sfu: { closePeer: () => {}, hasRouter: () => true },
-        iceServers: [],
         log,
         admit: async () => ({ sessionId: 'ses_000000000000000000000000', peerId: 'bc-1' }),
         endSession: async (sessionId, reason) => { closed.push([sessionId, reason]); throw new Error('end boom'); },

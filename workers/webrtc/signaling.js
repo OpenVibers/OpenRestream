@@ -44,7 +44,7 @@ function safeSend(ws, obj, log) {
     try { ws.send(JSON.stringify(obj)); } catch (err) { log.warn(`[webrtc] send ${obj && obj.type} failed: ${err.message}`); }
 }
 
-function createSignaling({ sfu, iceServers, admit, endSession, log = console, turnEnv = process.env, turnNow, turnTtl }) {
+function createSignaling({ sfu, admit, endSession, log = console, turnEnv = process.env, turnNow, turnTtl }) {
     const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
     /** ws → { role, sessionId, peerId } */
     const clients = new Map();

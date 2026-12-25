@@ -41,7 +41,7 @@ function fakeSfu() {
 
 (async () => {
     const sfu = fakeSfu();
-    const signaling = createSignaling({ sfu, iceServers: [], admit: async () => ({ error: 'no' }), log: silent });
+    const signaling = createSignaling({ sfu, admit: async () => ({ error: 'no' }), log: silent });
     const server = http.createServer();
     server.on('upgrade', (req, socket, head) => { signaling.handleUpgrade(req, socket, head); });
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
