@@ -10,7 +10,7 @@
   "domain": "openre.stream",
   "contracts": "openvibe-contracts v0.496.0",
   "sdk": "openvibe-sdk v0.246.0",
-  "shared": "openvibe-shared v4.515.0",
+  "shared": "openvibe-shared v4.518.0",
   "protocols": {
     "rtmp": "ingest ported (openre-rtmp-ingest)",
     "restream": "RTMP source to RTMP/RTMPS/SRT destinations ported (openre-restream-worker)",
