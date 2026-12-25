@@ -22,7 +22,9 @@ const { runtime, freePort, waitFor, sleep, suite, silent, OWNER } = require('./h
 let werift;
 try {
     werift = require('werift');
-    require.resolve('mediasoup');
+    // Installed without its scripts (npm ci --ignore-scripts) mediasoup resolves but has no worker to start.
+    const { workerBin } = require('mediasoup');
+    if (!require('fs').existsSync(workerBin)) throw new Error('mediasoup has no worker binary');
 } catch (err) {
     console.log('webrtc-e2e: skipped (mediasoup/werift not installed; run with NODE_PATH=<OpenVibe.Live>/node_modules)');
     process.exit(0);
