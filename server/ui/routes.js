@@ -28,6 +28,7 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { PLATFORMS: PLATFORM_LIST } = require('../platforms');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -49,13 +50,25 @@ const FRONT_FAQ = [
     { q: 'Does my stream also appear on OpenVibe Live?', a: 'By default, yes: every stream also goes live on your openvibe.live channel with chat, clips and VODs. Switch it off for any stream.' },
 ];
 
-// The platforms a destination can be (store/outputs.js PLATFORMS), as the front page lists them: what each one needs.
+// The platforms a destination can be (store/outputs.js PLATFORMS): what each one needs, as the front page lists them and
+// as the destination form sets them up. `server` is the platform's usual ingest, the same one Live's restream presets
+// fill in (OpenVibe.Live server/streaming/restream-routes.js PLATFORM_PRESETS), so a stream set up on either site goes
+// to the same place; empty where each account has its own (Kick) or there is none (custom). `channel` names the
+// channel_ref the store checks (store/outputs.js), for that destination's viewer count.
 const DESTINATIONS = [
-    { id: 'twitch', name: 'Twitch', text: 'Your Twitch ingest server and stream key from the Twitch dashboard.' },
-    { id: 'youtube', name: 'YouTube', text: 'The RTMP or RTMPS URL and stream key from YouTube Studio\'s Go live page.' },
-    { id: 'kick', name: 'Kick', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
-    { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
+    { id: 'twitch', name: 'Twitch', server: 'rtmps://live.twitch.tv/app', channel: 'channel name', text: 'Your Twitch ingest server and stream key from the Twitch dashboard.' },
+    { id: 'youtube', name: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2', channel: 'channel ID (UC…)', text: 'The RTMP or RTMPS URL and stream key from YouTube Studio\'s Go live page.' },
+    { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
+    { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
+const platformOf = (id) => DESTINATIONS.find((p) => p.id === id) || null;
+// Whether a platform takes a server's transport (server/platforms.js `transports`: Kick only RTMPS, no SRT but on your own
+// server). A platform not in that list is not judged here.
+const takesServer = (id, url) => {
+    const p = PLATFORM_LIST.find((x) => x.id === id);
+    const scheme = (/^([a-z]+):\/\//i.exec(String(url || '')) || [])[1];
+    return !p || !scheme || p.transports.includes(scheme.toLowerCase());
+};
 
 function csrfFor(token) { return crypto.createHash('sha256').update(`openre-csrf:${token}`).digest('hex').slice(0, 32); }
 
@@ -458,28 +471,88 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         return `${flash}<p class="muted">OpenVibe Live is off for this stream: switch it on in Settings.</p>`;
     }
 
+    /**
+     * The destination form (plan new 66, scoped destination setup): the platform as tiles with its mark, then only the
+     * key. The server is filled in for a platform with one usual ingest (shown as the placeholder), the channel is asked
+     * for only where the platform has one, and the rarely needed settings (quality, SRT) fold into Advanced. What a
+     * platform keeps for itself (its recording and visibility) is said, not offered as a switch we cannot work.
+     */
     function destinationFields(x) {
-        const sel = (name, opts, cur) => `<select name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
-        return `<div class="row"><div><label>Platform</label>${sel('platform', ['twitch', 'youtube', 'kick', 'custom'], x.platform)}</div>
-<div><label>Name</label><input type="text" name="name" maxlength="80" value="${esc(x.name || '')}"></div></div>
-<label>Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" required>
-<label>Stream key ${x.id ? '(leave empty to keep the stored key)' : ''}</label><input type="password" name="stream_key" autocomplete="off" maxlength="512">
-<div class="row"><div><label>Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto')}</div>
-<div><label>SRT latency (ms)</label><input type="number" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
-<div><label>SRT passphrase ${x.id ? '(empty = keep)' : ''}</label><input type="password" name="srt_passphrase" autocomplete="off" maxlength="79"></div></div>
+        const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
+        const cur = x.platform || 'twitch';
+        const tile = (p) => `<label class="ore-option"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''}><span>${p.id === 'custom' ? `<span class="ore-platform">${kit.icon('link')}<span>Your own server</span></span>` : cards.platform(p.id)}<span class="muted">${p.server ? 'Server filled in for you' : p.id === 'custom' ? 'Your own URL and key' : 'Server from your dashboard'}</span></span></label>`;
+        const known = DESTINATIONS.filter((p) => p.server).map((p) => `${p.name} ${p.server}`).join(', ');
+        const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
+        const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
+        // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
+        // timeout) is judged against what the owner saw, not against what the first save already wrote.
+        const shown = x.id ? `<input type="hidden" name="from_platform" value="${esc(x.platform || '')}"><input type="hidden" name="from_server" value="${esc(x.server_url || '')}"><input type="hidden" name="from_channel" value="${esc(x.channel_ref || '')}">` : '';
+        return `${shown}<fieldset class="ore-choice"><legend>Platform</legend><div class="ore-options ore-tiles">${DESTINATIONS.map(tile).join('')}</div></fieldset>
+<label for="dest-name">Name</label><input type="text" id="dest-name" name="name" maxlength="80" value="${esc(x.name || '')}" placeholder="Shown only to you">
+<label for="dest-key">Stream key ${x.id ? '(leave empty to keep the stored key)' : ''}</label><input type="password" id="dest-key" name="stream_key" autocomplete="off" maxlength="512">
+<label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
+<p class="muted" id="dest-server-hint">Empty uses the usual server: ${esc(known)}. For Kick, paste the URL from your dashboard. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
+<label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
+<p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
+${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
+<div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
+<div><label for="dest-srt-pass">SRT passphrase ${x.id ? '(empty = keep)' : ''}</label><input type="password" id="dest-srt-pass" name="srt_passphrase" autocomplete="off" maxlength="79"></div></div>` })}
 <label><input type="checkbox" name="enabled" value="1"${x.enabled === false ? '' : ' checked'}> enabled</label>
 <label><input type="checkbox" name="auto_start" value="1"${x.auto_start === false ? '' : ' checked'}> start automatically when the stream goes live</label>
+<p class="muted">An enabled destination needs its stream key. To save one without a key, untick enabled: it is kept as a draft and never starts.</p>
+<p class="muted">Recording and visibility on Twitch, YouTube and Kick follow your settings there: OpenRe.Stream sends the video and does not change them.</p>
 <button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button>`;
     }
 
-    function destInput(b, { editing }) {
+    /**
+     * Form fields to store input. An empty server takes the platform's usual one; the store still checks every URL.
+     * `stored` is the destination being edited (its row). When the edit switches platform, the server and channel the
+     * form still shows from the old platform are not carried over: an unchanged server of the old platform (or another
+     * platform's usual one) becomes the new platform's usual server, or empty so Kick asks for its own, and an unchanged
+     * channel is cleared. Switching to or from your own server (custom) keeps its URL, unless the new platform does not
+     * take its transport (an SRT server for Twitch, plain RTMP for Kick). A value changed in the same save stays, and on
+     * the same platform every value is kept as posted. "Switched" and "unchanged" are measured against what the form
+     * showed (from_platform, from_server, from_channel), so the same save sent twice gives the same row; a form without
+     * them (a page from the previous release) is measured against the stored row.
+     * An enabled destination needs a stream key (posted now, or already stored); without one it is refused unless the
+     * owner unticks enabled and so saves it as a draft, which never starts. On edit a key that is empty or only spaces
+     * keeps the stored key.
+     */
+    function destInput(b, { stored = null } = {}) {
+        const editing = Boolean(stored);
+        const platform = b.platform || (stored && stored.platform);
+        const p = platformOf(platform);
+        const fromForm = editing && typeof b.from_platform === 'string';
+        const shown = !editing ? null : fromForm
+            ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
+            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+        const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
+        let server = String(b.server_url || '').trim();
+        // The old server is dropped on a switch only when it is the old platform's (not your own server's), another
+        // platform's usual one, or your own server's on a transport the new platform does not take; never for your own
+        // server, which takes any URL. Dropping more would leave no way to keep a right URL: the form posts it back
+        // unchanged, so retyping it would be dropped again on every save.
+        const unchanged = Boolean(shown) && server === shown.server;
+        if (switched && b.platform !== 'custom' && ((unchanged && (shown.platform !== 'custom' || !takesServer(b.platform, server)))
+            || DESTINATIONS.some((x) => x.server && x.server === server))) server = '';
+        server = server || (p && p.server) || '';
+        let channel = b.channel_ref;
+        if (switched && channel !== undefined && String(channel).trim().toLowerCase() === shown.channel.trim().toLowerCase()) channel = '';
         const out = {
-            platform: b.platform, name: b.name, server_url: b.server_url, quality_preset: b.quality_preset,
+            platform: b.platform, name: b.name, server_url: server, quality_preset: b.quality_preset,
             enabled: b.enabled === '1', auto_start: b.auto_start === '1',
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };
-        if (!editing || b.stream_key) out.stream_key = b.stream_key || '';
+        if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
+        else if (switched) out.channel_ref = '';
+        // On edit an empty key keeps the stored one, and so does a key of only spaces (the form posts it as typed): it
+        // is no key, and passing it on would let the store trim it to nothing and erase the stored key.
+        if (!editing || String(b.stream_key || '').trim()) out.stream_key = b.stream_key || '';
         if (!editing || b.srt_passphrase) out.srt_passphrase = b.srt_passphrase || '';
+        const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
+        if (out.enabled && !hasKey) {
+            throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');
+        }
         return out;
     }
 
@@ -529,7 +602,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     post('/streams/:id/destinations', async (req, res) => {
         const d = await ownDefinition(req, res, req.params.id);
         if (!d) return;
-        await store.outputs.createDestination(d.id, destInput(req.body || {}, { editing: false }));
+        await store.outputs.createDestination(d.id, destInput(req.body || {}));
         res.redirect(303, `/streams/${d.id}`);
     });
 
@@ -550,7 +623,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     post('/destinations/:id', async (req, res) => {
         const own = await ownDestination(req, res, req.params.id);
         if (!own) return;
-        await store.outputs.updateDestination(own.dest.id, destInput(req.body || {}, { editing: true }));
+        await store.outputs.updateDestination(own.dest.id, destInput(req.body || {}, { stored: own.dest }));
         res.redirect(303, `/streams/${own.definition.id}`);
     });
 
