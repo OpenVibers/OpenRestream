@@ -51,7 +51,7 @@ async function withDelivery(fn, { protocol = 'rtmp' } = {}) {
     };
     const workers = [];
     const newWorker = () => {
-        const w = createRestreamWorker({ rt: api.rt, log: silent, exit: () => {}, spawnImpl });
+        const w = createRestreamWorker({ rt: api.rt, log: silent, exit: (code) => { w.exitCode = code; }, spawnImpl });
         workers.push(w);
         return w;
     };
@@ -516,8 +516,22 @@ test('a draining worker hands nothing back for an epoch it did not read', async 
         assert.equal(await store.outputs.handBack(outputId, { workerId: row.id, outputEpoch: before.delivery_epoch - 1 }), 0);
         assert.equal(await store.outputs.handBack(outputId, { workerId: 'wkr_other', outputEpoch: before.delivery_epoch }), 0);
         assert.equal((await store.outputs.outputRow(outputId)).worker_id, row.id);
-        await worker.drain('rolling deploy');
-        await worker.poll();
+        // Nothing runs here, so the drained generation also exits idle and releases its outputs on the way out; a poll
+        // that sees the exit begin hands nothing back itself. Land that release after the poll, as on a busy CI runner.
+        const { release } = store.outputs;
+        let landRelease;
+        const late = new Promise((resolve) => { landRelease = resolve; });
+        store.outputs.release = async (workerId) => { await late; return release(workerId); };
+        try {
+            await worker.drain('rolling deploy');
+            await worker.poll();
+            landRelease();
+            await waitFor(() => worker.exitCode !== undefined, { what: 'the idle drained generation to exit' });
+        } finally {
+            landRelease();
+            store.outputs.release = release;
+        }
+        assert.equal(worker.exitCode, 0);
         const handed = await store.outputs.outputRow(outputId);
         assert.equal(handed.worker_id, null, 'an output this generation never started still goes back');
         assert.equal(handed.state, 'pending');
