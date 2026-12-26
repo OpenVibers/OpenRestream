@@ -8,7 +8,7 @@
   "port": 4500,
   "rtmpPort": 1936,
   "domain": "openre.stream",
-  "contracts": "openvibe-contracts v0.510.0",
+  "contracts": "openvibe-contracts v0.511.0",
   "sdk": "openvibe-sdk v0.256.0",
   "shared": "openvibe-shared v4.533.0",
   "protocols": {
