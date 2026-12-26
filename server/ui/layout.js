@@ -114,6 +114,11 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 @keyframes ore-flow-v{to{transform:translateY(32px)}}
 .ore-logos{display:none;list-style:none;margin:14px 0 0;padding:0;gap:14px;align-items:center}.ore-logos li{display:grid;place-items:center;width:28px;height:28px;color:var(--ore-mark)}.ore-logos svg{width:26px;height:26px}.ore-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:640px){.ore-logos{display:flex}.ore-logos li:nth-child(3){width:44px}.ore-logos li:nth-child(3) svg{width:44px}}
+/* The front page's picture of the Sessions page: the phone drawing at a phone's width, framed like the cards. */
+.ore-shot figure{margin:0}.ore-shot picture{display:block}
+.ore-shot img{display:block;box-sizing:border-box;width:100%;height:auto;border:1px solid var(--ore-line);border-radius:16px;background:var(--ore-panel)}
+.ore-shot figcaption{margin:10px 0 0;font-size:.92rem;color:var(--ore-muted)}
+@media (max-width:640px){.ore-shot picture{max-width:300px;margin:0 auto}.ore-shot figcaption{text-align:center}}
 .ore-stats-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin:18px 0 6px}
 @media (prefers-reduced-motion:reduce){.ore-src-dot::after,.ore-trunk::before,.ore-dest .ore-wire::before{animation:none!important}}
 .ore-tier-grid{margin:14px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:1px;border:1px solid var(--ore-line);border-radius:14px;overflow:hidden;background:var(--ore-line)}
@@ -179,12 +184,13 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 
 const DESCRIPTION = 'OpenRe.Stream: go live once from OBS and restream to Twitch, YouTube, Kick and any RTMP or SRT server at once, with OpenVibe Live on by default.';
 
-function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,nofollow', config, description = DESCRIPTION, styles = [], jsonLd = null }) {
+function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,nofollow', config, description = DESCRIPTION, styles = [], jsonLd = null, image = null, imageAlt = '', imageSize = null }) {
     // A title that already names the site is not suffixed again ("What shipped on OpenRestream · OpenRestream").
     const pageTitle = title ? (title.includes(SITE) ? title : `${title} · ${SITE}`) : `${SITE} — go live once, stream everywhere`;
     const canonical = config.baseUrl + canonicalPath;
-    // Indexable (public) pages are the only ones a crawler shares: they carry the site's card and,
-    // where the route supplies one, JSON-LD. The signed-in owner pages stay noindex with neither.
+    // Indexable (public) pages are the only ones a crawler shares: they carry the site's card (or the page's own
+    // picture, which the front page has) and, where the route supplies one, JSON-LD. The signed-in owner pages stay
+    // noindex with neither.
     const indexable = /^\s*index/i.test(String(robots));
     const seoHead = seo.headTags({
         title: pageTitle,
@@ -192,9 +198,15 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
         canonical,
         siteName: SITE,
         robots,
-        image: indexable ? social.url('openre') : null,
+        image: indexable ? (image || social.url('openre')) : null,
+        imageAlt: indexable && image ? imageAlt : '',
         jsonLd: indexable ? jsonLd : null,
-    });
+    }) + (indexable && image ? [
+        // What the shared head leaves out for a page's own picture: its size (a first share draws it without waiting
+        // for the file) and its words for X, which does not read og:image:alt.
+        imageSize ? `<meta property="og:image:width" content="${esc(imageSize.width)}">\n<meta property="og:image:height" content="${esc(imageSize.height)}">` : '',
+        imageAlt ? `<meta name="twitter:image:alt" content="${esc(imageAlt)}">` : '',
+    ].filter(Boolean).map((tag) => `\n${tag}`).join('') : '');
     // A public page names its Markdown twin (openvibe-shared/agent-layer); a signed-in owner page has none.
     const twinHead = TWIN_PATH_RE.test(canonicalPath.split('?')[0]) ? linkHeaderTags(canonical, '/llms.txt').head : '';
     const nav = {

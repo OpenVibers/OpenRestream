@@ -62,6 +62,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     app.use(cookieParser());
     // This site's own pinned copy of the OpenVibe Frame's browser files (openvibe-shared/serve).
     app.use('/shared', require('openvibe-shared/serve').handler());
+    // The front page's pictures (server/ui/pictures.js), before the UI's sign-in and per-person limits: public files.
+    app.get('/pictures/:name', require('./ui/pictures').handler);
     // Terms, Privacy and DMCA in this site's own words (openvibe-shared/legal, profile 'service'; 11-03: the footer's
     // legal links answered 404 here). The facts must match the code: change both together.
     const legal = require('openvibe-shared/legal');

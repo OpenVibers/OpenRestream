@@ -22,6 +22,7 @@ const frame = require('openvibe-shared/frame');
 const showcase = require('openvibe-shared/showcase');
 const kit = require('openvibe-shared/kit');
 const cards = require('./cards');
+const pictures = require('./pictures');
 const express = require('express');
 const { renderPage, esc } = require('./layout');
 const { TWIN_PATH_RE } = require('../agent-pages');
@@ -39,6 +40,11 @@ const pill = (state) => `<span class="pill ${esc(state)}">${esc(state)}</span>`;
 // The front page's description reaches the <meta>, og:*/twitter:* and the softwareApp JSON-LD from
 // one place (server/ui/layout.js clips it to 160 for the meta tags).
 const FRONT_PAGE_DESCRIPTION = 'Go live once from OBS and restream to Twitch, YouTube, Kick and any RTMP or SRT server at once, with OpenVibe Live on by default. Free and open source.';
+// What a search result and a shared link call the front page (" · OpenRe.Stream" follows): what it does and for whom, in
+// the words people search with, within 60 characters.
+const FRONT_PAGE_TITLE = 'Free restreaming to Twitch, YouTube and Kick';
+// The share picture (server/ui/pictures/share.jpg) is the top of this page as it draws; these are its words.
+const SHARE_ALT = 'OpenRe.Stream: go live once, stream everywhere. One stream goes to Twitch, YouTube, Kick and OpenVibe, each with its own switch.';
 
 // The front page's questions, answered from what OpenRestream does today (README): shown as a list and as FAQPage JSON-LD.
 const FRONT_FAQ = [
@@ -191,12 +197,14 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
         const f = await figures();
         const mine = signedIn ? await store.definitions.list({ owner_subject: req.caller.subject }) : [];
         page(req, res, {
-            canonicalPath: '/', robots: 'index,follow', styles: [showcase.STYLESHEET],
+            title: FRONT_PAGE_TITLE, canonicalPath: '/', robots: 'index,follow', styles: [showcase.STYLESHEET],
             description: FRONT_PAGE_DESCRIPTION,
-            // Structured data for the front page only: the site is a web application (openre.stream).
-            jsonLd: [seo.jsonLd.website({ name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION }), seo.jsonLd.softwareApp({
-                name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION, category: 'MultimediaApplication',
-            }), seo.jsonLd.faq(FRONT_FAQ)],
+            image: pictures.url('share.jpg'), imageAlt: SHARE_ALT, imageSize: pictures.size('share.jpg'),
+            // Structured data for the front page only: the site is a web application (openre.stream), with its pictures.
+            jsonLd: [seo.jsonLd.website({ name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION }), {
+                ...seo.jsonLd.softwareApp({ name: 'OpenRe.Stream', url: `${config.baseUrl}/`, description: FRONT_PAGE_DESCRIPTION, category: 'MultimediaApplication', image: pictures.url('share.jpg', config.baseUrl) }),
+                screenshot: [pictures.url('session-1280.webp', config.baseUrl), pictures.url('session-390.webp', config.baseUrl)].filter(Boolean),
+            }, seo.jsonLd.faq(FRONT_FAQ)],
             body: `${frontPage(config, f)}
 ${signedIn ? kit.section({ title: 'Your streams', icon: 'live', actions: [kit.button({ href: '/streams', label: 'Manage streams', icon: 'gear', kind: 'quiet' })], body: mine.length ? await streamTable(mine) : cards.emptyStreams() }) : '<p><a href="/auth/login?next=/streams">Sign in with OpenVibe</a> to manage your streams.</p>'}
 ${frame.shipped({ service: 'openre', title: 'Recently shipped on OpenRe.Stream' })}`,
@@ -288,7 +296,7 @@ ${kit.pageHead({ title: 'Go live once. Stream everywhere.', icon: 'live', lede: 
 ${flow}
 </section>
 ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.map(([v, d]) => `<div><dt>${n(v)}</dt><dd>${esc(d)}</dd></div>`).join('')}</dl>` : ''}`;
-        const content = hero + showcase.features({
+        const content = hero + sessionPicture() + showcase.features({
             title: 'What OpenRe.Stream does',
             items: [
                 { icon: 'ov:live', title: 'One stream, every platform', text: 'Twitch, YouTube, Kick and any RTMP, RTMPS or SRT server at once. Each destination has its own health, logs and retries.' },
@@ -319,6 +327,19 @@ ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.
 ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('\n')}
 </section>`;
         return content.replace(/<h2([^>]*)>(What OpenRe\.Stream does|Where it can stream|Restream with OBS|OBS settings)<\/h2>/g, (_, attrs, title) => `<h2${attrs} class="ovk-titled">${kit.icon('live', { cls: 'ovk-heading-icon' })}${title}</h2>`);
+    }
+
+    /**
+     * A real picture of what a restream gives you (the owner, 10-22: "real screenshots and images"): the Sessions page,
+     * drawn by scripts/home-pictures.js from the real page with an example stream, so the caption says it is one. A
+     * phone gets the phone drawing and a wide screen the desktop one; both have their size, so nothing moves as they load.
+     */
+    function sessionPicture() {
+        const wide = pictures.size('session-1280.webp'), phone = pictures.size('session-390.webp');
+        if (!pictures.url('session-1280.webp') || !pictures.url('session-390.webp')) return '';
+        return `<section class="sc-sec ore-shot" aria-labelledby="ore-shot-h"><h2 id="ore-shot-h" class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}What you see while you stream</h2>
+<figure><picture><source media="(max-width: 640px)" srcset="${esc(pictures.url('session-390.webp'))}" width="${phone.width}" height="${phone.height}"><img src="${esc(pictures.url('session-1280.webp'))}" width="${wide.width}" height="${wide.height}" loading="lazy" decoding="async" alt="The Sessions page: one stream sent to Twitch, YouTube and Kick, live and delivering, above two earlier broadcasts that finished."></picture>
+<figcaption>An example of your Sessions page: each time you go live, where it went and how it is doing. Open a session for the health of each destination.</figcaption></figure></section>`;
     }
 
     async function streamTable(list) {
