@@ -21,14 +21,21 @@ if (!h.findChrome()) throw new Error('Chrome is required for footer-expanded-chr
             const doc = document.documentElement;
             const expander = document.querySelector('#ov-footer .ovf-expand[open]');
             const links = [...(expander ? expander.querySelectorAll('a') : [])].map((a) => { const r = a.getBoundingClientRect(); return { text: a.textContent.trim(), left: r.left, right: r.right, width: r.width, height: r.height }; });
-            const named = ['Free tools', 'For developers', 'For AI agents', 'Everything else'];
-            const tools = named.map((name) => links.find((x) => x.text === name)).filter(Boolean);
+            const box = (a) => { const r = a.getBoundingClientRect(); return { text: ((a.querySelector('span') || a).textContent || '').trim(), left: r.left, right: r.right, width: r.width, height: r.height }; };
+            // Shared 4.545.0 (#1226): the Network column of group links became "The network": its header links (All places,
+            // For AI agents) and one heading per group over that group's sites.
+            const head = [...(expander ? expander.querySelectorAll('.ovf-network > header a') : [])].map(box);
+            const groups = [...(expander ? expander.querySelectorAll('.ovf-network .ovf-site-group') : [])].map((g) => ({ name: ((g.querySelector('h2') || {}).textContent || '').trim(), links: [...g.querySelectorAll('a')].map(box) }));
+            const named = ['Free tools', 'For developers'].map((name) => groups.find((g) => g.name === name)).filter(Boolean);
+            const tools = [...head, ...named.flatMap((g) => g.links)];
             const minLeft = links.reduce((m, x) => Math.min(m, x.left), Infinity);
             const maxRight = links.reduce((m, x) => Math.max(m, x.right), 0);
-            return JSON.stringify({ doc: doc.scrollWidth, client: doc.clientWidth, count: links.length, tools, minLeft, maxRight, });
+            return JSON.stringify({ doc: doc.scrollWidth, client: doc.clientWidth, count: links.length, head: head.map((x) => x.text), named: named.map((g) => g.name + ':' + g.links.length), tools, minLeft, maxRight, });
         })()`));
         assert.ok(got.count >= 4, `the opened footer exposes its real links (${got.count})`);
-        assert.deepStrictEqual(got.tools.map((x) => x.text), ['Free tools', 'For developers', 'For AI agents', 'Everything else'], 'the named Tools links are in the opened footer');
+        assert.deepStrictEqual(got.head, ['All places', 'For AI agents'], 'the network header links are in the opened footer');
+        assert.deepStrictEqual(got.named.map((x) => x.split(':')[0]), ['Free tools', 'For developers'], 'the Free tools and For developers groups are in the opened footer');
+        for (const x of got.named) assert.ok(Number(x.split(':')[1]) > 0, `the ${x.split(':')[0]} group links its sites`);
         for (const x of got.tools) {
             assert.ok(x.width > 0 && x.height > 0, `${x.text} has a nonzero box (${x.width}x${x.height})`);
             assert.ok(x.left >= 0, `${x.text} starts inside the left edge`);
