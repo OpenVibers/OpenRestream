@@ -21,14 +21,17 @@ if (!h.findChrome()) throw new Error('Chrome is required for footer-expanded-chr
             const doc = document.documentElement;
             const expander = document.querySelector('#ov-footer .ovf-expand[open]');
             const links = [...(expander ? expander.querySelectorAll('a') : [])].map((a) => { const r = a.getBoundingClientRect(); return { text: a.textContent.trim(), left: r.left, right: r.right, width: r.width, height: r.height }; });
-            const named = ['Free tools', 'For developers', 'For AI agents', 'Everything else'];
-            const tools = named.map((name) => links.find((x) => x.text === name)).filter(Boolean);
+            // openvibe-shared 4.545.0 (#1226): the network's header carries All places and For AI agents; Free tools and
+            // For developers are group headings with their sites under them, the right-hand column the note was about.
+            const headings = [...(expander ? expander.querySelectorAll('h2') : [])].map((el) => { const r = el.getBoundingClientRect(); return { text: el.textContent.trim(), left: r.left, right: r.right, width: r.width, height: r.height }; });
+            const tools = ['All places', 'For AI agents'].map((name) => links.find((x) => x.text === name)).filter(Boolean)
+                .concat(['Free tools', 'For developers'].map((name) => headings.find((x) => x.text === name)).filter(Boolean));
             const minLeft = links.reduce((m, x) => Math.min(m, x.left), Infinity);
             const maxRight = links.reduce((m, x) => Math.max(m, x.right), 0);
             return JSON.stringify({ doc: doc.scrollWidth, client: doc.clientWidth, count: links.length, tools, minLeft, maxRight, });
         })()`));
         assert.ok(got.count >= 4, `the opened footer exposes its real links (${got.count})`);
-        assert.deepStrictEqual(got.tools.map((x) => x.text), ['Free tools', 'For developers', 'For AI agents', 'Everything else'], 'the named Tools links are in the opened footer');
+        assert.deepStrictEqual(got.tools.map((x) => x.text), ['All places', 'For AI agents', 'Free tools', 'For developers'], 'the network links and the Tools and developer groups are in the opened footer');
         for (const x of got.tools) {
             assert.ok(x.width > 0 && x.height > 0, `${x.text} has a nonzero box (${x.width}x${x.height})`);
             assert.ok(x.left >= 0, `${x.text} starts inside the left edge`);
