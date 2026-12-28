@@ -9,7 +9,7 @@
   "rtmpPort": 1936,
   "domain": "openre.stream",
   "contracts": "openvibe-contracts v0.516.0",
-  "sdk": "openvibe-sdk v0.261.0",
+  "sdk": "openvibe-sdk v0.262.0",
   "shared": "openvibe-shared v4.556.0",
   "protocols": {
     "rtmp": "ingest ported (openre-rtmp-ingest)",
