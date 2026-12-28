@@ -134,7 +134,7 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         const types = [...r.text.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])['@type']);
         assert.ok(types.includes('WebSite') && types.includes('FAQPage'), `the site and the questions as structured data: ${types}`);
         assert.ok(r.text.includes('id="destinations"') && r.text.includes('Any RTMP, RTMPS or SRT server'), 'where it can stream');
-        assert.match(r.text, /<title>OpenRe\.Stream — go live once, stream everywhere<\/title>/);
+        assert.match(r.text, /<title>Free restreaming to Twitch, YouTube and Kick · OpenRe\.Stream<\/title>/);
         assert.match(r.text, /OpenVibe Live on by default/);
         assert.ok(r.text.includes(`href="${api.config.liveUrl}"`), 'browser go-live opens OpenVibe.Live, where it runs today');
         assert.match(r.text, /Going live from a browser happens on OpenVibe\.Live for now/);
@@ -147,9 +147,9 @@ t('the front page leads with open restreaming, links to Live for browser go-live
         assert.ok(r.text.includes('main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right:0}'));
         assert.strictEqual((r.text.match(/<h1[ >]/g) || []).length, 1, 'one h1');
         // The SEO head (openvibe-shared/seo): the front page is shareable and machine-readable.
-        assert.match(r.text, /<meta property="og:title" content="OpenRe\.Stream — go live once, stream everywhere">/);
+        assert.match(r.text, /<meta property="og:title" content="Free restreaming to Twitch, YouTube and Kick · OpenRe\.Stream">/);
         assert.match(r.text, /<meta name="twitter:card" content="summary_large_image">/);
-        assert.match(r.text, /<meta property="og:image" content="https:\/\/openre\.stream\/shared\/social\/openre\.jpg\?v=[0-9a-f]{12}">/);
+        assert.match(r.text, /<meta property="og:image" content="https:\/\/openre\.stream\/pictures\/share\.jpg\?v=[0-9a-f]{12}">/);   // its own picture (test/home-pictures.test.js)
         const blocks = [...r.text.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/gs)].map((m) => JSON.parse(m[1]));
         assert.ok(blocks.length, 'JSON-LD is present');
         const app = blocks.find((x) => x['@type'] === 'WebApplication') || {};
