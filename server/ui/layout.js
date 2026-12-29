@@ -184,6 +184,18 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 
 const DESCRIPTION = 'OpenRe.Stream: go live once from OBS and restream to Twitch, YouTube, Kick and any RTMP or SRT server at once, with OpenVibe Live on by default.';
 
+/**
+ * A public page's JSON-LD with the site named by this site: a page that names no WebSite gets OpenRe.Stream's. Left to
+ * openvibe-shared/seo, a page with none was given one named from the network directory ("OpenVibe.Restream"), a name
+ * no page here shows, beside the front page's "OpenRe.Stream" for the same #site (the browser check's jsonld, /updates).
+ */
+function withSite(jsonLd, config) {
+    const ld = [].concat(jsonLd || []).filter(Boolean);
+    const nodes = ld.flatMap((x) => (Array.isArray(x['@graph']) ? x['@graph'] : [x]));
+    if (nodes.some((x) => [].concat(x['@type'] || []).includes('WebSite'))) return ld;
+    return [seo.jsonLd.website({ name: SITE, url: `${config.baseUrl}/`, description: DESCRIPTION }), ...ld];
+}
+
 function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,nofollow', config, description = DESCRIPTION, styles = [], jsonLd = null, image = null, imageAlt = '', imageSize = null }) {
     // A title that already names the site is not suffixed again ("What shipped on OpenRestream · OpenRestream").
     const pageTitle = title ? (title.includes(SITE) ? title : `${title} · ${SITE}`) : `${SITE} — go live once, stream everywhere`;
@@ -200,7 +212,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
         robots,
         image: indexable ? (image || social.url('openre')) : null,
         imageAlt: indexable && image ? imageAlt : '',
-        jsonLd: indexable ? jsonLd : null,
+        jsonLd: indexable ? withSite(jsonLd, config) : null,
     }) + (indexable && image ? [
         // What the shared head leaves out for a page's own picture: its size (a first share draws it without waiting
         // for the file) and its words for X, which does not read og:image:alt.
@@ -238,7 +250,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
     const foot = { service: 'openre', variant: 'compact', mount: '#ov-footer', brandName: SITE, legalBase: config.liveUrl, updates: '/updates',
         links: [{ heading: SITE, items: [{ name: 'Streams', url: '/streams' }, { name: 'Source code', url: 'https://github.com/OpenVibers/OpenRestream' }] }] };
     let footerSsr = '';
-    try { footerSsr = require('openvibe-shared/footer').ssr({ service: 'openre', variant: 'compact', updates: '/updates' }); } catch { footerSsr = '<footer id="ov-footer"></footer>'; }
+    try { footerSsr = require('openvibe-shared/footer').ssr({ service: 'openre', variant: 'compact', brandName: SITE, updates: '/updates' }); } catch { footerSsr = '<footer id="ov-footer"></footer>'; }
     let icon = '';
     try { icon = require('openvibe-shared/app-icon').headTags({ site: 'network' }); } catch { icon = ''; }
     // A crawlable icon (search engines cannot use the data: favicon) and the installable app's manifest: the shared set.
