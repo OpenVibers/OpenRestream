@@ -1,6 +1,7 @@
 'use strict';
 const ovServe = require('openvibe-shared/serve');
 const frame = require('openvibe-shared/frame');
+const shell = require('openvibe-shared/shell');
 const seo = require('openvibe-shared/seo');
 const social = require('openvibe-shared/social');
 const { TWIN_PATH_RE } = require('../agent-pages');
@@ -14,6 +15,10 @@ const { linkHeaderTags } = require('openvibe-shared/agent-layer');
  * from openvibe-shared/seo, so every OpenVibe site emits the same, consistently clipped fields. The
  * public, indexable pages share the site's card (openvibe-shared/social) and may carry JSON-LD; the
  * signed-in owner pages (/streams, /sessions, …) stay noindex and get neither an image nor JSON-LD.
+ *
+ * The head starts with Shared's first paint (shell.firstPaint(): theme-season.css, the display styles, theme-first.js),
+ * so the first frame already has today's season or the person's own theme. Before (12-30, slow phone) every page
+ * painted the fallback rgb(13,19,29) with no accent and changed to the season's colours 0.6 s later.
  */
 const NETWORK_URL = 'https://openvibe.network';
 const SITE = 'OpenRe.Stream';
@@ -262,6 +267,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+${shell.firstPaint()}
 ${seoHead}
 ${twinHead}
 ${icon}
