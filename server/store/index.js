@@ -39,11 +39,12 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const definitions = createDefinitions({ db, config, events, clock });
     const workers = createWorkers({ db, config, clock });
     const sessions = createSessions({ db, config, events, clock, definitions, workers });
-    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
+    // Twitch, Kick and YouTube accounts a person connected (server/accounts): the chat relay writes as them, and a
+    // destination with no key typed gets the account's at go-live (outputs.keyFromAccount).
+    const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
+    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions, accounts });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
     const alwaysOn = createAlwaysOn({ db, clock });
-    // Twitch and Kick accounts a person connected (server/accounts): the chat relay writes as them.
-    const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
     // Everybody plays (server/polls.js): one question counted from every chat.
     const polls = createPolls({ db, events, clock });
     return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls };

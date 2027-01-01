@@ -119,6 +119,8 @@ Services call with an OpenVibe.Network client-credentials token (audience `openv
 | `openre.output.read` | `GET /api/v1/streams/:id/destinations`, `GET /api/v1/sessions/:id/outputs`, `GET /api/v1/destinations/:id`, `GET /api/v1/destinations/:id/logs`, `GET /api/v1/outputs/:id/logs` |
 | `openre.output.write` | `POST /api/v1/streams/:id/destinations`, `PATCH`/`DELETE /api/v1/destinations/:id`, `POST /api/v1/destinations/:id/test|start|stop` |
 | `openre.resource.read` | `GET /api/v1/resources`, `GET /api/v1/resources/:ovrn` (service tokens only, loopback; kind `openre.stream`) |
+| `openre.chat.write` (proposed) | `POST /api/v1/chat/lines {lines, deleted}` (services only: OpenVibe.Chat passes what it cleared, `may_go_out: true`, and what OpenVibe deleted, each `{id, stream_id}`, an id alone only from a service acting for no one; a line more than a minute old when the coordinator takes it is dropped; 202 with counts), `POST /api/v1/streams/:id/chat {text, as: 'streamer' or a name, to?: [twitch, kick, youtube]}` (each platform: `sent: true` with the platform's `id`, or `sent: false` with `why`; `sent: null` when no answer came in time) |
+| `openre.chat.read` (proposed) | `GET /api/v1/streams/:id/chat`: Server-Sent Events `line`, `deleted`, `status` of the stream's chats as the relay reads them, our own copies left out; the event `id` resumes (`Last-Event-ID`); at most 5 open per caller |
 
 The resource index pages active and disabled stream definitions for OpenVibe.Services. Streams are person-owned, so summaries have no project ID or OVRN; the single-resource route returns 404 for every name.
 
@@ -150,6 +152,8 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
 | `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
 | `openre.poll.started` / `openre.poll.result` | `poll` | a poll opened / ended with its final counts, in total and by platform (never who voted); only with `OPENRE_POLLS=on` |
+
+The chat routes need `OPENRE_CHAT_RELAY` (reading; writing needs it too, since the writers run in the relay) and `OPENRE_CHAT_RELAY_OUT` (writing) on; off, they answer 503 `openre.chat_off`. The API never talks to a platform's chat: it queues in `chat_out` (migration 0018) and the coordinator, which holds the writers, their limits and the lease, takes from there each tick; an app's line that no coordinator took within 3 s is given up and never sent late. `openre.chat.read`/`write` are not in openvibe-contracts yet, so a service is refused (`capability.unknown`) until that release; owners already use the stream routes. The stream page's Chat card shows each chat platform's destination (connected or not, lines a minute, last error) with its read and write switches.
 
 Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 
@@ -269,15 +273,17 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   public `/play`). The restream worker copies the FLV (encoded for another shape) and encodes the MPEG-TS, as for our
   own ingests. The url carries Live's stream key: it stays in the worker's memory, never in the store, a log, an event
   or an ffmpeg command line. Live once the source sends; a source that stops without an end is held as an RTMP
-  ingest's is (`OPENRE_HOLD`: the FLV card, `source_lost_at`, asked for again every 2 s, `source_lost` after
-  `OPENRE_HOLD_MINUTES`), else it ends after `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`). A hand-over takes it to
+  ingest's is (`OPENRE_HOLD`: the FLV card in the streamer's colours, `source_lost_at`, asked for again every 2 s,
+  `source_lost` when the stream's own hold time from the first loss is over), else, or when the streamer chose no hold,
+  it ends after `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`). A hand-over takes it to
   the newer generation like an RTP feed, with nothing to ask of Live.
 - **Tests:** `test/live-feed.test.js` (real ffmpeg as the plane), `test/live-feed-e2e.test.js` (mediasoup, a fake
   destination and a dead one), `test/live-feed-faults.test.js` (two announces at once, the destination rule, a disabled
   stream, an older or absent worker, no second recording, the hand-over and Live answering 5xx),
   `test/live-feed-source.test.js` (a real ffmpeg publishing into a local node-media-server, two destinations, a worker
   handed over while it runs, addresses outside the named sources refused), `test/ts-relay.test.js` (whole packets, no
-  redirect, a JSMPEG feed held and back, ended without a hold).
+  redirect, a JSMPEG feed held and back, held for the stream's own time, ended without a hold or when the streamer chose
+  none), `test/live-feed-hold.test.js` (the FLV card in the streamer's colours, no card when they chose no hold).
 
 ## Live integration
 

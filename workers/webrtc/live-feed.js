@@ -24,11 +24,13 @@
  * (FLV through workers/hold-relay.js, MPEG-TS through ts-relay.js) and hands it on at GET /feed/<session>.flv|.ts on
  * its egress port, which is the session's playback (server/store/sessions.js), so the restream worker copies the FLV
  * and encodes the MPEG-TS as it does for our own ingests. The url (it carries Live's key) stays in this memory. Live
- * once the source sends; a source that stops is held like an RTMP ingest's (OPENRE_HOLD) or ends ('feed_stopped').
+ * once the source sends; a source that stops is held like an RTMP ingest's (OPENRE_HOLD, for the stream's own time and
+ * in its colours: server/hold.js) or ends ('feed_stopped').
  */
 const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { checkSource } = require('../../server/feed-source');
 const { createHoldRelay } = require('../hold-relay');
+const { holdOf } = require('../../server/hold');
 const { createTsRelay } = require('./ts-relay');
 
 const KINDS = ['video', 'audio'];
@@ -89,7 +91,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         if (a.error) return { status: a.error === 'worker full' || a.error === 'generation not taking sessions' ? 503 : 409, body: { error: a.error } };
         const sess = a.sess;
         sess.feed = { definition_id: feed.definition_id, live_slot_id: feed.live_slot_id, live_stream_id: feed.live_stream_id, codecs: feed.codecs, ports: {} };
-        if (src) return takeSource(sess, src);
+        if (src) return takeSource(sess, src, definition);
         try {
             for (const kind of kinds) {
                 const p = await sfu.createPlainProducer(sess.sessionId, kind, feed.codecs[kind]);
@@ -111,26 +113,32 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         return { status: 201, body: answer(sess) };
     }
 
-    function takeSource(sess, src) {
+    function takeSource(sess, src, definition) {
         sess.feed.source = { kind: src.kind, url: src.url };
         delete sess.feed.codecs;
+        // The streamer's own hold (server/hold.js), as an RTMP ingest reads it when its source connects: 0 minutes is no
+        // hold (a lost source ends the feed, no card); the card is in their colours.
+        const hold = holdOf(definition);
+        const held = { minutes: config.hold.enabled ? hold.minutes : 0, ms: config.hold.enabled ? hold.minutes * config.hold.minuteMs : 0 };
         sess.relay = src.kind === 'flv'
-            ? createHoldRelay({ sessionId: sess.sessionId, rawUrl: src.url, params: () => null, config, log, card: config.hold.enabled })
+            ? createHoldRelay({ sessionId: sess.sessionId, rawUrl: src.url, params: () => ({ background: hold.background, text: hold.text }), config, log,
+                card: held.ms > 0, cardFirst: false })
             : createTsRelay({ url: src.url });
         sess.relay.attach();
-        watchSource(sess);
+        watchSource(sess, held);
         log.log(`[webrtc] Live feed of stream ${sess.feed.live_stream_id} → session ${sess.sessionId} (${src.kind} from Live)`);
         return { status: 201, body: answer(sess) };
     }
 
     /**
      * Live's copy sends → live (and back from a hold). Quiet for mediaStallMs before it ever sent, or with no hold: the
-     * feed ends. With OPENRE_HOLD, a live one is held (readers keep their connection, an FLV shows the card) and ends
-     * after OPENRE_HOLD_MINUTES. While the source is away it is asked for again every few seconds.
+     * feed ends. With OPENRE_HOLD and a stream that chose a hold, a live one is held (readers keep their connection, an
+     * FLV shows the card) and ends when the streamer's time from the first loss is over. While the source is away it is
+     * asked for again every few seconds. held: { minutes, ms } (0: no hold).
      */
-    function watchSource(sess) {
+    function watchSource(sess, held) {
         const stallMs = Math.max(1000, Number(config.webrtc.mediaStallMs) || 20000);
-        const holdMs = config.hold.enabled ? config.hold.minutes * 60000 : 0;
+        const holdMs = held.ms;
         let seen = 0;
         let askedAt = Date.now();
         /** One look; true once the feed is over. */
@@ -156,7 +164,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
                     }
                     if (!sess.heldAt) {
                         sess.heldAt = Date.now();
-                        log.log(`[webrtc] Live feed ${sess.sessionId}: source lost, held for ${config.hold.minutes} min`);
+                        log.log(`[webrtc] Live feed ${sess.sessionId}: source lost, held for ${held.minutes} min`);
                         await store.sessions.setSourceLost(sess.sessionId, true);
                     } else if (Date.now() - sess.heldAt >= holdMs) {
                         await worker.endSession(sess.sessionId, 'source_lost');

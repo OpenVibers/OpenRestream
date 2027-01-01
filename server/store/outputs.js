@@ -19,8 +19,10 @@ const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra',
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
 const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
+const KEY_PLATFORMS = "('twitch', 'kick', 'youtube')";
+const { RETRY_MS: KEY_RETRY_MS } = require('../accounts/stream-keys');
 
-function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
+function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
     const now = () => clock.now();
     const delivery = createOutputDeliveries({ db, config, clock });
     const q = {
@@ -72,6 +74,19 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
             WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_write = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
         logsOfDest: db.prepare('SELECT output_id, level, message, at FROM output_logs WHERE destination_id = ? ORDER BY id DESC LIMIT ?'),
+        // Whose key the owner's account gives at go-live: on, not held, of a live session, with no typed key; each go-live
+        // once, and again after KEY_RETRY_MS while it still has none.
+        keyTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room,
+                sd.title, sd.playback_visibility AS privacy
+            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE s.state = 'live' AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.platform IN ${KEY_PLATFORMS}
+              AND (d.stream_key_enc IS NULL OR d.key_source = 'account')
+              AND (d.key_session IS DISTINCT FROM s.id OR (d.stream_key_enc IS NULL AND d.key_tried_at < @retry)) ORDER BY s.id, d.id`),
+        keylessOf: db.prepare(`SELECT d.definition_id AS stream_id, d.platform, d.channel_ref AS room, sd.owner_subject FROM destinations d
+            JOIN stream_definitions sd ON sd.id = d.definition_id
+            WHERE d.definition_id = ? AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.stream_key_enc IS NULL
+              AND d.platform IN ${KEY_PLATFORMS} AND (d.key_note IS NULL OR d.key_session IS DISTINCT FROM (SELECT s.id FROM ingest_sessions s
+                WHERE s.definition_id = d.definition_id AND s.state = 'live' ORDER BY s.created_at DESC LIMIT 1))`),
     };
 
     // ── Destinations ──────────────────────────────────────────
@@ -88,6 +103,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             transport: /^srt:\/\//i.test(d.server_url) ? 'srt' : 'rtmp',
             has_stream_key: Boolean(d.stream_key_enc),
             stream_key_hint: d.key_hint ? `****${d.key_hint}` : null,
+            // Where the key came from ('typed', or 'account': the owner's connected account at go-live), and what the
+            // connection did not allow, in plain words (server/accounts/stream-keys.js). Never the key.
+            stream_key_from: d.stream_key_enc ? (d.key_source === 'account' ? 'account' : 'typed') : null,
+            stream_key_note: d.key_note || null,
             has_srt_passphrase: Boolean(d.srt_passphrase_enc),
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
@@ -164,6 +183,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             if (key.length > 512 || /[\s\u0000-\u001f\u007f]/.test(key)) throw new StoreError(400, 'openre.invalid_stream_key', 'stream key must be at most 512 characters without spaces');
             f.stream_key_enc = key ? box.seal(key) : null;
             f.key_hint = key ? hintOf(key) : null;
+            // A typed key always wins over one from the account; an emptied one lets the account give it again.
+            Object.assign(f, { key_source: null, key_session: null, key_note: null, key_tried_at: null });
         }
         if (input.srt_passphrase !== undefined && input.srt_passphrase !== '__keep__') {
             const p = input.srt_passphrase == null ? '' : String(input.srt_passphrase);
@@ -326,9 +347,42 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
      * this holds (the API's POST /live-feeds and the WebRTC worker's heartbeat).
      */
     async function canSend(definitionId) {
-        return Boolean(await db.prepare(`SELECT 1 AS ok FROM destinations d JOIN stream_definitions sd ON sd.id = d.definition_id
+        if (await db.prepare(`SELECT 1 AS ok FROM destinations d JOIN stream_definitions sd ON sd.id = d.definition_id
             WHERE d.definition_id = ? AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.stream_key_enc IS NOT NULL
-            LIMIT 1`).get(definitionId));
+            LIMIT 1`).get(definitionId)) return true;
+        if (!keysOn()) return false;
+        // A place whose key the owner's account gives at go-live counts too, unless it already said why not at this go-live.
+        for (const r of await q.keylessOf.all(definitionId)) if (await accounts.keyReady(r.owner_subject, r)) return true;
+        return false;
+    }
+
+    const keysOn = () => Boolean(accounts && config.accounts.enabled && config.accounts.keys);
+
+    /** The coordinator's key filler (server/accounts/stream-keys.js): what to fetch now, with the stream's title and privacy. */
+    async function keyTargets() {
+        return keysOn() ? await q.keyTargets.all({ retry: now() - KEY_RETRY_MS }) : [];
+    }
+
+    /**
+     * What the filler got for a keyTargets row at this go-live: { key, note }. The key is checked as a typed one is and
+     * sealed the same way. Under the row's lock: a key typed meanwhile is never written over, and a destination moved to
+     * another platform or channel while the account answered takes nothing; the same key again is left as it is (no new
+     * destination configuration).
+     */
+    async function keyFromAccount(t, { key = null, note = null }) {
+        if (key && (typeof key !== 'string' || !key || key.length > 512 || /[\s\u0000-\u001f\u007f]/.test(key))) {
+            key = null;
+            note = 'The platform gave a stream key we cannot use. Paste the key here.';
+        }
+        return await db.tx(async () => {
+            const d = await db.prepare('SELECT * FROM destinations WHERE id = ? FOR UPDATE').get(t.destination_id);
+            if (!d || (d.stream_key_enc && d.key_source !== 'account') || d.platform !== t.platform || (d.channel_ref || null) !== (t.room || null)) return false;
+            const f = { key_session: t.session_id, key_note: note ? String(note).slice(0, 300) : null, key_tried_at: now() };
+            if (key && box.open(d.stream_key_enc) !== key) Object.assign(f, { stream_key_enc: box.seal(key), key_hint: hintOf(key), key_source: 'account', updated_at: now() });
+            const cols = Object.keys(f);
+            await db.prepare(`UPDATE destinations SET ${cols.map(c => `${c} = @${c}`).join(', ')} WHERE id = @id`).run({ ...f, id: d.id });
+            return Boolean(key);
+        });
     }
 
     /**
@@ -467,6 +521,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         outputsOfSession: async (sessionId) => (await q.outsOfSession.all(sessionId)).map(publicOutput),
         ensureAutoOutputs,
         canSend,
+        keyTargets,
+        keyFromAccount,
         startDestination,
         stopDestination,
         assignPending,

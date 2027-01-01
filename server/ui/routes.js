@@ -30,6 +30,9 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { holdOf, MINUTES: HOLD_MINUTES } = require('../hold');
+const { createChatQueue } = require('../chat/queue');
+const { CHAT_PLATFORMS, readsFor, WRITES } = require('../chat');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -528,13 +531,14 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
 <h3>Add a destination</h3>${form(req, `/streams/${d.id}/destinations`, destinationFields({}))}</div>
+${await chatCard(req, d, dests)}
 <div class="card"><h2 class="ovk-titled" id="stream-settings">${kit.icon('gear', { cls: 'ovk-heading-icon' })}Settings</h2>${form(req, `/streams/${d.id}`, `
 <label>Title</label><input type="text" name="title" maxlength="140" value="${esc(d.title)}">
 ${whereItGoes(d.record_to)}
@@ -543,11 +547,51 @@ ${whereItGoes(d.record_to)}
 <div class="ore-live-only"><label>Playback</label><select name="playback_visibility">${['public', 'unlisted', 'private'].map(m => `<option${d.playback_visibility === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div>
 <div><label>State</label><select name="state">${['active', 'disabled'].map(m => `<option${d.state === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div></div>
 <label class="ore-live-only"><input type="checkbox" name="mirror_to_live" value="1"${d.mirror_to_live ? ' checked' : ''}> Show it live on my OpenVibe Live channel too</label>
-<button type="submit">Save</button>`)}
+${config.hold.enabled ? holdFields(d) : ''}<button type="submit">Save</button>`)}
 ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Delete this stream</button>', { cls: 'ore-delete', confirm: 'Delete this stream? Its ingest keys stop working at once. Recordings already on OpenVibe.Video stay there.' })}</div>
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Sessions</h2>${await sessionTable(sessions)}`,
         });
     });
+
+    /**
+     * If the stream drops (OPENRE_HOLD, server/hold.js): how long everyone keeps a "Back in a moment" card instead of
+     * losing the stream, and the card's two colours, with the card as it looks in them.
+     */
+    function holdFields(d) {
+        const h = holdOf(d);
+        const tile = (m) => `<label class="ore-option"><input type="radio" name="hold_minutes" value="${m}"${h.minutes === m ? ' checked' : ''}><span><strong>${m ? `${m} min` : 'Off'}</strong></span></label>`;
+        return `<fieldset class="ore-choice ore-hold"><legend>If your stream drops</legend>
+<p class="muted">Everyone watching gets a "Back in a moment" card until you are back, for up to:</p>
+<div class="ore-options ore-tiles">${HOLD_MINUTES.map(tile).join('')}</div>
+<div class="row"><div><label for="hold-background">Card colour</label><input type="color" id="hold-background" name="hold_background" value="${esc(h.background)}"></div>
+<div><label for="hold-text">Words</label><input type="color" id="hold-text" name="hold_text" value="${esc(h.text)}"></div></div>
+<p class="ore-hold-card" style="background:${esc(h.background)};color:${esc(h.text)}">Back in a moment</p></fieldset>`;
+    }
+
+    // ── Chat of the platforms (one chat everywhere): what the coordinator last saw of each, and its switches ──
+    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
+    const STATE_WORDS = { connected: ['ok', 'Connected'], reconnecting: ['error', 'Reconnecting'], stopped: ['failed', 'Stopped'] };
+    async function chatCard(req, d, dests) {
+        const list = dests.filter((x) => CHAT_PLATFORMS.includes(x.platform));
+        if (!list.length) return '';
+        // The coordinator writes each chat's status every second or so while it reads it; older means nobody reads it now.
+        const seen = new Map((await chatQueue.statusOf(d.id)).filter((s) => rt.clock.now() - s.updated_at < 30000).map((s) => [s.destination_id, s]));
+        const name = (x) => (PLATFORMS.find((p) => p.id === x.platform) || {}).name || x.platform;
+        const option = (x, field, title, sub, can) => `<label class="ore-option"><input type="checkbox" name="${field}" value="1"${x[field] ? ' checked' : ''}${can ? '' : ' disabled'}><span><strong>${title}</strong><span class="muted">${can ? sub : 'Not possible here yet.'}</span></span></label>`;
+        const rows = list.map((x) => {
+            const s = seen.get(x.id) || {};
+            const [cls, word] = s.read ? STATE_WORDS[s.read.state] || ['pending', s.read.state]
+                : s.write ? (s.write.state === 'error' ? ['error', 'Not writing'] : ['ok', 'Writing']) : ['pending', 'Not connected'];
+            const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+            const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.' : 'Lines from other chats go here, as your account.';
+            return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
+${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
+${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
+        });
+        const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
+        return `<div class="card ore-chat"><h2 class="ovk-titled" id="chat">${kit.icon('chat', { cls: 'ovk-heading-icon' })}Chat</h2>
+<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${rows.join('')}</div>`;
+    }
 
     /** The stream page's OpenVibe Live line: where it shows, that it is off, or why switching it on failed. */
     function liveStatus(d, failed) {
@@ -686,7 +730,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         // Record only wins: the fields it hides are still posted, and the store sets them for a record-only stream.
         const recordTo = b.record_to === 'videos' ? 'videos' : null;
         const want = b.mirror_to_live === '1' && !recordTo;
-        await store.definitions.update(d.id, { title: b.title, recording_mode: b.recording_mode, recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, state: b.state, record_to: recordTo, mirror_to_live: want && liveLink ? undefined : want });
+        // The hold is on the form only while OPENRE_HOLD is on (holdFields).
+        const hold = b.hold_minutes !== undefined ? { minutes: b.hold_minutes, background: b.hold_background, text: b.hold_text } : undefined;
+        await store.definitions.update(d.id, { title: b.title, recording_mode: b.recording_mode, recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, state: b.state, record_to: recordTo, mirror_to_live: want && liveLink ? undefined : want, hold });
         if (want && liveLink) {
             // Switching it on gets the Live slot first; refused, it stays off and the page says why.
             const r = await liveLink.link(await store.definitions.get(d.id));
@@ -738,6 +784,20 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         if (!own) return;
         await store.outputs.updateDestination(own.dest.id, destInput(req.body || {}, { stored: own.dest }));
         res.redirect(303, `/streams/${own.definition.id}`);
+    });
+
+    // The chat switches of one destination (the stream page's Chat card); a switch the platform cannot have keeps its value.
+    post('/destinations/:id/chat', async (req, res) => {
+        const own = await ownDestination(req, res, req.params.id);
+        if (!own) return;
+        // Staff may look, not switch: writing in a chat is done as the streamer's own accounts.
+        if (own.definition.owner_subject !== req.caller.subject) return notFound(req, res, 'destination');
+        const p = own.dest.platform;
+        const change = {};
+        if (readsFor(config).includes(p)) change.chat_read = req.body.chat_read === '1';
+        if (WRITES.includes(p)) change.chat_write = req.body.chat_write === '1';
+        await store.outputs.updateDestination(own.dest.id, change);
+        res.redirect(303, `/streams/${own.definition.id}#chat`);
     });
 
     post('/destinations/:id/delete', async (req, res) => {

@@ -5,7 +5,8 @@
 // a day of caching and ?can= to keep the places that can do something.
 const assert = require('assert');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const { bootApi, request } = require('./helpers');
 const { PLATFORMS: STORE_PLATFORMS } = require('../server/store/outputs');
 const catalogue = require('../server/catalogue');
@@ -95,7 +96,8 @@ const catalogue = require('../server/catalogue');
         assert.match(bad.headers.get('content-type'), /application\/problem\+json/);
 
         const { platformsDocument } = require('../server/platforms');
-        const sdk = execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'platforms-json.js')], { encoding: 'utf8' });
+        // Not execFileSync: the server under test runs in this process, and a slow machine closed its idle connections meanwhile.
+        const { stdout: sdk } = await promisify(execFile)(process.execPath, [path.join(__dirname, '..', 'scripts', 'platforms-json.js')], { maxBuffer: 8 << 20 });
         assert.deepStrictEqual(JSON.parse(sdk), body, 'the script writes the same list for openvibe-sdk');
 
         const head = await request(h.base, 'HEAD', '/api/v1/platforms', { headers: { Origin: 'https://reader.example' } });

@@ -10,6 +10,7 @@ const { ids } = require('openvibe-contracts');
 const { newId, isId } = require('../ids');
 const { newIngestKey, hashIngestKey, isIngestKeyShape, hintOf } = require('../secrets');
 const { TYPES } = require('../events');
+const { checkHold, readable, UNREADABLE } = require('../hold');
 
 // The definition protocols (T4 decision 2): one name per transport. 'whip' is accepted on input
 // only (API create/update, migrate-from-live) and stored as 'webrtc'.
@@ -150,6 +151,12 @@ function createDefinitions({ db, config, events, clock }) {
             if (input.where === 'own' && base.run_where !== 'own' && !config.outputs.ownMachines) throw new StoreError(409, 'openre.own_machines_off', 'restreaming from your own machine is not switched on yet');
             out.run_where = input.where;
         }
+        // The stream that never drops, as the streamer chose it (server/hold.js): minutes and the card's colours.
+        if (input.hold !== undefined) {
+            const h = checkHold(input.hold, base);
+            if (h.error) throw new StoreError(400, 'openre.invalid_hold', h.error);
+            Object.assign(out, h.fields);
+        }
         if (input.state !== undefined) {
             if (!['active', 'disabled'].includes(input.state)) throw new StoreError(400, 'openre.invalid_field', 'state must be active or disabled');
             out.state = input.state;
@@ -202,6 +209,8 @@ function createDefinitions({ db, config, events, clock }) {
             }
             await db.prepare(`UPDATE stream_definitions SET ${keys.map(k => `${k} = @${k}`).join(', ')}, revision = revision + 1, updated_at = @now WHERE id = @id`)
                 .run({ ...fields, id, now: now() });
+            // One colour was checked against the other as it was read above; another change may have set that one since.
+            if (('hold_background' in fields || 'hold_text' in fields) && !readable(await q.get.get(id))) throw new StoreError(400, 'openre.invalid_hold', UNREADABLE);
         });
         return await row(id);
     }

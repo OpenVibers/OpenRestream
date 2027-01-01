@@ -109,12 +109,14 @@ function load(env = process.env) {
 
         // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
         // Off by default. On: a source that stops without a proper end keeps every reader connected to a
-        // "Back in a moment" card for `minutes` (0 = off), and a reconnect with the stream's key goes on in the
-        // same session. stallMs: no media for this long counts as gone even while the connection hangs.
+        // "Back in a moment" card for as long as the streamer chose for the stream (server/hold.js: off, 2, 5, 15
+        // or 60 minutes, 5 to begin with), in their colours, and a reconnect with the stream's key goes on in the
+        // same session. stallMs: no media for this long counts as gone even while the connection hangs. minuteMs
+        // is one of those minutes (a test makes it shorter).
         hold: {
-            enabled: bool(env.OPENRE_HOLD, false) && int(env.OPENRE_HOLD_MINUTES, 5) > 0,
-            minutes: Math.min(Math.max(int(env.OPENRE_HOLD_MINUTES, 5), 0), 60),
+            enabled: bool(env.OPENRE_HOLD, false),
             stallMs: Math.max(int(env.OPENRE_HOLD_STALL_MS, 3000), 500),
+            minuteMs: 60000,
         },
 
         // ── Ingest (JSMPEG) ─────────────────────────────────────
@@ -255,6 +257,8 @@ function load(env = process.env) {
             // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
             // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
             moderation: bool(env.OPENRE_CHAT_MODERATION, false),
+            // How often GET /api/v1/streams/:id/chat looks for new lines of the relay (the outbox it wrote them to).
+            feedPollMs: int(env.OPENRE_CHAT_FEED_POLL_MS, 1000),
         },
 
         // ── Everybody plays (server/polls.js) ───────────────────
@@ -265,12 +269,18 @@ function load(env = process.env) {
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
         // own sign-in, and the chat relay writes as that account. Each app's redirect URI is
-        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch and Kick apps, so the accounts brought over
-        // from Live (scripts/accounts-from-live.js) keep renewing.
+        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch, Kick and Google apps, so the accounts brought
+        // over from Live (scripts/accounts-from-live.js) keep renewing. The Google app's consent screen must list
+        // youtube.force-ssl and youtube.readonly beside Live's youtube.
         accounts: {
             enabled: bool(env.OPENRE_ACCOUNTS, false),
             twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
             kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
+            youtube: { clientId: env.GOOGLE_CLIENT_ID || '', clientSecret: env.GOOGLE_CLIENT_SECRET || '' },
+            // The stream key comes by itself (server/accounts/stream-keys.js): at go-live a Twitch, Kick or YouTube
+            // destination with no key typed gets the connected account's. Off until Live's platform-oauth.js stops
+            // making YouTube broadcasts for the same channels (one maker a channel).
+            keys: bool(env.OPENRE_ACCOUNT_KEYS, false),
         },
         // One title everywhere (server/channel/info.js): the title, category and tags set once in Live's Go live panel
         // go to the streamer's connected Twitch and Kick. Off until Live's switch calls it and Live's own Keep title is

@@ -1,0 +1,23 @@
+{
+  "id": "openre.chat.read",
+  "version": "1.0",
+  "owner": "openre",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Read the outside chats of a person's stream live (Server-Sent Events): each line with its writer, deletions by the platform, and each chat's connection state; OpenRestream's own relayed copies are left out.",
+  "permissions": [
+    "openre:read"
+  ],
+  "resourceConstraints": [
+    "owner"
+  ],
+  "quotaClass": "openre-read",
+  "events": [
+    "openre.chat.message",
+    "openre.chat.deleted",
+    "openre.chat.status"
+  ],
+  "implementedBy": [
+    "GET /api/v1/streams/:id/chat"
+  ]
+}

@@ -579,7 +579,11 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     }
 
     function closeAll() {
-        for (const sess of [...sessions.values()]) { try { sfu.closeSession(sess.sessionId); } catch { /* gone */ } }
+        for (const sess of [...sessions.values()]) {
+            try { sfu.closeSession(sess.sessionId); } catch { /* gone */ }
+            // Live's feed from a url: stop reading Live's copy and asking for it again (workers/webrtc/live-feed.js).
+            if (sess.relay) { for (const t of sess.timers) clearTimeout(t); sess.timers.clear(); sess.relay.close(); }
+        }
         closePublic();
         if (egressServer) { egressServer.closeAllConnections?.(); egressServer.close(); egressServer = null; }
         if (signaling) signaling.closeAll();
