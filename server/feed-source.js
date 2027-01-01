@@ -29,7 +29,7 @@ function parseSources(value) {
 
 /**
  * checkSource({ kind, url }, allowed) → { ok: true, kind, url, protocol } | { ok: false, off?, error }.
- * http only, no user or fragment, on an allowed host:port, a plain path.
+ * http only, no user, query or fragment, on an allowed host:port, a plain path.
  */
 function checkSource(source, allowed) {
     if (!Array.isArray(allowed) || !allowed.length) return { ok: false, off: true, error: 'no feed source is named here (OPENRE_LIVE_FEED_SOURCES)' };
@@ -38,7 +38,7 @@ function checkSource(source, allowed) {
     }
     let u;
     try { u = new URL(source.url); } catch { return { ok: false, error: 'source.url is not an address' }; }
-    if (u.protocol !== 'http:' || u.username || u.password || u.hash || !/^\/[A-Za-z0-9._~/-]{1,200}$/.test(u.pathname)) {
+    if (u.protocol !== 'http:' || u.username || u.password || /[?#]/.test(u.href) || !/^\/[A-Za-z0-9._~/-]{1,200}$/.test(u.pathname)) {
         return { ok: false, error: 'source.url: a plain http address' };
     }
     if (!allowed.includes(u.host) || !isLoopback(u.hostname)) return { ok: false, error: 'source.url is not one of Live\'s named sources' };

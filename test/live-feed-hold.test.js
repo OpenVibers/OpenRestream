@@ -11,6 +11,7 @@ const http = require('http');
 const { EventEmitter } = require('events');
 const { createHoldRelay, flvTag } = require('../workers/hold-relay');
 const { createWebrtc } = require('../workers/webrtc');
+const { checkSource } = require('../server/feed-source');
 const { bootApi, request, serviceToken, freePort, waitFor, suite, silent, tmpDir, OWNER } = require('./helpers');
 
 const t = suite('live-feed-hold');
@@ -118,6 +119,57 @@ t('an FLV feed of a streamer who chose no hold: no card, it ends as feed_stopped
     assert.strictEqual(ended.end_reason, 'feed_stopped');
     assert.strictEqual(ended.media_info.source_lost_at || null, null, 'never held');
     assert.strictEqual(cardArgs(), null, 'no card');
+    drop();
+    await f.close();
+});
+
+t('a held FLV feed stays on its draining generation (not handed over to one that never sees it live); Live\'s comeback goes to it and resumes', async () => {
+    fs.rmSync(path.join(dir, 'card-args'), { force: true });
+    const f = await feedOn('88', { OPENRE_HOLD: 'on', OPENRE_HOLD_STALL_MS: '500', OPENRE_WEBRTC_MEDIA_STALL_MS: '20000' }, { minutes: 15 });
+    send(3);
+    await waitFor(async () => (await f.session()).state === 'live', { what: 'live on the first tags' });
+    await waitFor(async () => (await f.session()).media_info.source_lost_at, { what: 'the source held as lost', timeoutMs: 5000 });
+    // A deploy while OBS is away: a newer generation, this one drains.
+    const sfu = Object.assign(new EventEmitter(), { available: true, init: async () => {}, setAnnouncedIp() {}, closeSession() {}, closeAll() {}, getViewerCount: () => 0, findProducerByKind: () => null, hasProducers: () => false, getProducers: () => [], closePlainConsumer() {} });
+    const next = createWebrtc({ rt: f.api.rt, log: silent, exit: () => {}, sfuImpl: sfu });
+    await next.start();
+    await f.worker.drain('test');
+    const held = await f.session();
+    assert.deepStrictEqual([held.state, held.end_reason || null], ['live', null], 'the held session is not ended feed_handover');
+    assert.ok(held.media_info.source_lost_at, 'still held, its minutes going on');
+    assert.strictEqual(next.sessions().filter(s => s.feed && !s.ended).length, 0, 'the newer generation was not given it');
+    // OBS back at Live as a new Live stream: the API sends it to the draining generation that holds the session
+    // (recorded rtmp, on a WebRTC worker), which goes on with it; not to the newest, whose admit finds it busy (409).
+    const back = await request(f.api.base, 'POST', '/api/v1/live-feeds', { ...f.as, body: { live_slot_id: '88', live_stream_id: '9104', source: { kind: 'flv', url: `http://127.0.0.1:${livePort}/live/obs-88.flv` } } });
+    assert.strictEqual(back.status, 201, JSON.stringify(back.body));
+    assert.deepStrictEqual([back.body.feed.session_id, back.body.feed.live_stream_id, back.body.feed.resumed], [f.id, '9104', true]);
+    send(3);
+    await waitFor(async () => !(await f.session()).media_info.source_lost_at, { what: 'the source back', timeoutMs: 5000 });
+    assert.strictEqual((await f.session()).state, 'live');
+    await request(f.api.base, 'POST', `/api/v1/sessions/${f.id}/end`, f.as);
+    drop();
+    await next.runtime.stop();
+    await next.close();
+    await f.close();
+});
+
+t('the same Live stream and address announced as another kind is a new session (source_changed), not the same answer; a query string is refused', async () => {
+    const f = await feedOn('89', { OPENRE_HOLD: 'off', OPENRE_WEBRTC_MEDIA_STALL_MS: '20000' }, { minutes: 0 });
+    send(3);
+    await waitFor(async () => (await f.session()).state === 'live', { what: 'live' });
+    const url = `http://127.0.0.1:${livePort}/live/obs-89.flv`;
+    const other = await request(f.api.base, 'POST', '/api/v1/live-feeds', { ...f.as, body: { live_slot_id: '89', live_stream_id: '9103', source: { kind: 'mpegts', url } } });
+    assert.strictEqual(other.status, 201, JSON.stringify(other.body));
+    assert.notStrictEqual(other.body.feed.session_id, f.id, 'an MPEG-TS reader is not the FLV session it read');
+    assert.strictEqual(other.body.feed.source, 'mpegts');
+    const was = await f.session();
+    assert.deepStrictEqual([was.state, was.end_reason], ['ended', 'source_changed']);
+    const query = await request(f.api.base, 'POST', '/api/v1/live-feeds', { ...f.as, body: { live_slot_id: '89', live_stream_id: '9103', source: { kind: 'mpegts', url: `${url}?key=x` } } });
+    assert.strictEqual(query.status, 400, JSON.stringify(query.body));
+    assert.strictEqual(query.body.code, 'openre.feed_source_refused');
+    for (const u of [`${url}?`, `${url}?a=1`, `${url}#`]) assert.strictEqual(checkSource({ kind: 'flv', url: u }, [`127.0.0.1:${livePort}`]).ok, false, u);
+    assert.strictEqual(checkSource({ kind: 'flv', url }, [`127.0.0.1:${livePort}`]).ok, true);
+    await request(f.api.base, 'POST', `/api/v1/sessions/${other.body.feed.session_id}/end`, f.as);
     drop();
     await f.close();
 });

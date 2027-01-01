@@ -606,8 +606,9 @@ function createV1Router({ rt, auth, liveLink = null }) {
             return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
         }
         // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
-        // anything else to the newest.
-        const open = (await store.sessions.openFor(d.id)).find(s => s.protocol === 'webrtc' && s.worker_id);
+        // anything else to the newest. A feed of Live's copy of an OBS or JSMPEG stream is recorded as rtmp or jsmpeg, on
+        // a WebRTC worker all the same.
+        const open = (await store.sessions.openFor(d.id)).find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
         const holder = open && await store.workers.get(open.worker_id);
         const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;

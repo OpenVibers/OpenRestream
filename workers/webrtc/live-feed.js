@@ -89,7 +89,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
             // Live's own copy of an OBS or JSMPEG stream: the same copy under a new Live stream id is the encoder's comeback
             // (the slot's address stays); another copy, or RTP instead of one, starts a new session.
             if (s.feed.source || src) {
-                if (same && s.feed.source && src && s.feed.source.url === src.url) return { status: 200, body: answer(s) };
+                if (same && s.feed.source && src && s.feed.source.url === src.url && s.feed.source.kind === src.kind) return { status: 200, body: answer(s) };
                 if (s.feed.source && src && s.feed.source.url === src.url && s.feed.source.kind === src.kind) {
                     Object.assign(s.feed, { live_slot_id: feed.live_slot_id, live_stream_id: feed.live_stream_id });
                     if (!s.reader.reading()) s.reader.attach();
@@ -367,6 +367,8 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
      * no newer generation (systemctl stop with nothing beside it) the feed stays here, as any session does through a
      * drain, and the next heartbeat looks again; it ended at once before, and the restream stopped mid-broadcast.
      */
+    const isHeld = (s) => Boolean(s.held || s.heldAt);
+
     function handOver() {
         if (!handingOver) handingOver = handOverNow().finally(() => { handingOver = null; });
         return handingOver;
@@ -374,8 +376,10 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
 
     async function handOverNow() {
         const me = worker.me();
-        // A held feed stays here (Live sends nothing to hand over) until it is back or its time is over.
-        const feeds = [...worker.sessions.values()].filter(s => s.feed && !s.ended && !s.held);
+        // A held feed stays here (Live sends nothing to hand over) until it is back or its time is over: an RTP feed's
+        // hold (held) and Live's copy of an OBS or JSMPEG stream's (heldAt) alike. Handed over, the newer generation's
+        // session would never go live and end feed_stopped long before the streamer's minutes.
+        const feeds = [...worker.sessions.values()].filter(s => s.feed && !s.ended && !isHeld(s));
         if (!feeds.length) return;
         const next = await store.workers.newestReady('webrtc');
         const port = next && me && next.id !== me.id && next.generation > me.generation && next.endpoints && next.endpoints.egressPort;
@@ -394,7 +398,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         }
     }
 
-    const feedCount = () => [...worker.sessions.values()].filter(s => s.feed && !s.ended && !s.held).length;
+    const feedCount = () => [...worker.sessions.values()].filter(s => s.feed && !s.ended && !isHeld(s)).length;
     return { take, checkDestinations, handOver, pending: () => handing, feedCount };
 }
 
