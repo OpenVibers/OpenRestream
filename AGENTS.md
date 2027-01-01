@@ -112,7 +112,8 @@ its outputs with a new epoch; an older epoch's report changes nothing. One Link 
 earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/own-machine/:id/sessions/:session/feed`, the same
 token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
 an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease
-runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
+runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older; newer is the order the requests came in, so an older one whose check
+finishes late gets `409 openre.feed_replaced` and ends nothing), its open
 pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
 

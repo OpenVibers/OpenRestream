@@ -286,6 +286,8 @@ async function pullFeed(api, path, token) {
             }
             return false;
         },
+        /** The next bytes of the feed (null once it has ended). */
+        next: async () => { const r = await reader.read().catch(() => ({ done: true })); return r.done ? null : Buffer.from(r.value); },
         cancel: () => reader.cancel().catch(() => {}),
     };
 }
@@ -364,6 +366,62 @@ t('a machine fetches the one feed of the session it carries, and it ends with th
         assert.ok(await ending.ended(), 'the feed ends with the session');
         assert.strictEqual(await status(lastPath, last.token), 404);
     } finally {
+        for (const p of open) await p.cancel();
+        await api.close();
+        flv.close();
+    }
+});
+
+t('late-first-pull: an older pull whose check finishes after a newer one opened never ends it', async () => {
+    const flv = await fakeFlv();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    const open = [];
+    const playback = rt.store.sessions.playback;
+    try {
+        const { coordinator, me, sessionId } = await ownLive(api, 1, { endpoints: { flvPort: flv.port } });
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const path = `/api/v1/own-machine/${a.id}/sessions/${sessionId}/feed`;
+
+        // A's first playback lookup is held until B, asked later, shows its first frame.
+        let reached;
+        let release;
+        const atLookup = new Promise((r) => { reached = r; });
+        const gate = new Promise((r) => { release = r; });
+        rt.store.sessions.playback = async (...args) => {
+            rt.store.sessions.playback = playback;
+            reached();
+            await gate;
+            return playback(...args);
+        };
+        const lateA = fetch(api.base + path, { headers: { Authorization: `Bearer ${a.token}` } });
+        await atLookup;
+        const b = await pullFeed(api, path, a.token);
+        open.push(b);
+        assert.strictEqual(b.res.status, 200);
+        assert.strictEqual(b.first.subarray(0, 3).toString(), 'FLV');
+        release();
+
+        // A settles refused: the newer pull is open, so the older one counts nothing and ends nothing.
+        const ra = await lateA;
+        open.push({ cancel: () => ra.body.cancel().catch(() => {}) });
+        assert.strictEqual(ra.status, 409);
+        assert.strictEqual((await ra.json()).code, 'openre.feed_replaced');
+        assert.ok(await b.next(), 'B keeps receiving data after A settles');
+        assert.ok(await b.next(), 'and keeps going');
+        const feeds = (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.machines.find((m) => m.id === a.id).feeds;
+        assert.strictEqual(feeds.open, 1);
+        assert.ok(feeds.bytes > 0, 'the one counted is B, which has sent bytes');
+
+        // In the normal order a newer pull still ends the older one.
+        const c = await pullFeed(api, path, a.token);
+        open.push(c);
+        assert.strictEqual(c.res.status, 200);
+        assert.ok(await b.ended(), 'the older pull ends when a newer one opens');
+        assert.ok(await c.next(), 'the newer one keeps going');
+    } finally {
+        rt.store.sessions.playback = playback;
         for (const p of open) await p.cancel();
         await api.close();
         flv.close();

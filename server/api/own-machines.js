@@ -28,18 +28,25 @@ const SESSION_ID = /^ses_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**
  * The feeds open now, counted per machine: one pull a session (a newer pull of the same session ends the older, so a
- * machine that reconnects after a pause never holds two), with the bytes each has sent. A machine with no pull open has
- * no entry, so nothing here outlives its pulls.
+ * machine that reconnects after a pause never holds two), with the bytes each has sent. Newer is the order the requests
+ * came in (pull.order, from next() before the route's first wait), not the order their checks finish: an older request
+ * whose check finishes late is refused and never ends a newer pull. A machine with no pull open has no entry, so
+ * nothing here outlives its pulls.
  */
 function createFeeds() {
     const byMachine = new Map();
+    let seq = 0;
     return {
+        next: () => ++seq,
+        /** Counts the pull, ending an older one of the same session; false (nothing changed) when a newer one is open. */
         open(machineId, sessionId, pull) {
             let m = byMachine.get(machineId);
             if (!m) byMachine.set(machineId, (m = new Map()));
-            const older = m.get(sessionId);
+            const other = m.get(sessionId);
+            if (other && other.order > pull.order) return false;
             m.set(sessionId, pull);
-            if (older) older.end();
+            if (other) other.end('replaced');
+            return true;
         },
         done(machineId, sessionId, pull) {
             const m = byMachine.get(machineId);
@@ -202,6 +209,7 @@ function createOwnMachinesRouter({ rt, auth }) {
     // with the session, when the machine is let go or its lease runs out, and when it no longer carries that session
     // (checked every heartbeat_ms); the machine then asks its heartbeat again.
     router.get('/own-machine/:id/sessions/:session/feed', switchedOn, machineOnly, handle(async (req, res) => {
+        const order = feeds.next();
         const w = await loadMachine(req, res);
         if (!w) return;
         const sessionId = req.params.session;
@@ -211,25 +219,29 @@ function createOwnMachinesRouter({ rt, auth }) {
         let ended = false;
         let upstream = null;
         let timer = null;
-        const pull = { bytes: 0, end: () => finish(true) };
-        /** Ends the pull; before its first byte the machine hears 404 when it no longer carries the session, else 502. */
-        function finish(notCarried = false) {
+        const pull = { order, bytes: 0, end: (why = 'not_carried') => finish(why) };
+        /**
+         * Ends the pull; before its first byte the machine hears 404 when it no longer carries the session, 409 when a
+         * newer pull of it is open, else 502.
+         */
+        function finish(why = null) {
             if (ended) return;
             ended = true;
             clearInterval(timer);
             feeds.done(w.id, sessionId, pull);
             if (upstream) upstream.destroy();
             if (res.destroyed) return;
-            if (!res.headersSent && notCarried) gone();
+            if (!res.headersSent && why === 'replaced') fail(req, res, 409, 'openre.feed_replaced', 'a newer pull of this feed is open');
+            else if (!res.headersSent && why) gone();
             else if (!res.headersSent) fail(req, res, 502, 'openre.feed_unavailable', 'the feed of this session cannot be read now; try again');
             else res.end();
         }
-        feeds.open(w.id, sessionId, pull);
+        if (!feeds.open(w.id, sessionId, pull)) return finish('replaced');
         res.on('close', () => finish());
         // Counted first, checked again: a stop or a new sign-in that landed since the check above ends it here, and
         // every one after ends it through feeds.endMachine. A check that cannot be made ends the feed too: without
         // it the lease is not held, and the machine opens it again after a pause.
-        const still = () => feedOf(w.id, w.owner_subject, sessionId).then((ok) => { if (!ok) finish(true); return ok; }, () => { finish(); return null; });
+        const still = () => feedOf(w.id, w.owner_subject, sessionId).then((ok) => { if (!ok) finish('not_carried'); return ok; }, () => { finish(); return null; });
         if (!(await still()) || ended) return;
         timer = setInterval(still, config.workers.heartbeatMs);
         upstream = http.get(url, (up) => {
