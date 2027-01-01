@@ -22,7 +22,9 @@
     "openre.session.end",
     "openre.output.read",
     "openre.output.write",
-    "openre.chat.moderate"
+    "openre.chat.moderate",
+    "openre.chat.read",
+    "openre.chat.write"
   ],
   "eventsProduced": [
     "openre.session.started",
@@ -38,7 +40,10 @@
     "openre.chat.deleted",
     "openre.chat.status",
     "openre.poll.started",
-    "openre.poll.result"
+    "openre.poll.result",
+    "openre.raid.counting",
+    "openre.raid.stopped",
+    "openre.raid.go"
   ],
   "eventsConsumed": [],
   "namespacesOwned": [

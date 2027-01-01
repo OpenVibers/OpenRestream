@@ -12,7 +12,8 @@
  *                    (deadline = now + drainMaxMs). New sessions then only reach the newest one.
  *   5. outputs       live sessions get their auto-start outputs; pending outputs are assigned to
  *                    the newest ready restream generation, or (where: own) to one of the owner's machines
- *   6. keys          grace periods that ended become revocations
+ *   6. keys          grace periods that ended become revocations; with OPENRE_ACCOUNT_KEYS a destination with no
+ *                    key typed gets its connected account's (server/accounts/stream-keys.js, not waited for)
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
  * The event relay (outbox → OpenVibe.Events) runs in this process too, and so does the chat relay (server/chat/relay.js,
  * OPENRE_CHAT_RELAY): it reads the chats of the live sessions' destinations while this coordinator holds the lease, and
@@ -20,8 +21,22 @@
  */
 const { KINDS } = require('./store/workers');
 const { assertNotDrill } = require('./config');
+const { createKeyFiller } = require('./accounts/stream-keys');
 
-function createCoordinator({ rt, media, lineage = null, chat = null, log = console, holder = `coordinator:${process.pid}` }) {
+// With the relay out off, whatever the API queued anyway is passed on to nothing (and an app is told no chat took it).
+const NO_OUT = { offer: () => 0, deleted: () => {}, say: async () => [] };
+
+/** Each destination's chat as the stream page shows it: reading and writing, counts and the last error, never a line. */
+function chatStatus(chat) {
+    const byDest = new Map();
+    const entry = (s) => byDest.get(s.destination_id) || byDest.set(s.destination_id, { destination_id: s.destination_id, stream_id: s.stream_id, platform: s.platform, read: null, write: null }).get(s.destination_id);
+    for (const s of chat.status()) entry(s).read = { state: s.state, error: s.error, last_error: s.last_error, lines_a_minute: s.lines_this_minute, held_back: s.held_back };
+    for (const s of chat.out ? chat.out.status() : []) entry(s).write = { state: s.state, error: s.error, last_error: s.last_error, waiting: s.waiting, written: s.written, gathered: s.gathered, dropped: s.dropped };
+    return [...byDest.values()];
+}
+
+function createCoordinator({ rt, media, lineage = null, chat = null, log = console, holder = `coordinator:${process.pid}`,
+    keys = rt.config.accounts.enabled && rt.config.accounts.keys ? createKeyFiller({ store: rt.store, config: rt.config, fetchImpl: rt.fetchImpl, clock: rt.clock, log }) : null }) {
     const { db, store, config, clock } = rt;
     assertNotDrill(config, 'The session coordinator');
     const now = () => clock.now();
@@ -107,11 +122,20 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                     return { skipped: 'lease held by another coordinator' };
                 }
                 const out = await syncTick();
+                // Keys from connected accounts (OPENRE_ACCOUNT_KEYS): started, never waited for; a key that arrives
+                // gets its output at the next tick, and nothing else of the stream waits for it.
+                if (keys) keys.sync(await store.outputs.keyTargets());
                 if (chat) chat.sync(await store.outputs.chatTargets());
                 if (chat && chat.out) chat.out.sync(await store.outputs.chatWriteTargets());
                 // Everybody plays: polls whose time is up end (final counts as openre.poll.result); the rest count votes.
                 if (config.polls.enabled) out.pollsEnded = await store.polls.endDue();
                 if (chat && chat.votes) chat.votes.sync(await store.polls.open());
+                // What the API queued (Chat's cleared lines and deletions, an app's lines) goes to the writers now that
+                // they know this tick's destinations; the page's status comes back the same way (server/chat/queue.js).
+                if (chat && chat.queue) {
+                    await chat.queue.pass(chat.out || NO_OUT);
+                    await chat.queue.writeStatus(chatStatus(chat));
+                }
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;
@@ -143,9 +167,11 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             if (chat) { chat.stopAll(); await chat.flush(); }
             if (chat && chat.out) { chat.out.stopAll(); await chat.out.flush(); }
             if (chat && chat.votes) await chat.votes.flush();
+            if (keys) await keys.flush();
             await rt.events.stop();
             await lease.release.run(holder);
         },
+        keys,
         stats: () => ({ ...stats, lineage: lineage ? lineage.stats() : null, chat: chat ? chat.status() : null }),
     };
 }

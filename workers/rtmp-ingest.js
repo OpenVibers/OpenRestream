@@ -210,12 +210,18 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         let r = relays.get(p.sessionId);
         if (config.hold.enabled && (r || p.hold.minutes > 0)) {
             if (!r) {
-                r = { params: {} };
-                r.relay = createHoldRelay({ sessionId: p.sessionId, rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.sessionId}.flv`, params: () => ({ ...r.params, ...r.look }), config, log });
+                r = { params: {}, lostAt: null, timer: null };
+                const mine = r;
+                r.relay = createHoldRelay({ sessionId: p.sessionId, rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.sessionId}.flv`, params: () => ({ ...mine.params, ...mine.look }), config, log,
+                    onLost: () => { mine.lostAt ??= Date.now(); armStalled(p.sessionId, mine); },
+                    onBack: () => { mine.lostAt = null; clearTimeout(mine.timer); } });
                 relays.set(p.sessionId, r);
             }
             r.look = { background: p.hold.background, text: p.hold.text };
+            r.minutes = p.hold.minutes;
             r.relay.attach();
+            // Back, but not a picture yet: the time of this loss goes on until the source's pictures are out again.
+            if (r.lostAt) armStalled(p.sessionId, r);
         }
         startThumbnails(p);
     });
@@ -231,7 +237,25 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     function closeRelay(sessionId) {
         const r = relays.get(sessionId);
         relays.delete(sessionId);
-        if (r) r.relay.close();
+        if (r) { clearTimeout(r.timer); r.relay.close(); }
+    }
+
+    /** What is left of the streamer's hold time: it runs once from the first loss, whatever the connection does meanwhile. */
+    const holdLeft = (r, minutes) => Math.max(0, (r.lostAt || Date.now()) + minutes * config.hold.minuteMs - Date.now());
+
+    /** An encoder that is connected and sends nothing: when the time is over the stream ends, its connection with it. */
+    function armStalled(sessionId, r) {
+        clearTimeout(r.timer);
+        if (held.has(sessionId)) return; // it left: the held session's own timer ends it
+        r.timer = setTimeout(() => {
+            if (relays.get(sessionId) !== r || !r.lostAt || held.has(sessionId)) return;
+            for (const [id, p] of publishers) {
+                if (p.sessionId !== sessionId) continue;
+                p.endReason = 'source_lost';
+                stopNms(id);
+            }
+        }, holdLeft(r, r.minutes));
+        r.timer.unref?.();
     }
 
     /** The held session's time is over (or the worker must go): it ends properly, the readers with it. */
@@ -255,8 +279,12 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
         publishers.delete(id);
         if (!proper && !p.endReason && relays.has(p.sessionId) && p.hold.minutes > 0) {
-            held.set(p.sessionId, { p, timer: setTimeout(() => endHeld(p.sessionId, 'source_lost').catch((err) => log.error(`[rtmp] hold end: ${err.stack || err}`)), p.hold.minutes * config.hold.minuteMs) });
-            log.log(`[rtmp] session ${p.sessionId}: source lost, held for ${p.hold.minutes} min`);
+            const r = relays.get(p.sessionId);
+            clearTimeout(r.timer);
+            const left = holdLeft(r, p.hold.minutes);
+            r.lostAt ??= Date.now();
+            held.set(p.sessionId, { p, timer: setTimeout(() => endHeld(p.sessionId, 'source_lost').catch((err) => log.error(`[rtmp] hold end: ${err.stack || err}`)), left) });
+            log.log(`[rtmp] session ${p.sessionId}: source lost, held for ${Math.round(left / config.hold.minuteMs * 10) / 10} of ${p.hold.minutes} min`);
             await store.sessions.setSourceLost(p.sessionId, true);
             return;
         }

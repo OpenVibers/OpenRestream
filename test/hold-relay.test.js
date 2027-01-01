@@ -226,6 +226,25 @@ t('after the streamer\'s own time a held session ends properly; the card was in 
     await waitFor(() => m.ended, { what: 'reader ended' });
 });
 
+t('an encoder that stays connected and sends nothing: one hold time from the first loss, also when it leaves before the end', async () => {
+    await rt.store.definitions.update(definition.id, { hold: { minutes: 2 } });   // 6 s here
+    for (const leaves of [false, true]) {
+        const p = source(`rtmp://127.0.0.1:${rtmpPort}/live/${key.key}`);
+        const s = await waitFor(liveSession, { what: 'session live', timeoutMs: 15000 });
+        await waitFor(() => ingest.holdState(s.id) === 'source', { what: 'relay on the source', timeoutMs: 10000 });
+        p.kill('SIGSTOP');
+        await waitFor(() => ingest.holdState(s.id) === 'card', { what: 'the card after the stall', timeoutMs: 8000 });
+        const lostAt = Date.now();
+        if (leaves) { await sleep(4000); p.kill('SIGKILL'); }
+        const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended after the hold', timeoutMs: 12000 });
+        assert.strictEqual(ended.end_reason, 'source_lost');
+        const took = Date.now() - lostAt;
+        assert.ok(took >= 5000 && took < 8500, `one hold of 6 s from the loss, ${leaves ? 'the disconnect after 4 s does not start it again' : 'with the connection still open'} (${took} ms)`);
+        if (!leaves) p.kill('SIGKILL');
+        assert.strictEqual(ingest.holdState(s.id), null);
+    }
+});
+
 t('a streamer who chose no hold: a lost source ends the stream at once, with no card', async () => {
     await rt.store.definitions.update(definition.id, { hold: { minutes: 0 } });
     const p = source(`rtmp://127.0.0.1:${rtmpPort}/live/${key.key}`);

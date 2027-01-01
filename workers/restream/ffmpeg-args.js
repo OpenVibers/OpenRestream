@@ -182,6 +182,28 @@ function customOverrides(d) {
     return o;
 }
 
+/**
+ * What a place gets when it is encoded for it, as numbers a person's own machine (OpenVibe.Link) can encode to: the
+ * same preset, overrides and shape encodingArgs() uses here. width and height null: the source's size (ultra and source
+ * as they are); fps null: the source's rate. A picture `as_is` from an RTMP feed is passed on as it is here (a copy), so
+ * the numbers then matter only to a machine that has to encode anyway.
+ */
+function shapeOf(destination) {
+    const d = destination || {};
+    const preset = resolvePreset(d);
+    const o = customOverrides(d);
+    const picture = SHAPES.includes(d.shape) ? d.shape : 'as_is';
+    const short = preset.scale ? 720 : 1080;
+    const [w, h] = picture === 'upright' ? [short, short * 16 / 9] : picture === 'square' ? [short, short]
+        : preset.scale ? preset.scale.split(':').map(Number) : [null, null];
+    const fps = o.fps || preset.fps;
+    return {
+        picture, crop_x: picture === 'as_is' || d.crop_x == null ? null : Number(d.crop_x), width: w, height: h, fps: fps > 0 ? fps : null,
+        video_kbps: parseInt(o.videoBitrate || preset.videoBitrate, 10), audio_kbps: parseInt(o.audioBitrate || preset.audioBitrate, 10),
+        encoder_preset: o.encoderPreset || preset.preset, keyframe_frames: preset.gop,
+    };
+}
+
 /** H.264/AAC CBR encode args (Live's _getEncodingArgs), for re-encoding sources. */
 function encodingArgs(preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null } = {}) {
     const videoBitrate = overrides.videoBitrate || preset.videoBitrate;
@@ -244,5 +266,5 @@ function redactUrl(value) {
 
 module.exports = {
     QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES,
-    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, encodingArgs, friendlyError, redactUrl, redactText,
+    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
 };

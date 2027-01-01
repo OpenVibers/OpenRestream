@@ -13,6 +13,8 @@
  * Deleting a copy needs moderator:manage:chat_messages (can_delete).
  * Kick (public API POST /public/v1/chat, scope chat:write): Kick publishes no chat limit for its API, so the same 15 in
  * 30 s as Twitch. Deleting needs moderation:chat_message:manage.
+ * Twitch's own raid (channel:manage:raids): raid(login, account) finds the channel and starts it, Twitch counts down;
+ * unraid(account) takes it back.
  * Neither takes a name or picture for each line, and links may be held by a channel's own settings: links off.
  *
  * Discord (a channel webhook the streamer made; account { webhook }): each line with the person's own name and picture.
@@ -25,7 +27,8 @@
  * Telegram (Bot API sendMessage; account { token } of the streamer's own bot, room = the chat id or @channel): a bot
  * has no name for each line, so "alex (Twitch): hello"; silent, no preview. Telegram takes about 20 lines a minute in
  * a group: we write 15.
- * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one.
+ * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one. A sign-in the
+ * platform no longer takes (401) is `signInGone`: the relay marks that account "connect again" at once.
  */
 const TIMEOUT_MS = 5000;
 const tooFast = (place) => Object.assign(new Error(`${place} says we wrote too fast. We write less for a while.`), { rateLimited: true });
@@ -224,7 +227,7 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
             const mine = explain(res.status, await Promise.resolve().then(() => res.json()).catch(() => null) || {});
             if (mine) throw mine;
         }
-        if (res.status === 401) throw new Error(`${place} no longer accepts the sign-in. Connect ${place} again in Go live.`);
+        if (res.status === 401) throw Object.assign(new Error(`${place} no longer accepts the sign-in. Connect ${place} again in Go live.`), { signInGone: true });
         if (res.status === 403) throw new Error(`${place} does not let this account write in that chat.`);
         // Refused, so not posted: the relay waits a whole window and then tries the line again.
         if (res.status === 429) throw tooFast(place);
@@ -255,6 +258,17 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
             const qs = new URLSearchParams({ broadcaster_id: a.broadcaster_id, moderator_id: a.user_id, message_id: id });
             await call('Twitch', `${base.twitch}/helix/moderation/chat?${qs}`, { method: 'DELETE', headers: json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' }) });
             return true;
+        },
+        async raid(login, a) {
+            const headers = json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' });
+            const u = await call('Twitch', `${base.twitch}/helix/users?${new URLSearchParams({ login })}`, { headers });
+            const to = u && Array.isArray(u.data) ? u.data[0] : null;
+            if (!to || !to.id) throw new Error(`Twitch has no channel called ${login}.`);
+            await call('Twitch', `${base.twitch}/helix/raids?${new URLSearchParams({ from_broadcaster_id: a.broadcaster_id, to_broadcaster_id: String(to.id) })}`, { method: 'POST', headers });
+            return { to_id: String(to.id) };
+        },
+        async unraid(a) {
+            await call('Twitch', `${base.twitch}/helix/raids?${new URLSearchParams({ broadcaster_id: a.broadcaster_id })}`, { method: 'DELETE', headers: json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' }) });
         },
     };
 

@@ -253,6 +253,8 @@ function load(env = process.env) {
             // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
             // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
             moderation: bool(env.OPENRE_CHAT_MODERATION, false),
+            // How often GET /api/v1/streams/:id/chat looks for new lines of the relay (the outbox it wrote them to).
+            feedPollMs: int(env.OPENRE_CHAT_FEED_POLL_MS, 1000),
         },
 
         // ── Everybody plays (server/polls.js) ───────────────────
@@ -263,17 +265,31 @@ function load(env = process.env) {
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
         // own sign-in, and the chat relay writes as that account. Each app's redirect URI is
-        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch and Kick apps, so the accounts brought over
-        // from Live (scripts/accounts-from-live.js) keep renewing.
+        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch, Kick and Google apps, so the accounts brought
+        // over from Live (scripts/accounts-from-live.js) keep renewing. The Google app's consent screen must list
+        // youtube.force-ssl and youtube.readonly beside Live's youtube.
         accounts: {
             enabled: bool(env.OPENRE_ACCOUNTS, false),
             twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
             kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
+            youtube: { clientId: env.GOOGLE_CLIENT_ID || '', clientSecret: env.GOOGLE_CLIENT_SECRET || '' },
+            // The stream key comes by itself (server/accounts/stream-keys.js): at go-live a Twitch, Kick or YouTube
+            // destination with no key typed gets the connected account's. Off until Live's platform-oauth.js stops
+            // making YouTube broadcasts for the same channels (one maker a channel).
+            keys: bool(env.OPENRE_ACCOUNT_KEYS, false),
         },
         // One title everywhere (server/channel/info.js): the title, category and tags set once in Live's Go live panel
         // go to the streamer's connected Twitch and Kick. Off until Live's switch calls it and Live's own Keep title is
         // off for the same channels (one writer a channel); needs OPENRE_ACCOUNTS.
         channelInfo: { enabled: bool(env.OPENRE_CHANNEL_INFO, false) },
+
+        // ── Raid anywhere (server/raid) ─────────────────────────
+        // Off until Live's Go live panel has its switch: then a live streamer picks the next streamer and, after a
+        // countdown, OpenVibe's viewers go along, Twitch raids where the target is on Twitch, the other chats get a line.
+        raid: {
+            enabled: bool(env.OPENRE_RAID, false),
+            countdownMs: int(env.OPENRE_RAID_COUNTDOWN_MS, 30000),
+        },
 
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
