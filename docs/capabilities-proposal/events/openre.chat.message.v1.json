@@ -43,8 +43,8 @@
     },
     "room": {
       "type": "string",
-      "maxLength": 64,
-      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id."
+      "maxLength": 200,
+      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id (64 at most), or an Owncast server's web address (https://…, 200 at most, never cut)."
     },
     "id": {
       "type": "string",
@@ -185,6 +185,23 @@
     "echo": {
       "type": "boolean",
       "description": "true when OpenRestream wrote this line itself (it is never sent out again)."
+    }
+  },
+  "if": {
+    "required": [
+      "platform"
+    ],
+    "properties": {
+      "platform": {
+        "const": "owncast"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "room": {
+        "maxLength": 64
+      }
     }
   }
 }

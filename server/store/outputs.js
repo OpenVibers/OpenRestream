@@ -135,9 +135,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             const platform = f.platform || basePlatform;
             const raw = cleanText(input.channel_ref, platform === 'owncast' ? 200 : 64, '');
             if (!raw) f.channel_ref = null;
-            // Owncast: the server's web address, for its chat (server/chat/owncast.js). Longer than 200 is refused, not
-            // cut: a cut address could name somebody else's server.
-            else if (platform === 'owncast' && String(input.channel_ref).trim().length <= 200 && ownAddress(raw)) f.channel_ref = ownAddress(raw);
+            // Owncast: the server's web address, for its chat (server/chat/owncast.js). Longer than 200, as typed or as
+            // saved (a name in other letters grows as punycode), is refused, not cut: a cut address could name somebody
+            // else's server, and the chat events carry it as their room (200 at most).
+            else if (platform === 'owncast' && String(input.channel_ref).trim().length <= 200 && (ownAddress(raw) || '').length <= 200 && ownAddress(raw)) f.channel_ref = ownAddress(raw);
             else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;

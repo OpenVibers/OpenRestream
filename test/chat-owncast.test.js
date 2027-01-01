@@ -82,6 +82,54 @@ t('an Owncast destination keeps its web address, and its chat is read only when 
     }
 });
 
+// An address exactly n long: "https://" + labels of a's + ".example.org" (no label over 50).
+const addressOf = (n) => {
+    let host = 'a'.repeat(n - 20);
+    for (let i = 50; i < host.length - 1; i += 51) host = `${host.slice(0, i)}.${host.slice(i + 1)}`;
+    return `https://${host}.example.org`;
+};
+
+t('room-length: every Owncast address the store keeps goes out whole in all three chat events; longer is refused', async () => {
+    const rt = await runtime();
+    const { definition } = await rt.store.definitions.create({ owner_subject: OWNER });
+    const d = await rt.store.outputs.createDestination(definition.id, { platform: 'owncast', server_url: 'rtmp://owncast.example.org:1935/live' });
+    const U = (c) => c.repeat(26);
+    for (const n of [64, 65, 200]) {
+        const want = addressOf(n);
+        assert.strictEqual(want.length, n);
+        const saved = await rt.store.outputs.updateDestination(d.id, { channel_ref: want });
+        assert.strictEqual(saved.channel_ref, want, `${n} kept whole`);
+        const events = [];
+        const driver = { connect: (room, on) => {
+            on.open();
+            on.line({ id: 'm-1', text: 'hi', writer: { id: 'w1', login: null, name: 'Someone' }, emotes: [] });
+            on.deleted({ ids: ['m-1'] });
+            return { close() {} };
+        } };
+        const relay = createChatRelay({ config: load({}), events: { enqueue: async (e) => { events.push(e); } }, drivers: { owncast: driver }, log: silent });
+        relay.sync([{ session_id: `ses_${U('1')}`, stream_id: `std_${U('2')}`, destination_id: d.id, platform: 'owncast', room: saved.channel_ref }]);
+        relay.stopAll();
+        await relay.flush();
+        assert.deepStrictEqual([...new Set(events.map((e) => e.event_type))].sort(), ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status']);
+        for (const e of events) {
+            assert.strictEqual(e.payload.room, want, `${e.event_type} carries the whole room at ${n}`);
+            assert.ok(schemaOf[e.event_type](e.payload), `${e.event_type} at ${n}: ${JSON.stringify(schemaOf[e.event_type].errors)}`);
+        }
+        // The other platforms keep their 64.
+        if (n > 64) {
+            const status = events.find((e) => e.event_type === 'openre.chat.status');
+            assert.strictEqual(schemaOf['openre.chat.status']({ ...status.payload, platform: 'twitch' }), false, `a ${n}-long Twitch room is refused`);
+        }
+    }
+    // 201 as typed, or more than 200 once saved (a name in other letters grows as punycode): refused, never cut.
+    const grows = `https://${Array(8).fill('ü'.repeat(20)).join('.')}.org`;
+    assert.ok(grows.length <= 200 && new URL(grows).origin.length > 200);
+    for (const bad of [addressOf(201), grows]) {
+        await assert.rejects(rt.store.outputs.updateDestination(d.id, { channel_ref: bad }), /channel_ref for owncast is the web address/, `${bad.length}`);
+    }
+    assert.strictEqual((await rt.store.outputs.getDestination(d.id)).channel_ref, addressOf(200), 'the saved address is untouched');
+});
+
 t('an Owncast chat is read: one sign-up, lines and hidden lines as events, a drop read again with the same user', async () => {
     const owncast = await fakeOwncast();
     const events = [];
