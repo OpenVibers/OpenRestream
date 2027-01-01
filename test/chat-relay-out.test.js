@@ -186,7 +186,7 @@ t('the Twitch and Kick writers speak each platform\'s API; a refusal is plain wo
     answers.push(res(200, { data: [{ message_id: '', is_sent: false, drop_reason: { code: 'automod', message: 'Your message is being checked by mods' } }] }));
     await assert.rejects(w.twitch.write({}, 'x', a), { message: 'Twitch did not post the line (Your message is being checked by mods).' });
     answers.push(res(401, {}));
-    await assert.rejects(w.twitch.write({}, 'x', a), (err) => !err.message.includes('tok_secret') && /Connect Twitch again/.test(err.message));
+    await assert.rejects(w.twitch.write({}, 'x', a), (err) => !err.message.includes('tok_secret') && /Connect Twitch again/.test(err.message) && err.signInGone === true);
     answers.push(res(204, null));
     assert.strictEqual(await w.twitch.remove({}, 'm1', a), true);
     assert.strictEqual(calls[3].url, 'http://twitch.fake/helix/moderation/chat?broadcaster_id=99&moderator_id=12&message_id=m1');

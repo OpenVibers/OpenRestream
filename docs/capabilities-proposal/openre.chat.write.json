@@ -1,0 +1,20 @@
+{
+  "id": "openre.chat.write",
+  "version": "1.0",
+  "owner": "openre",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Write in the outside chats of a person's live stream as their connected accounts: OpenVibe.Chat passes the lines it cleared to go out and the lines OpenVibe deleted; an app writes its own line in each platform's chat and learns per platform whether it was sent (with the platform's id) or held and why.",
+  "permissions": [
+    "openre:chat"
+  ],
+  "resourceConstraints": [
+    "owner"
+  ],
+  "quotaClass": "openre-write",
+  "events": [],
+  "implementedBy": [
+    "POST /api/v1/chat/lines",
+    "POST /api/v1/streams/:id/chat"
+  ]
+}

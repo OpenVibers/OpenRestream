@@ -81,6 +81,15 @@ test('the openre.stream vhost returns 404 for /metrics, before the catch-all', (
     assert.ok(metrics < catchAll, 'the metrics block comes before the catch-all');
 });
 
+test('Link\'s upload test may send 64 MB, passed on unbuffered, one at a time from an address', () => {
+    const [apex] = serverBlocks(live(conf)).filter((b) => /^\s*server_name\s+openre\.stream\s*;/m.test(b) && /proxy_pass http:\/\/127\.0\.0\.1:4500;/m.test(b));
+    const start = apex.search(/^\s*location = \/api\/v1\/own-workers\/upload-test \{/m);
+    assert.ok(start >= 0, 'an exact location (the server block allows 256k elsewhere)');
+    const block = apex.slice(start, apex.indexOf('}', start) + 1);
+    for (const d of ['client_max_body_size 64m', 'proxy_request_buffering off', 'proxy_http_version 1.1', 'limit_conn openre_upload_test_conn 1', 'proxy_pass http://127.0.0.1:4500']) assert.ok(has(block, d), d);
+    assert.ok(/^limit_conn_zone \$binary_remote_addr zone=openre_upload_test_conn:/m.test(live(conf)), 'its connection zone is declared');
+});
+
 test('an own machine\'s feed is proxied without buffering and with long reads, as /play/ is', () => {
     const [apex] = serverBlocks(live(conf)).filter((b) => /^\s*server_name\s+openre\.stream\s*;/m.test(b) && /proxy_pass http:\/\/127\.0\.0\.1:4500;/m.test(b));
     const start = apex.search(/^\s*location ~ \^\/api\/v1\/own-machine\/\[\^\/\]\+\/sessions\/\[\^\/\]\+\/feed\$ \{/m);

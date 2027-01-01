@@ -119,6 +119,8 @@ Services call with an OpenVibe.Network client-credentials token (audience `openv
 | `openre.output.read` | `GET /api/v1/streams/:id/destinations`, `GET /api/v1/sessions/:id/outputs`, `GET /api/v1/destinations/:id/logs`, `GET /api/v1/outputs/:id/logs` |
 | `openre.output.write` | `POST /api/v1/streams/:id/destinations`, `PATCH`/`DELETE /api/v1/destinations/:id`, `POST /api/v1/destinations/:id/test|start|stop` |
 | `openre.resource.read` | `GET /api/v1/resources`, `GET /api/v1/resources/:ovrn` (service tokens only, loopback; kind `openre.stream`) |
+| `openre.chat.write` (proposed) | `POST /api/v1/chat/lines {lines, deleted}` (services only: OpenVibe.Chat passes what it cleared, `may_go_out: true`, and what OpenVibe deleted, each `{id, stream_id}`, an id alone only from a service acting for no one; a line more than a minute old when the coordinator takes it is dropped; 202 with counts), `POST /api/v1/streams/:id/chat {text, as: 'streamer' or a name, to?: [twitch, kick, youtube]}` (each platform: `sent: true` with the platform's `id`, or `sent: false` with `why`; `sent: null` when no answer came in time) |
+| `openre.chat.read` (proposed) | `GET /api/v1/streams/:id/chat`: Server-Sent Events `line`, `deleted`, `status` of the stream's chats as the relay reads them, our own copies left out; the event `id` resumes (`Last-Event-ID`); at most 5 open per caller |
 
 The resource index pages active and disabled stream definitions for OpenVibe.Services. Streams are person-owned, so summaries have no project ID or OVRN; the single-resource route returns 404 for every name.
 
@@ -150,6 +152,8 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
 | `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
 | `openre.poll.started` / `openre.poll.result` | `poll` | a poll opened / ended with its final counts, in total and by platform (never who voted); only with `OPENRE_POLLS=on` |
+
+The chat routes need `OPENRE_CHAT_RELAY` (reading; writing needs it too, since the writers run in the relay) and `OPENRE_CHAT_RELAY_OUT` (writing) on; off, they answer 503 `openre.chat_off`. The API never talks to a platform's chat: it queues in `chat_out` (migration 0018) and the coordinator, which holds the writers, their limits and the lease, takes from there each tick; an app's line that no coordinator took within 3 s is given up and never sent late. `openre.chat.read`/`write` are not in openvibe-contracts yet, so a service is refused (`capability.unknown`) until that release; owners already use the stream routes. The stream page's Chat card shows each chat platform's destination (connected or not, lines a minute, last error) with its read and write switches.
 
 Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 

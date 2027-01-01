@@ -1,6 +1,7 @@
 'use strict';
 // The stream that never drops (OPENRE_HOLD), end to end with real ffmpeg: a source that dies without a proper end,
-// comes back with other settings on the same key, a proper end, and a hold that runs out. Two fake destinations
+// comes back with other settings on the same key, a proper end, a hold that runs out after the streamer's own time in
+// their colours, and a stream whose streamer chose no hold. Two fake destinations
 // measure timestamps and gaps: a reader of the session's loopback FLV (what Live and the outputs read), and a whole
 // restream chain — the output's own codec-copy ffmpeg pushing to an RTMP "platform" that writes what it gets.
 const assert = require('assert');
@@ -8,6 +9,7 @@ const http = require('http');
 const { spawn } = require('child_process');
 const { createRtmpIngest } = require('../workers/rtmp-ingest');
 const { flvParser } = require('../workers/hold-relay');
+const { holdOf } = require('../server/hold');
 const { rtmpCopyArgs } = require('../workers/restream/ffmpeg-args');
 const { runtime, freePort, waitFor, sleep, suite, hasFfmpeg, silent, outboxEnvelopes, OWNER } = require('./helpers');
 
@@ -97,17 +99,17 @@ t('setup: an RTMP ingest with the hold on and a stream', async () => {
         OPENRE_RTMP_INTERNAL_PORT_MIN: String(min), OPENRE_RTMP_INTERNAL_PORT_MAX: String(min + 20), OPENRE_WORKER_HEARTBEAT_MS: '250',
     } });
     assert.strictEqual(rt.config.hold.enabled, true);
-    assert.strictEqual(rt.config.hold.minutes, 5, 'five minutes to begin with');
     ingest = createRtmpIngest({ rt, log: silent, exit: () => {} });
     await ingest.start();
     ({ definition, key } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'Hold' }));
+    assert.strictEqual(holdOf(definition).minutes, 5, 'five minutes to begin with');
 });
 
-t('the switch is off by default, and OPENRE_HOLD_MINUTES=0 is off', async () => {
+t('the switch is off by default; how long is the stream\'s own', async () => {
     const { load } = require('../server/config');
     assert.strictEqual(load({}).hold.enabled, false);
-    assert.strictEqual(load({ OPENRE_HOLD: '1', OPENRE_HOLD_MINUTES: '0' }).hold.enabled, false);
-    assert.strictEqual(load({ OPENRE_HOLD: '1', OPENRE_HOLD_MINUTES: '15' }).hold.minutes, 15);
+    assert.strictEqual(load({ OPENRE_HOLD: '1' }).hold.enabled, true);
+    assert.strictEqual(load({ OPENRE_HOLD: '1' }).hold.minuteMs, 60000);
 });
 
 t('a source goes live; a reader and a copy restream to a platform get it', async () => {
@@ -193,8 +195,19 @@ t('a connection that hangs: the card after the stall, and a reconnect takes the 
     await waitFor(async () => (await rt.store.sessions.get(s.id)).state === 'ended', { what: 'ended', timeoutMs: 5000 });
 });
 
-t('after the chosen time a held session ends properly', async () => {
-    rt.config.hold.minutes = 0.03; // about 2 s
+/** The colour of the top left corner of the next picture at a session's loopback FLV: [r, g, b]. */
+async function corner(url) {
+    const g = run(['-hide_banner', '-loglevel', 'error', '-i', url, '-frames:v', '1', '-vf', 'crop=2:2:0:0,format=rgb24', '-f', 'rawvideo', 'pipe:1']);
+    const bufs = [];
+    g.stdout.on('data', (c) => bufs.push(c));
+    const { code } = await g.exited;
+    assert.strictEqual(code, 0, `the picture was read (${g.err})`);
+    return [...Buffer.concat(bufs).subarray(0, 3)];
+}
+
+t('after the streamer\'s own time a held session ends properly; the card was in their colours', async () => {
+    await rt.store.definitions.update(definition.id, { hold: { minutes: 2, background: '#ffeecc', text: '#112233' } });
+    rt.config.hold.minuteMs = 3000; // 2 "minutes" are 6 s here
     const p = source(`rtmp://127.0.0.1:${rtmpPort}/live/${key.key}`);
     const s = await waitFor(liveSession, { what: 'new session live', timeoutMs: 15000 });
     assert.notStrictEqual(s.id, sessionId);
@@ -202,10 +215,47 @@ t('after the chosen time a held session ends properly', async () => {
     const m = reader(`http://127.0.0.1:${ingest.endpoints().flvPort}/live/${s.id}.flv`);
     await waitFor(() => m.video().length > 5, { what: 'pictures' });
     p.kill('SIGKILL');
+    const killedAt = Date.now();
     await waitFor(() => ingest.holdState(s.id) === 'card', { what: 'the card', timeoutMs: 8000 });
-    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended after the hold', timeoutMs: 8000 });
+    const [r, g, b] = await corner(`http://127.0.0.1:${ingest.endpoints().flvPort}/live/${s.id}.flv`);
+    assert.ok(Math.abs(r - 0xff) < 16 && Math.abs(g - 0xee) < 16 && Math.abs(b - 0xcc) < 16, `the card is the streamer's #ffeecc (got ${r},${g},${b})`);
+    assert.strictEqual((await rt.store.sessions.get(s.id)).state, 'live', 'still held');
+    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended after the hold', timeoutMs: 10000 });
     assert.strictEqual(ended.end_reason, 'source_lost');
+    assert.ok(Date.now() - killedAt >= 5500, `held for the 2 chosen "minutes" (${Date.now() - killedAt} ms)`);
     await waitFor(() => m.ended, { what: 'reader ended' });
+});
+
+t('an encoder that stays connected and sends nothing: one hold time from the first loss, also when it leaves before the end', async () => {
+    await rt.store.definitions.update(definition.id, { hold: { minutes: 2 } });   // 6 s here
+    for (const leaves of [false, true]) {
+        const p = source(`rtmp://127.0.0.1:${rtmpPort}/live/${key.key}`);
+        const s = await waitFor(liveSession, { what: 'session live', timeoutMs: 15000 });
+        await waitFor(() => ingest.holdState(s.id) === 'source', { what: 'relay on the source', timeoutMs: 10000 });
+        p.kill('SIGSTOP');
+        await waitFor(() => ingest.holdState(s.id) === 'card', { what: 'the card after the stall', timeoutMs: 8000 });
+        const lostAt = Date.now();
+        if (leaves) { await sleep(4000); p.kill('SIGKILL'); }
+        const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended after the hold', timeoutMs: 12000 });
+        assert.strictEqual(ended.end_reason, 'source_lost');
+        const took = Date.now() - lostAt;
+        assert.ok(took >= 5000 && took < 8500, `one hold of 6 s from the loss, ${leaves ? 'the disconnect after 4 s does not start it again' : 'with the connection still open'} (${took} ms)`);
+        if (!leaves) p.kill('SIGKILL');
+        assert.strictEqual(ingest.holdState(s.id), null);
+    }
+});
+
+t('a streamer who chose no hold: a lost source ends the stream at once, with no card', async () => {
+    await rt.store.definitions.update(definition.id, { hold: { minutes: 0 } });
+    const p = source(`rtmp://127.0.0.1:${rtmpPort}/live/${key.key}`);
+    const s = await waitFor(liveSession, { what: 'session live', timeoutMs: 15000 });
+    const m = reader(`http://127.0.0.1:${ingest.endpoints().flvPort}/live/${s.id}.flv`);
+    await waitFor(() => m.video().length > 5, { what: 'pictures' });
+    assert.strictEqual(ingest.holdState(s.id), null, 'no relay for this stream');
+    p.kill('SIGKILL');
+    const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended at once', timeoutMs: 5000 });
+    assert.strictEqual(ended.end_reason, 'publisher_disconnected');
+    assert.ok(!(await outboxEnvelopes(rt.db)).some(e => e.event_type === 'openre.session.updated' && e.payload.source === 'lost' && e.payload.session_id === s.id), 'never told as lost');
 });
 
 t('teardown', async () => {

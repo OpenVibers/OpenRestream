@@ -6,7 +6,8 @@
  *   GET    /api/v1/streams                      openre.stream.read     list (owner, ?external_ref=live:managed_stream:12)
  *   POST   /api/v1/streams                      openre.stream.write    create → first ingest key, shown once
  *   GET    /api/v1/streams/:id                  openre.stream.read     definition + ingest URLs + key hints
- *   PATCH  /api/v1/streams/:id                  openre.stream.write
+ *   PATCH  /api/v1/streams/:id                  openre.stream.write    also hold: { minutes: 0|2|5|15|60, background,
+ *                                  text } (#rrggbb, null = ours): how long a lost source stays on the card, its colours
  *   DELETE /api/v1/streams/:id                  openre.stream.write    archive (refused while live)
  *   GET    /api/v1/streams/:id/keys             openre.stream.read     key metadata (never a key)
  *   POST   /api/v1/streams/:id/keys/rotate      openre.key.rotate      { grace_seconds, end_sessions } → new key, shown once
@@ -44,7 +45,7 @@
  *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
  *                                  destination is on. Ended like any session: POST /sessions/:id/end
- *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch and Kick: connected,
+ *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
  *   DELETE /api/v1/accounts/:platform           openre.stream.write    disconnect (OPENRE_ACCOUNTS; a service names
@@ -61,6 +62,12 @@
  *                                  what each connected platform took, the choices where it was unsure, and a connect
  *                                  link where the right is missing. The streamer, or a service naming the streamer;
  *                                  staff by themselves never (server/channel/info.js)
+ *   POST   /api/v1/chat/lines                   openre.chat.write      services (OpenVibe.Chat): { lines, deleted } what
+ *                                                                      Chat cleared to go out and what OpenVibe deleted
+ *                                                                      ([{ id, stream_id }]; an id alone: every stream)
+ *   POST   /api/v1/streams/:id/chat             openre.chat.write      { text, as: 'streamer' | a name, to?: [platform] }
+ *                                                                      → each platform: sent with its id, or held and why
+ *   GET    /api/v1/streams/:id/chat             openre.chat.read       SSE: line | deleted | status, id = resume point
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -68,10 +75,18 @@ const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
 const alwaysOn = require('../always-on');
+const { holdOf } = require('../hold');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
 const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
+const { createChatQueue } = require('../chat/queue');
+const { CHAT_PLATFORMS, WRITES } = require('../chat');
+const { placeName } = require('../chat/relay-out');
+
+const SSE_NAMES = { 'openre.chat.message': 'line', 'openre.chat.deleted': 'deleted', 'openre.chat.status': 'status' };
+const SSE_PER_CALLER = 5;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -105,6 +120,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
             mirror_to_live: d.mirror_to_live,
             record_to: d.record_to || null,
             where: d.run_where || 'server',
+            hold: holdOf(d),
             state: d.state,
             revision: d.revision,
             external_refs: d.external_refs,
@@ -235,7 +251,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         let updated = await store.definitions.update(d.id, {
             title: b.title, description: b.description, protocols: b.protocols, recording_mode: b.recording_mode,
             recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, mirror_to_live: linkNow ? undefined : b.mirror_to_live, state: b.state,
-            record_to: b.record_to, where: b.where,
+            record_to: b.record_to, where: b.where, hold: b.hold,
         });
         let live = null;
         if (linkNow) { live = await liveLink.link(await store.definitions.get(d.id)); updated = await store.definitions.get(d.id); }
@@ -598,6 +614,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
     }));
 
     // Connected accounts (server/accounts): for the person only, never a token.
+    const ACCOUNT_PLATFORMS = ['twitch', 'kick', 'youtube'];
     const accountsFor = (req, res) => {
         if (!config.accounts.enabled) { fail(req, res, 404, 'openre.not_found', 'connected accounts are off (OPENRE_ACCOUNTS)'); return null; }
         if (!req.caller.subject) { fail(req, res, 403, 'subject.missing', 'name the person (X-OV-Subject: usr_…)'); return null; }
@@ -607,7 +624,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const owner = accountsFor(req, res);
         if (!owner) return undefined;
         const mine = await store.accounts.list(owner);
-        return res.json({ accounts: ['twitch', 'kick'].map((platform) => ({
+        return res.json({ accounts: ACCOUNT_PLATFORMS.map((platform) => ({
             platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
             ...(mine.find((a) => a.platform === platform) || {}),
             connect_url: `${config.baseUrl}/accounts/${platform}/connect`,
@@ -616,7 +633,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {
         const owner = accountsFor(req, res);
         if (!owner) return undefined;
-        if (!['twitch', 'kick'].includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
+        if (!ACCOUNT_PLATFORMS.includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
         return res.json({ platform: req.params.platform, removed: await store.accounts.remove(owner, req.params.platform) });
     }));
 
@@ -685,6 +702,111 @@ function createV1Router({ rt, auth, liveLink = null }) {
         }
         if (!Object.keys(change).length) return fail(req, res, 400, 'validation.empty', 'name a title, a category or tags');
         return res.json({ ...(change.tags ? { tags: change.tags } : {}), ...(await channelInfo.set(d.owner_subject, change)) });
+    }));
+
+    // ── Chat of outside platforms (server/chat/; design "One system for every outside platform") ──
+    // The API never talks to a platform's chat itself: the coordinator holds the readers, the writers, their limits and
+    // the lease, and the two meet in the database (server/chat/queue.js).
+    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
+    const chatOff = (req, res, detail) => fail(req, res, 503, 'openre.chat_off', detail);
+    const WRITING_OFF = 'One chat everywhere is off on this server (OPENRE_CHAT_RELAY and OPENRE_CHAT_RELAY_OUT).';
+    // The writers live in the coordinator's relay, which runs only with OPENRE_CHAT_RELAY: without it nothing would take
+    // what is queued, and its text would wait in chat_out for ever.
+    const writing = () => config.chat.enabled && config.chat.relayOut;
+
+    // OpenVibe.Chat says what may go out (held, hidden, deleted and slurs never do); a person cannot post here.
+    router.post('/chat/lines', guard('openre.chat.write'), handle(async (req, res) => {
+        if (req.caller.kind !== 'service') return fail(req, res, 403, 'capability.denied', 'services only: OpenVibe.Chat says which lines may go out');
+        if (!writing()) return chatOff(req, res, WRITING_OFF);
+        const b = req.body || {};
+        const lines = Array.isArray(b.lines) ? b.lines : [];
+        const deleted = Array.isArray(b.deleted) ? b.deleted : [];
+        if (lines.length > 100 || deleted.length > 100) return fail(req, res, 400, 'openre.invalid_request', 'at most 100 lines and 100 deletions a request');
+        // A service acting for one person (X-OV-Subject) passes lines and deletions of that person's streams only.
+        const owners = new Map();
+        const ours = async (id) => {
+            if (!owners.has(id)) { const d = id ? await store.definitions.row(id) : null; owners.set(id, Boolean(d && d.state !== 'archived' && auth.canAccess(req.caller, d.owner_subject))); }
+            return owners.get(id);
+        };
+        const mine = [];
+        for (const l of lines) if (await ours(l && typeof l.stream_id === 'string' ? l.stream_id : '')) mine.push(l);
+        // A deletion is a line id, for every stream, or { id, stream_id }. An id alone deletes on every stream, so only
+        // a service acting for no one in particular (OpenVibe.Chat) may send one; anyone else names the stream.
+        const everywhere = !req.caller.subject;
+        const gone = [];
+        for (const x of deleted) {
+            if (typeof x === 'string') { if (everywhere) gone.push({ id: x, stream_id: null }); continue; }
+            if (x && typeof x === 'object' && typeof x.id === 'string' && typeof x.stream_id === 'string' && await ours(x.stream_id)) gone.push({ id: x.id, stream_id: x.stream_id });
+        }
+        const r = await chatQueue.cleared(mine, gone);
+        res.status(202).json({ ...r, ignored: r.ignored + lines.length - mine.length, ...(gone.length < deleted.length ? { deletions_ignored: deleted.length - gone.length } : {}) });
+    }));
+
+    // Written as the streamer's own accounts: only the owner, or a service naming the owner (X-OV-Subject); never staff.
+    router.post('/streams/:id/chat', guard('openre.chat.write'), handle(async (req, res) => {
+        if (!writing()) return chatOff(req, res, WRITING_OFF);
+        if (req.caller.kind === 'service' && !req.caller.subject) return fail(req, res, 400, 'openre.invalid_owner', 'name the streamer (X-OV-Subject)');
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        if (d.owner_subject !== req.caller.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no such stream definition');
+        const b = req.body || {};
+        const text = typeof b.text === 'string' ? b.text.replace(/\s+/g, ' ').trim() : '';
+        if (!text || [...text].length > 500) return fail(req, res, 400, 'openre.invalid_request', 'text: 1 to 500 characters');
+        const name = typeof b.as === 'string' ? b.as.replace(/\s+/g, ' ').trim() : '';
+        const as = b.as === undefined || name === 'streamer' ? 'streamer' : name && [...name].length <= 25 ? name : null;
+        if (!as) return fail(req, res, 400, 'openre.invalid_request', "as: 'streamer' (the text as it is) or a name of 1 to 25 characters");
+        const to = b.to === undefined ? null : Array.isArray(b.to) && b.to.length && b.to.every((p) => CHAT_PLATFORMS.includes(p)) ? [...new Set(b.to)] : undefined;
+        if (to === undefined) return fail(req, res, 400, 'openre.invalid_request', `to: a list of ${CHAT_PLATFORMS.join(', ')}`);
+        if (!(await store.sessions.openFor(d.id)).some((s) => s.state === 'live')) return fail(req, res, 409, 'openre.session_not_live', 'the stream is not live: its chats are written only while it is');
+        const dests = (await store.outputs.destinations(d.id)).filter((x) => CHAT_PLATFORMS.includes(x.platform) && (!to || to.includes(x.platform)));
+        const place = (x) => ({ platform: x.platform, destination_id: x.id });
+        const why = (x) => (!WRITES.includes(x.platform) ? `OpenVibe cannot write in ${placeName(x.platform)} chat yet.`
+            : !x.enabled ? 'This destination is off.' : !x.channel_ref ? 'No channel: add the channel name to this destination.'
+                : !x.chat_write ? 'Writing is off for this destination: switch it on in the stream\'s chat settings.' : null);
+        const writable = dests.filter((x) => !why(x));
+        let answers = [];
+        if (writable.length) {
+            const r = await chatQueue.say({ stream_id: d.id, text, as, to: writable.map((x) => x.platform) });
+            const got = new Map((r.answers || []).map((a) => [a.destination_id, a]));
+            const none = r.state === 'no_answer' ? { sent: null, why: 'No answer in time: the line may be there or not.' }
+                : { sent: false, why: r.state === 'not_taken' ? 'Nothing writes chats right now, so the line was not sent.' : 'Not ready yet: try again in a few seconds.' };
+            answers = writable.map((x) => got.get(x.id) || { ...place(x), ...none });
+        }
+        res.json({ stream_id: d.id, platforms: [...answers, ...dests.filter((x) => why(x)).map((x) => ({ ...place(x), sent: false, why: why(x) }))] });
+    }));
+
+    // The relay's lines for an app, live (Server-Sent Events). Our own copies coming back are left out.
+    const listening = new Map();
+    router.get('/streams/:id/chat', guard('openre.chat.read'), handle(async (req, res) => {
+        if (!config.chat.enabled) return chatOff(req, res, 'This server does not read chats (OPENRE_CHAT_RELAY).');
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        const who = auth.actorOf(req.caller) || 'someone';
+        if ((listening.get(who) || 0) >= SSE_PER_CALLER) return fail(req, res, 429, 'rate_limited', `at most ${SSE_PER_CALLER} chat streams open at once`);
+        const resume = Number(req.get('Last-Event-ID'));
+        let cursor = Number.isSafeInteger(resume) && resume > 0 ? resume : await chatQueue.newest();
+        listening.set(who, (listening.get(who) || 0) + 1);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
+        res.write('retry: 3000\n\n');
+        let open = true;
+        const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+        req.on('close', () => {
+            open = false;
+            clearInterval(ping);
+            listening.set(who, listening.get(who) - 1);
+            if (!listening.get(who)) listening.delete(who);
+        });
+        while (open) {
+            let page = { events: [], cursor, full: false };
+            try { page = await chatQueue.feed(d.id, cursor); } catch { /* the database is away for a moment: try again */ }
+            for (const e of page.events) {
+                const payload = { ...e.payload };
+                delete payload.echo;
+                res.write(`id: ${e.id}\nevent: ${SSE_NAMES[e.type]}\ndata: ${JSON.stringify(payload)}\n\n`);
+            }
+            cursor = page.cursor;
+            if (!page.full) await sleep(config.chat.feedPollMs);
+        }
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {

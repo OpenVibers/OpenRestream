@@ -27,7 +27,8 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
   relay), `rtmp-ingest.js`, `restream-worker.js`, `jsmpeg.js`, `webrtc.js` (WHIP + mediasoup SFU),
-  `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default).
+  `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default; how long, off, 2, 5, 15 or 60 minutes, and
+  the card's colours are each stream's own, `server/hold.js`, set on the stream page or `PATCH /api/v1/streams/:id` `hold`).
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
@@ -72,9 +73,22 @@ A stop or an end whose event cannot go out (outbox down) still does its part onc
 written); the event stays on the raid and goes again every 5 s (six times) or with the next `DELETE`, never redoing the rest.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
+Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch, Kick and YouTube, connected once with
+the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`,
+`youtube.force-ssl`; `for=read` asks YouTube for `youtube.readonly` only; the channel id is who on YouTube), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
-as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+as `accounts.forDestination` (the owner's own channel only), and a writer's 401 marks that sign-in "connect again" at once
+(`accounts.refused`); the YouTube reader uses `accounts.forReading` (official liveChat API, else the public page);
+`scripts/accounts-from-live.js` brings Live's over, YouTube too (dry run, counts only).
+The stream key comes by itself (`server/accounts/stream-keys.js`, `OPENRE_ACCOUNT_KEYS`, off by default, needs
+`OPENRE_ACCOUNTS`): at go-live a Twitch, Kick or YouTube destination with no key typed gets the owner's connected
+account's (`video` right, `accounts.forStreamKey`; Twitch Helix streams/key, Kick its own channel, YouTube
+`liveStreams.list`, and with `youtube.force-ssl` a stream made where there is none plus a broadcast bound to it that
+starts and stops by itself, private/unlisted/public as the stream's playback). The coordinator starts it and waits for
+none of it; `outputs.keyFromAccount` seals it like a typed key (`stream_key_from: account`), never over a typed one,
+fetched again each go-live; what the connection does not allow is `stream_key_note` on the destination, in plain words,
+tried again after 5 minutes. `canSend` counts such a place until it said why not at this go-live.
 One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
 `PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
 `channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;
@@ -87,6 +101,9 @@ chat_message:manage), in their own channel only; the person is the accounts the 
 elsewhere is only a suggestion; the answer lists each platform (done, or why not) and the undo. The streamer, or a
 service naming them (`openre.chat.moderate`, a proposal until openvibe-contracts has it); staff alone never. With the
 moderate right `forDestination` may delete our copies (`can_delete`).
+The chat API (`server/chat/queue.js`, table `chat_out`): the API queues Chat's cleared lines and deletions and apps'
+lines, the coordinator passes them to `relay-out` each tick and writes each chat's status to `chat_status` for the
+stream page; `GET /api/v1/streams/:id/chat` (SSE) reads the relay's `openre.chat.*` outbox rows of that stream.
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating
@@ -130,6 +147,11 @@ an output of it; `404` otherwise. The pull ends with the session, when the machi
 runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
 pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
+Each heartbeat `destination` carries its `shape` (`ffmpeg-args.js` `shapeOf`: picture, crop, size, fps, bitrates and
+encoder preset from its quality preset and overrides, what our server encodes for it) and, when its `server_url` is empty,
+the platform's usual server from the catalogue (its own nearest-server name, else its first; null if it has none).
+Link's upload test (`POST /api/v1/own-workers/upload-test`, anon, same switch): any bytes, at most 64 MB, `204` once all
+are read, nothing kept; four at once in this process, 30 s each; nginx passes it unbuffered, one at a time per address.
 
 **The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
 room, limits and measurements; places in the person's order; pins; what runs now; the time) → for each place a device,
