@@ -36,7 +36,9 @@ const { createSignaling } = require('./webrtc/signaling');
 const { createThumbnailer } = require('./thumbnails');
 const { rtpInputArgs } = require('./restream/ffmpeg-args');
 const { createMediaClient } = require('../server/media-client');
+const { holdOf } = require('../server/hold');
 const { createLiveFeeds } = require('./webrtc/live-feed');
+const { createRtpHold } = require('./webrtc/rtp-hold');
 
 const WHIP_KEY_RE = /^\/whip\/([^/]+)\/?$/;
 const WHIP_SESSION_RE = /^\/whip\/session\/([0-9a-f]{16,})\/?$/;
@@ -183,6 +185,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             if (sess.thumbTimer) clearInterval(sess.thumbTimer);
             for (const e of sess.egress.values()) { for (const tid of e.transportIds) { try { sfu.closePlainConsumer(sess.sessionId, tid); } catch { /* gone */ } } }
             sess.egress.clear();
+            if (sess.relay) sess.relay.close();
             sfu.closeSession(sess.sessionId);
             await store.sessions.finish(sess.sessionId, { reason, actor: actor() });
             log.log(`[webrtc] session ${sess.sessionId} ended (${reason})`);
@@ -458,17 +461,90 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
 
     // vport and aport: the pulling side's RTP ports (RTCP on the next). Either may be left out: an audio-only tap (12-05:
     // Live's AI listener transcribing a robot's speech) asks for aport alone and needs no camera.
-    async function openEgress(sess, { vport, aport }) {
+    // With the hold (sess.relay), the consumers send to the relay's ports for this output, and the relay on to its ffmpeg.
+    async function openEgress(sess, { vport, aport }, handle) {
         const videoProducer = vport ? sfu.findProducerByKind(sess.sessionId, 'video') : null;
         if (vport && !videoProducer) return { error: 'no video producer yet' };
         const audioProducer = aport ? sfu.findProducerByKind(sess.sessionId, 'audio') : null;
         if (!vport && !audioProducer) return { error: 'no audio producer yet' };
-        const video = videoProducer ? await sfu.createPlainConsumer(sess.sessionId, videoProducer.id, { remoteIp: '127.0.0.1', remotePort: vport, remoteRtcpPort: vport + 1 }) : null;
-        let audio = null;
-        if (audioProducer) audio = await sfu.createPlainConsumer(sess.sessionId, audioProducer.id, { remoteIp: '127.0.0.1', remotePort: aport, remoteRtcpPort: aport + 1 });
-        const transportIds = [...(video ? [video.transportId] : []), ...(audio ? [audio.transportId] : [])];
-        const sdp = sdpTool.buildEgressSdp({ video: video ? { ...video, port: vport } : null, audio: audio ? { ...audio, port: aport } : null });
-        return { sdp, transports: transportIds, video, audio };
+        const to = sess.relay
+            ? await sess.relay.open(handle, { video: videoProducer ? vport : 0, audio: audioProducer ? aport : 0 })
+            : { video: { port: vport, rtcpPort: vport + 1 }, audio: { port: aport, rtcpPort: aport + 1 } };
+        try {
+            const { video, audio } = await consumeTo(sess, to, { video: videoProducer, audio: audioProducer }, handle);
+            const transportIds = [...(video ? [video.transportId] : []), ...(audio ? [audio.transportId] : [])];
+            const sdp = sdpTool.buildEgressSdp({ video: video ? { ...video, port: vport } : null, audio: audio ? { ...audio, port: aport } : null });
+            return { sdp, transports: transportIds, video, audio, relayed: sess.relay ? to : null };
+        } catch (err) {
+            if (sess.relay) sess.relay.remove(handle);
+            throw err;
+        }
+    }
+
+    /** One plain consumer a kind, sending to `to[kind]` (an output's ffmpeg, or the relay in front of it). */
+    async function consumeTo(sess, to, producers, handle) {
+        const out = { video: null, audio: null };
+        try {
+            for (const kind of ['video', 'audio']) {
+                if (!producers[kind] || !to[kind]) continue;
+                out[kind] = await sfu.createPlainConsumer(sess.sessionId, producers[kind].id, { remoteIp: '127.0.0.1', remotePort: to[kind].port, remoteRtcpPort: to[kind].rtcpPort });
+                if (sess.relay) sess.relay.describe(handle, kind, out[kind]);
+            }
+        } catch (err) {
+            for (const c of Object.values(out)) if (c) { try { sfu.closePlainConsumer(sess.sessionId, c.transportId); } catch { /* gone */ } }
+            throw err;
+        }
+        return out;
+    }
+
+    /**
+     * A held session's source is back from a new sender (new producers): every output's relay gets consumers of the new
+     * ones, the old consumers closed, so each output goes on with the same ffmpeg (the relay keeps its SSRC and numbers).
+     */
+    async function refeed(sess) {
+        const producers = { video: sfu.findProducerByKind(sess.sessionId, 'video'), audio: sfu.findProducerByKind(sess.sessionId, 'audio') };
+        for (const [handle, e] of [...sess.egress]) {
+            if (!e.relayed || sess.ended) continue;
+            for (const tid of e.transportIds) { try { sfu.closePlainConsumer(sess.sessionId, tid); } catch { /* gone */ } }
+            try {
+                const c = await consumeTo(sess, e.relayed, producers, handle);
+                e.transportIds = Object.values(c).filter(Boolean).map((x) => x.transportId);
+            } catch (err) { e.transportIds = []; log.warn(`[webrtc] session ${sess.sessionId}: an output's new consumer failed: ${err.message}`); }
+        }
+    }
+
+    /**
+     * The hold (config.hold, the stream's own minutes and colours): a session whose source stopped without an end stays
+     * live on the card for the stream's minutes, then ends 'source_lost'. An end asked for (end_requested) ends at once.
+     */
+    function withHold(sess, definition) {
+        const hold = config.hold.enabled ? holdOf(definition) : null;
+        if (sess.relay) { if (hold) sess.hold = hold; return; }   // a comeback: the choice read again, the same relay
+        if (!hold || hold.minutes <= 0) return;
+        sess.hold = hold;
+        sess.relay = createRtpHold({ sessionId: sess.sessionId, config, log, ...(spawnImpl ? { spawnImpl } : {}),
+            look: () => ({ background: sess.hold.background, text: sess.hold.text }), askKeyframe: () => sfu.requestEgressKeyframes(sess.sessionId),
+            onSource: () => safe(sourceBack(sess), 'hold comeback') });
+    }
+
+    async function sourceLost(sess) {
+        if (!sess.relay || sess.held || sess.ended) return;
+        const minutes = sess.hold.minutes;
+        if (minutes <= 0) return await endSession(sess.sessionId, 'feed_stopped');   // switched off since it came back
+        sess.held = { since: Date.now(), timer: timer(sess, () => safe(endSession(sess.sessionId, 'source_lost'), 'hold end'), minutes * config.hold.minuteMs) };
+        sess.relay.lost();
+        log.log(`[webrtc] session ${sess.sessionId}: source lost, held for ${minutes} min`);
+        await store.sessions.setSourceLost(sess.sessionId, true);
+    }
+
+    async function sourceBack(sess) {
+        if (!sess.held || sess.ended) return;   // once: the relay (its first packet) and the feed's watch (its bytes) both say so
+        clearTimeout(sess.held.timer);
+        sess.timers.delete(sess.held.timer);
+        sess.held = null;
+        sess.relay.back();
+        log.log(`[webrtc] session ${sess.sessionId}: source is back`);
+        await store.sessions.setSourceLost(sess.sessionId, false);
     }
 
     function handleEgressHttp(req, res) {
@@ -499,10 +575,11 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
                 if (!port(vport) && !port(aport)) return json(400, { error: 'vport or aport required' });
                 if ((vport && !port(vport)) || (aport && !port(aport))) return json(400, { error: 'ports must be 1024-65534' });
                 try {
-                    const r = await openEgress(sess, { vport, aport });
-                    if (r.error) return json(404, { error: r.error });
                     const handle = crypto.randomBytes(8).toString('hex');
-                    sess.egress.set(handle, { transportIds: r.transports, at: Date.now() });
+                    const r = await openEgress(sess, { vport, aport }, handle);
+                    if (r.error) return json(404, { error: r.error });
+                    if (sess.ended) { if (sess.relay) sess.relay.remove(handle); return json(404, { error: 'session_not_found' }); }
+                    sess.egress.set(handle, { transportIds: r.transports, at: Date.now(), relayed: r.relayed });
                     return json(200, { handle, sdp: r.sdp, transports: r.transports });
                 } catch (err) { return json(502, { error: err.message }); }
             }
@@ -512,6 +589,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
                 const handle = del[2];
                 const e = sess.egress.get(handle);
                 if (e) { for (const tid of e.transportIds) { try { sfu.closePlainConsumer(sess.sessionId, tid); } catch { /* gone */ } } sess.egress.delete(handle); }
+                if (sess.relay) sess.relay.remove(handle);
                 return json(200, { ok: true });
             }
             return json(404, { error: 'not_found' });
@@ -598,7 +676,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
 
     const feeds = createLiveFeeds({
         store, config, sfu, log, fetchImpl,
-        worker: { me: () => runtime.me, sessions, admitDefinition, goLive, endSession, endSessionRecord, startThumbnails, timer, safe },
+        worker: { me: () => runtime.me, sessions, admitDefinition, goLive, endSession, endSessionRecord, startThumbnails, timer, safe, withHold, sourceLost, sourceBack, refeed },
     });
 
     // A session with no producers left after having been live is over (its encoder disconnected).
@@ -657,6 +735,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     return {
         start, runtime, sfu, endpoints: () => endpoints,
         sessions: () => [...sessions.values()],
+        holdState: (sessionId) => { const s = sessions.get(sessionId); return s && s.relay ? s.relay.state() : null; },
         drain: async (reason) => await runtime.drainNow(reason),
         close: closeAll,
     };

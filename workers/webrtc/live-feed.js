@@ -16,6 +16,11 @@
  *                (a restarted Live: the plane kept sending, nothing changes here).
  *   live         when its first RTP arrives. Ends when none has come for OPENRE_WEBRTC_MEDIA_STALL_MS (the stream
  *                stopped), when Live ends the session (POST /api/v1/sessions/:id/end), or when no destination is on.
+ *   hold         with OPENRE_HOLD and the stream's own minutes (server/hold.js), a feed with no RTP for
+ *                OPENRE_HOLD_STALL_MS is a lost source instead: its outputs get the card (workers/webrtc/rtp-hold.js)
+ *                for those minutes, then it ends 'source_lost'. Live announcing a new sender for the stream meanwhile
+ *                (new SSRCs, or a new Live stream of it) is the comeback: new ports, the same session, 201 resumed.
+ *                An end asked for still ends at once; another codec ends the held session and starts a new one.
  *   handOver()   this generation drains: each feed's session ends ('feed_handover') and the newest generation takes
  *                the same feed and asks Live to send it to its own ports (PUT <Live>/internal/openre/feeds/<stream id>).
  */
@@ -27,7 +32,8 @@ const LIVE_ID = /^[1-9][0-9]{0,19}$/;
 
 /**
  * worker: the WebRTC worker's own parts { me(), sessions, admitDefinition(definition), goLive(sess),
- * endSession(id, reason), endSessionRecord(sess, reason), startThumbnails(sess), timer(sess, fn, ms), safe(p, what) }.
+ * endSession(id, reason), endSessionRecord(sess, reason), startThumbnails(sess), timer(sess, fn, ms), safe(p, what),
+ * withHold(sess, definition), sourceLost(sess), sourceBack(sess), refeed(sess) } (the hold: workers/webrtc.js).
  */
 function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl = globalThis.fetch, retryMs = [500, 1000, 2000, 4000] }) {
     const tokens = config.oauth && config.oauth.clientSecret
@@ -59,7 +65,16 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
 
     async function takeOne(feed, kinds) {
         for (const s of worker.sessions.values()) {
-            if (s.feed && !s.ended && s.definitionId === feed.definition_id && s.feed.live_stream_id === feed.live_stream_id) return { status: 200, body: answer(s) };
+            if (!s.feed || s.ended || s.definitionId !== feed.definition_id) continue;
+            const same = s.feed.live_stream_id === feed.live_stream_id;
+            if (!s.relay) { if (same) return { status: 200, body: answer(s) }; continue; }
+            // With the hold, the stream (not Live's stream id) is the session: a new Live stream of it is a comeback too.
+            const sender = newSender(s.feed, feed, kinds) || (same ? null : 'same codecs');
+            if (!sender) return { status: 200, body: answer(s) };
+            if (sender === 'same codecs') return await resume(s, feed, kinds);
+            // Another codec than the outputs decode: they must start again, so the held session ends and a new one begins.
+            await worker.endSession(s.sessionId, 'source_changed');
+            break;
         }
         const definition = await store.definitions.get(feed.definition_id);
         if (!definition || definition.state !== 'active') return { status: 404, body: { error: 'stream_disabled' } };
@@ -77,7 +92,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
             for (const kind of kinds) {
                 const p = await sfu.createPlainProducer(sess.sessionId, kind, feed.codecs[kind]);
                 sess.producers.add(p.producerId);
-                sess.feed.ports[kind] = { ip: '127.0.0.1', port: p.port, rtcpPort: p.rtcpPort, transport: p.transport };
+                sess.feed.ports[kind] = { ip: '127.0.0.1', port: p.port, rtcpPort: p.rtcpPort, transport: p.transport, producerId: p.producerId };
             }
         } catch (err) {
             if (sess.ended) return ended(sess);
@@ -87,6 +102,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         // Ended while its transports were made (Live ended it, its last destination went off): the SFU made the
         // session's router again for them, and nothing would close it; Live gets no ports of a session that is over.
         if (sess.ended) return ended(sess);
+        worker.withHold(sess, definition);
         watch(sess);
         worker.startThumbnails(sess);
         log.log(`[webrtc] Live feed of stream ${feed.live_stream_id} → session ${sess.sessionId} (${kinds.join('+')})`);
@@ -94,15 +110,61 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         return { status: 201, body: answer(sess) };
     }
 
+    /**
+     * Whether Live announces a new sender for a session that has one: null (the same announce again: a retry, a restarted
+     * Live whose plane kept sending), 'same codecs' (new consumers on Live's side, as after a studio's comeback) or
+     * 'other codecs'.
+     */
+    function newSender(had, feed, kinds) {
+        const mime = (c) => String((c && c.codecs && c.codecs[0] && c.codecs[0].mimeType) || '').toLowerCase();
+        const ssrc = (c) => (c && c.encodings && c.encodings[0] && c.encodings[0].ssrc) || null;
+        const before = KINDS.filter(k => had.ports[k]);
+        if (before.join() === kinds.join() && kinds.every(k => ssrc(had.codecs[k]) === ssrc(feed.codecs[k]) && mime(had.codecs[k]) === mime(feed.codecs[k]))) return null;
+        return kinds.every(k => !had.codecs[k] || mime(had.codecs[k]) === mime(feed.codecs[k])) ? 'same codecs' : 'other codecs';
+    }
+
+    /**
+     * A comeback in the same session (the hold is on for it): a new transport and producer a kind for the new sender
+     * (a feed's transport learns its sender from the first packet and keeps it), every output moved over to them by the
+     * relay, the old ones closed. Live gets the new ports, 201 with resumed: true.
+     */
+    async function resume(sess, feed, kinds) {
+        const ports = {};
+        try {
+            for (const kind of kinds) {
+                const p = await sfu.createPlainProducer(sess.sessionId, kind, feed.codecs[kind]);
+                ports[kind] = { ip: '127.0.0.1', port: p.port, rtcpPort: p.rtcpPort, transport: p.transport, producerId: p.producerId };
+            }
+        } catch (err) {
+            for (const p of Object.values(ports)) sfu.closeFeedTransport(sess.sessionId, p.transport.id);
+            return { status: 400, body: { error: `the RTP parameters were refused: ${err.message}` } };
+        }
+        if (sess.ended) return ended(sess);
+        // The stream's own choice again, as each time a source connects (its minutes and colours may have changed).
+        const definition = await store.definitions.get(feed.definition_id);
+        if (definition) worker.withHold(sess, definition);
+        if (sess.ended) return ended(sess);
+        const old = Object.values(sess.feed.ports);
+        for (const p of Object.values(ports)) sess.producers.add(p.producerId);
+        Object.assign(sess.feed, { live_slot_id: feed.live_slot_id, live_stream_id: feed.live_stream_id, codecs: feed.codecs, ports, seen: 0 });
+        for (const p of old) { sess.producers.delete(p.producerId); sfu.closeFeedTransport(sess.sessionId, p.transport.id); }
+        await worker.refeed(sess);
+        if (sess.ended) return ended(sess);   // ended while its outputs were moved over: Live gets no ports of it
+        log.log(`[webrtc] Live feed of stream ${feed.live_stream_id}: a new sender for session ${sess.sessionId}, which goes on (${kinds.join('+')})`);
+        return { status: 201, body: { ...answer(sess), resumed: true } };
+    }
+
     function ended(sess) {
         try { sfu.closeSession(sess.sessionId); } catch { /* gone */ }
         return { status: 409, body: { error: 'feed_ended', reason: sess.endReason || null } };
     }
 
-    /** Live on the first RTP; over when none came for mediaStallMs. */
+    /**
+     * Live on the first RTP; over when none came for mediaStallMs. With the hold (sess.relay) a live feed with no RTP for
+     * config.hold.stallMs is a lost source instead: the card, the stream's own minutes; RTP again is its comeback.
+     */
     function watch(sess) {
         const stallMs = Math.max(1000, Number(config.webrtc.mediaStallMs) || 20000);
-        let last = 0;
         let quietSince = Date.now();
         const check = async () => {
             if (sess.ended) return;
@@ -110,11 +172,18 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
             for (const p of Object.values(sess.feed.ports)) {
                 try { for (const s of await p.transport.getStats()) bytes += Number(s.rtpBytesReceived ?? s.bytesReceived ?? 0); } catch { /* closed: the session's end follows */ }
             }
-            if (bytes > last) { last = bytes; quietSince = Date.now(); await worker.goLive(sess); } else if (Date.now() - quietSince >= stallMs) {
+            if (bytes > (sess.feed.seen || 0)) {
+                sess.feed.seen = bytes;
+                quietSince = Date.now();
+                if (sess.held) await worker.sourceBack(sess);
+                await worker.goLive(sess);
+            } else if (sess.relay && sess.live) {
+                if (!sess.held && Date.now() - quietSince >= Math.max(500, Number(config.hold.stallMs) || 3000)) await worker.sourceLost(sess);
+            } else if (Date.now() - quietSince >= stallMs) {
                 log.log(`[webrtc] Live feed ${sess.sessionId}: no RTP for ${Math.round(stallMs / 1000)} s; ending it`);
                 return worker.safe(worker.endSession(sess.sessionId, 'feed_stopped'), 'feed stall end');
             }
-            worker.timer(sess, check, sess.live ? Math.min(2000, Math.floor(stallMs / 4)) : FIRST_RTP_POLL_MS);
+            worker.timer(sess, () => worker.safe(check(), 'feed watch'), !sess.live ? FIRST_RTP_POLL_MS : sess.relay ? 250 : Math.min(2000, Math.floor(stallMs / 4)));
         };
         worker.timer(sess, check, FIRST_RTP_POLL_MS);
     }
@@ -192,7 +261,8 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
 
     async function handOverNow() {
         const me = worker.me();
-        const feeds = [...worker.sessions.values()].filter(s => s.feed && !s.ended);
+        // A held feed stays here (Live sends nothing to hand over) until it is back or its time is over.
+        const feeds = [...worker.sessions.values()].filter(s => s.feed && !s.ended && !s.held);
         if (!feeds.length) return;
         const next = await store.workers.newestReady('webrtc');
         const port = next && me && next.id !== me.id && next.generation > me.generation && next.endpoints && next.endpoints.egressPort;
@@ -211,7 +281,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         }
     }
 
-    const feedCount = () => [...worker.sessions.values()].filter(s => s.feed && !s.ended).length;
+    const feedCount = () => [...worker.sessions.values()].filter(s => s.feed && !s.ended && !s.held).length;
     return { take, checkDestinations, handOver, pending: () => handing, feedCount };
 }
 

@@ -103,7 +103,7 @@ function load(env = process.env) {
             maxPublishersPerWorker: int(env.OPENRE_RTMP_MAX_PUBLISHERS, 64),
         },
 
-        // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
+        // ── The stream that never drops (RTMP: workers/hold-relay.js; Live's one feed: workers/webrtc/rtp-hold.js) ──
         // Off by default. On: a source that stops without a proper end keeps every reader connected to a
         // "Back in a moment" card for as long as the streamer chose for the stream (server/hold.js: off, 2, 5, 15
         // or 60 minutes, 5 to begin with), in their colours, and a reconnect with the stream's key goes on in the

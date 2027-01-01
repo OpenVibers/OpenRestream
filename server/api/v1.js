@@ -44,7 +44,10 @@
  *                                  a running Live stream { live_slot_id, live_stream_id, codecs: { video?, audio? } }
  *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
- *                                  destination is on. Ended like any session: POST /sessions/:id/end
+ *                                  destination is on. Ended like any session: POST /sessions/:id/end. With the hold
+ *                                  (OPENRE_HOLD), a feed that stops without an end keeps its session on the card for
+ *                                  the stream's minutes, and an announce from a new sender (a studio back) goes on in
+ *                                  it: 201 { feed: { …, resumed: true } } with new ports.
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch and Kick: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
@@ -569,7 +572,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (!(await store.outputs.canSend(d.id))) {
             return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
         }
-        const w = await store.workers.newestReady('webrtc');
+        // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
+        // anything else to the newest.
+        const open = (await store.sessions.openFor(d.id)).find(s => s.protocol === 'webrtc' && s.worker_id);
+        const holder = open && await store.workers.get(open.worker_id);
+        const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;
         if (!port) return fail(req, res, 503, 'openre.worker_unavailable', 'no WebRTC worker is ready');
         const pick = (p) => ({ mid: p.mid, codecs: p.codecs, headerExtensions: p.headerExtensions || [], encodings: p.encodings, rtcp: p.rtcp });

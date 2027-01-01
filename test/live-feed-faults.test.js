@@ -143,7 +143,7 @@ function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 } } 
         goLive: async () => {},
         endSession: async (id, reason) => { const s = sessions.get(id); if (s) { s.ended = true; sessions.delete(id); } ended.push([id, reason]); },
         endSessionRecord: async (s, reason) => w.endSession(s.sessionId, reason),
-        startThumbnails() {}, timer() {},
+        startThumbnails() {}, timer() {}, withHold() {},
         safe: (p) => { pending.push(Promise.resolve(p)); return p; },
     };
     const store = {
