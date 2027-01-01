@@ -32,7 +32,10 @@
     "openre.output.failed",
     "openre.recording.requested",
     "openre.recording.failed",
-    "openre.key.rotated"
+    "openre.key.rotated",
+    "openre.chat.message",
+    "openre.chat.deleted",
+    "openre.chat.status"
   ],
   "eventsConsumed": [],
   "namespacesOwned": [

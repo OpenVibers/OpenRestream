@@ -10,10 +10,12 @@ const { suite, ROOT } = require('./helpers');
 
 const t = suite('proposals');
 const dir = path.join(ROOT, 'docs', 'capabilities-proposal');
+// Capability files only: docs/capabilities-proposal/events/ holds the proposed event payload schemas.
+const capabilityFiles = () => fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'service-manifest-proposal.json'), 'utf8'));
 
 t('every capability proposal validates against capabilities.capability@1 and has three segments', () => {
-    for (const f of fs.readdirSync(dir)) {
+    for (const f of capabilityFiles()) {
         const cap = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
         const v = contracts.validate('capabilities.capability@1', cap);
         assert.ok(v.valid, `${f}: ${JSON.stringify(v.errors)}`);
@@ -29,8 +31,14 @@ t('the service manifest proposal validates and lists exactly the guarded capabil
     const code = fs.readFileSync(path.join(ROOT, 'server', 'api', 'v1.js'), 'utf8');
     const guarded = [...new Set([...code.matchAll(/guard\('([a-z.]+)'\)/g)].map(m => m[1]))].sort();
     assert.deepStrictEqual(guarded, [...manifest.capabilities].sort());
-    assert.deepStrictEqual(fs.readdirSync(dir).map(f => f.replace(/\.json$/, '')).sort(), guarded);
+    assert.deepStrictEqual(capabilityFiles().map(f => f.replace(/\.json$/, '')).sort(), guarded);
     assert.deepStrictEqual([...manifest.eventsProduced].sort(), Object.values(TYPES).sort());
+});
+
+t('every chat event OpenRestream emits has a proposed payload schema', () => {
+    const chat = Object.values(TYPES).filter((type) => type.startsWith('openre.chat.')).sort();
+    assert.deepStrictEqual(chat, ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'events')).sort(), chat.map((type) => `${type}.v1.json`));
 });
 
 t('the active resource capability names both guarded index routes', () => {

@@ -204,6 +204,20 @@ function load(env = process.env) {
             intervalMs: int(env.EVENTS_RELAY_INTERVAL_MS, 1000),
         },
 
+        // ── Chat of outside platforms (server/chat/relay.js) ────
+        // Off until Live's own relay is switched off for the same channels (design: one system, step ORRELAY),
+        // so a line is never relayed twice. On: the coordinator reads the chat of every destination whose owner
+        // switched chat_read on, and sends each line to OpenVibe.Events.
+        chat: {
+            enabled: bool(env.OPENRE_CHAT_RELAY, false),
+            // Live's backoff: 5 s, ×1.5 each failure, at most 60 s.
+            reconnectBaseMs: int(env.OPENRE_CHAT_RECONNECT_BASE_MS, 5000),
+            reconnectMaxMs: int(env.OPENRE_CHAT_RECONNECT_MAX_MS, 60000),
+            // Lines per destination per minute sent on; the rest are counted as held back (a raid must not flood
+            // the outbox).
+            maxLinesPerMinute: int(env.OPENRE_CHAT_MAX_LINES_PER_MINUTE, 600),
+        },
+
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
             url: trim(env.MEDIA_URL || 'http://127.0.0.1:4100'),

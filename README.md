@@ -146,6 +146,11 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.recording.requested` | `recording` | Media accepted the recording request (Media app + VOD id) |
 | `openre.recording.failed` | `recording` | a recording could not start (e.g. `recording is not available for jsmpeg`) |
 | `openre.key.rotated` | `stream` | new key id + hint, retired key ids, grace end |
+| `openre.chat.message` | `chat_line` | a line of a destination's Twitch chat (writer, badges, emotes, reply, born on); only with `OPENRE_CHAT_RELAY=on` and the destination's `chat_read` on |
+| `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
+| `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
+
+Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 
 ## Playback
 

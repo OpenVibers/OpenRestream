@@ -14,12 +14,14 @@
  *                    the newest ready restream generation
  *   6. keys          grace periods that ended become revocations
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
- * The event relay (outbox → OpenVibe.Events) runs in this process too.
+ * The event relay (outbox → OpenVibe.Events) runs in this process too, and so does the chat relay (server/chat/relay.js,
+ * OPENRE_CHAT_RELAY): it reads the chats of the live sessions' destinations while this coordinator holds the lease, and
+ * lets them all go when it loses the lease or stops, so only one process ever reads a chat.
  */
 const { KINDS } = require('./store/workers');
 const { assertNotDrill } = require('./config');
 
-function createCoordinator({ rt, media, lineage = null, log = console, holder = `coordinator:${process.pid}` }) {
+function createCoordinator({ rt, media, lineage = null, chat = null, log = console, holder = `coordinator:${process.pid}` }) {
     const { db, store, config, clock } = rt;
     assertNotDrill(config, 'The session coordinator');
     const now = () => clock.now();
@@ -34,8 +36,12 @@ function createCoordinator({ rt, media, lineage = null, log = console, holder = 
     const stats = { ticks: 0, lastTickAt: null, lastError: null, holdsLease: false };
 
     async function takeLease() {
-        const ok = (await lease.take.run({ holder, exp: now() + config.workers.leaseMs, now: now() })).changes > 0;
+        const exp = now() + config.workers.leaseMs;
+        const ok = (await lease.take.run({ holder, exp, now: now() })).changes > 0;
         stats.holdsLease = ok;
+        // The chat relay writes nothing once this lease could have passed to another coordinator (a tick that hangs on
+        // Media or the database must not leave two processes sending the same lines).
+        if (ok && chat) chat.hold(exp);
         return ok;
     }
 
@@ -93,8 +99,12 @@ function createCoordinator({ rt, media, lineage = null, log = console, holder = 
         if (ticking) return ticking;
         ticking = (async () => {
             try {
-                if (!await takeLease()) return { skipped: 'lease held by another coordinator' };
+                if (!await takeLease()) {
+                    if (chat) chat.stopAll();
+                    return { skipped: 'lease held by another coordinator' };
+                }
                 const out = await syncTick();
+                if (chat) chat.sync(await store.outputs.chatTargets());
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;
@@ -123,10 +133,11 @@ function createCoordinator({ rt, media, lineage = null, log = console, holder = 
             running = false;
             clearTimeout(timer);
             if (ticking) await ticking.catch(() => {});
+            if (chat) { chat.stopAll(); await chat.flush(); }
             await rt.events.stop();
             await lease.release.run(holder);
         },
-        stats: () => ({ ...stats, lineage: lineage ? lineage.stats() : null }),
+        stats: () => ({ ...stats, lineage: lineage ? lineage.stats() : null, chat: chat ? chat.status() : null }),
     };
 }
 
