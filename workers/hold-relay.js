@@ -51,15 +51,21 @@ const isAudioHeader = (t) => t.type === AUDIO && (t.data[0] >> 4) === 10 && t.da
 const isKeyframe = (t) => t.type === VIDEO && (t.data[0] >> 4) === 1 && !isVideoHeader(t);
 const isEndOfSequence = (t) => t.type === VIDEO && (t.data[0] & 0x0f) === 7 && t.data[1] === 2;
 
-/** The card encoder's arguments: the source's size, rate and sound, a few hundred kbit/s of a still picture. */
-function cardArgs({ width, height, fps, sampleRate, channels }) {
+/**
+ * The card encoder's arguments: the source's size, rate and sound, a few hundred kbit/s of a still picture, in the
+ * streamer's colours (server/hold.js; each #rrggbb, checked when it was saved, and checked again here).
+ */
+function cardArgs({ width, height, fps, sampleRate, channels, background, text: ink }) {
+    const colour = (c, d) => (/^#[0-9a-f]{6}$/.test(String(c)) ? `0x${String(c).slice(1)}` : d);
+    const bg = colour(background, '0x1d2433');
+    const fg = colour(ink, '0xf3f4f6');
     const w = width > 0 ? width + (width % 2) : 1280;
     const h = height > 0 ? height + (height % 2) : 720;
     const r = fps > 0 && fps <= 120 ? Math.round(fps) : 30;
     const ar = [8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000].includes(sampleRate) ? sampleRate : 48000;
-    const text = "drawtext=text='Back in a moment':fontcolor=0xf3f4f6:fontsize=h/12:x=(w-tw)/2:y=h/2-th,"
-        + "drawtext=text='%{eif\\:t/60\\:d\\:2}\\:%{eif\\:mod(t\\,60)\\:d\\:2}':fontcolor=0xf3f4f6@0.7:fontsize=h/18:x=(w-tw)/2:y=h/2+th";
-    return ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `color=c=0x1d2433:s=${w}x${h}:r=${r}`,
+    const text = `drawtext=text='Back in a moment':fontcolor=${fg}:fontsize=h/12:x=(w-tw)/2:y=h/2-th,`
+        + `drawtext=text='%{eif\\:t/60\\:d\\:2}\\:%{eif\\:mod(t\\,60)\\:d\\:2}':fontcolor=${fg}@0.7:fontsize=h/18:x=(w-tw)/2:y=h/2+th`;
+    return ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:r=${r}`,
         '-re', '-f', 'lavfi', '-i', `anullsrc=r=${ar}:cl=${channels === 1 ? 'mono' : 'stereo'}`, '-vf', text,
         '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', String(r), '-pix_fmt', 'yuv420p',
         '-b:v', '300k', '-maxrate', '300k', '-bufsize', '600k', '-c:a', 'aac', '-b:a', '64k', '-ar', String(ar), '-ac', channels === 1 ? '1' : '2',
@@ -69,7 +75,8 @@ function cardArgs({ width, height, fps, sampleRate, channels }) {
 /**
  * createHoldRelay({ sessionId, rawUrl, params, config, log, spawnImpl, now }) -> { attach, subscribe, state, close }
  * rawUrl: node-media-server's own FLV of the publisher; attach() (again after a reconnect) starts reading it.
- * params(): the source's last known { width, height, fps, sampleRate, channels } for the card.
+ * params(): the source's last known { width, height, fps, sampleRate, channels } for the card, with the streamer's
+ * { background, text } colours.
  */
 function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now }) {
     const subs = new Set(); // { res, started }
