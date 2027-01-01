@@ -130,7 +130,8 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 // gets its output at the next tick, and nothing else of the stream waits for it.
                 if (keys) keys.sync(await store.outputs.keyTargets());
                 if (chat) chat.sync(await store.outputs.chatTargets());
-                if (chat && chat.out) chat.out.sync(await store.outputs.chatWriteTargets());
+                // Chat places (server/chat/places.js) switched on are written beside the destinations.
+                if (chat && chat.out) chat.out.sync([...await store.outputs.chatWriteTargets(), ...await store.chatPlaces.targets()]);
                 // Everybody plays: polls whose time is up end (final counts as openre.poll.result); the rest count votes.
                 if (config.polls.enabled) out.pollsEnded = await store.polls.endDue();
                 if (chat && chat.votes) chat.votes.sync(await store.polls.open());

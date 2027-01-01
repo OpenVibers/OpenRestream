@@ -14,7 +14,7 @@ const pkg = require('../package.json');
 const SESSION_FLV_RE = /^(ses_[0-9A-HJKMNP-TV-Z]{26})\.flv$/;
 const PROTOCOL_WORKERS = Object.freeze({ rtmp: 'rtmp-ingest', jsmpeg: 'jsmpeg', webrtc: 'webrtc' });
 
-function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers }) {
+function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, chatPlaceRequest }) {
     const { config, store, events, db } = rt;
     const app = express();
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
@@ -193,6 +193,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers }
     // own servers, so never through fetchImpl: through openvibe-shared/egress (server/live-post/web.js).
     const livePost = config.livePost.enabled ? livePostDrivers || require('./live-post').createDrivers({ config, store }) : null;
     if (livePost) app.use('/api/v1', require('./api/live-post').createLivePostRouter({ rt, auth, drivers: livePost }));
+    // Chat places (server/chat/places.js): a Discord channel or a Telegram group the one chat writes in too; off with it.
+    app.use('/api/v1', require('./api/chat-places').createChatPlacesRouter({ rt, auth, request: chatPlaceRequest }));
     // Everybody plays (server/polls.js): off until OPENRE_POLLS is on.
     app.use('/api/v1', require('./api/polls').createPollsRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
