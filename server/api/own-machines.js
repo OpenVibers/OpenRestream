@@ -12,7 +12,8 @@
  *   GET  /api/v1/own-machine/:id/sessions/:session/feed the one feed of a live session this machine carries (video/x-flv)
  *   POST /api/v1/own-machine/:id/outputs/:output/report { epoch, state?, last_error?, progress? } → { applied }
  *   POST /api/v1/own-machine/:id/stop                   the machine says stop: its outputs go back (new epoch)
- *   GET  /api/v1/own-machines                           the person's machines and what each carries (openre.output.read)
+ *   GET  /api/v1/own-machines                           the person's machines and what each carries, and where each
+ *                                                       place of their where: own streams runs now (openre.output.read)
  *   POST /api/v1/own-workers/upload-test                Link's upload test: any bytes, at most 64 MB → 204, nothing kept
  *
  * An output runs in one place at a time: the coordinator gives it a new holder (and a new epoch) only after the old
@@ -65,10 +66,37 @@ function createFeeds() {
     };
 }
 
+/**
+ * What each machine was told to stop at its last answered heartbeat, with the epoch it was told. Link 0.98.0 stops such
+ * an output before it asks again but reports 'stopped' only for the epoch it held, and a session's end raised that
+ * epoch; so at the machine's next heartbeat we close the row ourselves. One entry a machine that was told a stop, the
+ * outputs of one answer only; a machine that never asks again is forgotten after a lease. An API restart forgets it all,
+ * which costs one more heartbeat.
+ */
+function createToldStop(leaseMs) {
+    const byMachine = new Map();
+    return {
+        /** The stops told at this machine's previous heartbeat (forgotten here), or an empty list. */
+        take(machineId) {
+            const told = byMachine.get(machineId);
+            byMachine.delete(machineId);
+            return told ? told.outputs : [];
+        },
+        /** The stops told in this heartbeat's answer; older machines' entries are let go. */
+        told(machineId, outputs, now) {
+            for (const [id, t] of byMachine) if (now - t.at > leaseMs) byMachine.delete(id);
+            if (outputs.length) byMachine.set(machineId, { at: now, outputs });
+        },
+        forget(machineId) { byMachine.delete(machineId); },
+        size: () => byMachine.size,
+    };
+}
+
 function createOwnMachinesRouter({ rt, auth }) {
     const { store, config, clock } = rt;
     const router = express.Router();
     const feeds = createFeeds();
+    const toldStop = createToldStop(config.workers.leaseMs);
     const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
     const fail = (req, res, status, code, detail) => problems.sendProblem(res, status, code, { detail, ctx: req.ov });
     const handle = (fn) => async (req, res, next) => {
@@ -146,6 +174,7 @@ function createOwnMachinesRouter({ rt, auth }) {
             for (const old of await store.workers.ofLink(req.caller.link)) {
                 if (await store.workers.stop(old.id, 'signed_in_again')) await store.outputs.release(old.id);
                 feeds.endMachine(old.id);
+                toldStop.forget(old.id);
             }
             return await store.workers.registerOwn({
                 owner: req.caller.subject, link: req.caller.link, sealKey: b.seal_key,
@@ -160,6 +189,11 @@ function createOwnMachinesRouter({ rt, auth }) {
         if (!w) return;
         const now = await store.workers.heartbeat(w.id);
         if (!now || now.state !== 'ready') return fail(req, res, 404, 'openre.machine_not_found', 'this machine was let go; sign in again');
+        // What this machine was told to stop last time has stopped by now (Link stops an output before it asks again):
+        // closed here, only while it is still this machine's at that epoch. Never in the heartbeat that told it.
+        for (const o of toldStop.take(w.id)) {
+            await store.outputs.report(o.id, { state: 'stopped', ended_at: clock.now() }, { workerId: w.id, outputEpoch: o.epoch });
+        }
         const outputs = [];
         for (const o of await store.outputs.ownFor(w.id, w.owner_subject)) {
             const at = (field) => `${w.id}/${o.id}/${o.delivery_epoch}/${field}`;
@@ -191,6 +225,7 @@ function createOwnMachinesRouter({ rt, auth }) {
                 feed: `/api/v1/own-machine/${w.id}/sessions/${o.session_id}/feed`,
             });
         }
+        toldStop.told(w.id, outputs.filter((o) => o.desired === 'stop').map((o) => ({ id: o.id, epoch: o.epoch })), clock.now());
         res.set('Cache-Control', 'no-store').json({ machine: machine(now), outputs });
     }));
 
@@ -226,6 +261,7 @@ function createOwnMachinesRouter({ rt, auth }) {
             if (await store.workers.stop(w.id, 'machine_stop')) await store.outputs.release(w.id);
         });
         feeds.endMachine(w.id);
+        toldStop.forget(w.id);
         res.status(204).end();
     }));
 
@@ -293,10 +329,15 @@ function createOwnMachinesRouter({ rt, auth }) {
     router.get('/own-machines', switchedOn, auth.guard('openre.output.read'), handle(async (req, res) => {
         const owner = req.caller.subject;
         if (!owner) return fail(req, res, 400, 'openre.invalid_owner', 'name the person (X-OV-Subject)');
-        res.json({ machines: (await store.workers.ofOwner(owner)).map((w) => ({ ...machine(w), feeds: feeds.count(w.id) })) });
+        // Where each place runs now: 'own' (a machine of the person) or 'server' (OpenVibe's server took over).
+        const places = (await store.outputs.placesOf(owner)).map((o) => ({
+            id: o.id, stream_id: o.stream_id, session_id: o.session_id, destination_id: o.destination_id, state: o.state,
+            runs_on: o.runs_on, taken_over: o.taken_over, machine: o.runs_on === 'own' && o.worker ? o.worker.id : null,
+        }));
+        res.json({ machines: (await store.workers.ofOwner(owner)).map((w) => ({ ...machine(w), feeds: feeds.count(w.id) })), places });
     }));
 
     return router;
 }
 
-module.exports = { createOwnMachinesRouter };
+module.exports = { createOwnMachinesRouter, createToldStop };

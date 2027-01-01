@@ -169,11 +169,19 @@ cookie; cookies are SameSite=Lax.
 **A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
 machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
 `on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
-with `where: own` has its outputs given only to that person's ready machines (the least loaded first), never to our
-server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
+with `where: own` has its outputs given to that person's ready machines (the least loaded first), and has no
+OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
-its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
+its outputs with a new epoch; an older epoch's report changes nothing. If the machine goes away, OpenVibe's server takes
+over (the stream's `own_fallback`, on by default, migration 0024; off: the places wait for a machine): a place with no
+worker that waited `OPENRE_OWN_TAKEOVER_MS` (10 s) since it became pending, with none of the owner's machines ready, goes
+to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write), at most
+OPENRE_MAX_DESTINATIONS places of a session in the order of the places. Such a place (`taken_at`) stays on our server until
+the session ends; new places and the next session go to the machine again. Each output, and `places` in `GET
+/api/v1/own-machines`, says where it runs now (`runs_on`: `own` or `server`, `taken_over`). A place told `stop` in one
+answered heartbeat is closed (`stopped`, under that machine and epoch) at the machine's next heartbeat, as Link 0.98.0
+reports a stop only for the epoch it held (kept per machine in the API's memory, one answer each). One Link is one machine: signing in again ends its
 earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/own-machine/:id/sessions/:session/feed`, the same
 token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
 an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease

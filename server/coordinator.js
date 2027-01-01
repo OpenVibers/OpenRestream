@@ -11,7 +11,8 @@
  *   4. generations   per kind, every ready worker older than the newest ready generation drains
  *                    (deadline = now + drainMaxMs). New sessions then only reach the newest one.
  *   5. outputs       live sessions get their auto-start outputs; pending outputs are assigned to
- *                    the newest ready restream generation, or (where: own) to one of the owner's machines
+ *                    the newest ready restream generation, or (where: own) to one of the owner's machines; with
+ *                    none of them ready for OPENRE_OWN_TAKEOVER_MS, our server takes over (own_fallback on)
  *   6. keys          grace periods that ended become revocations; with OPENRE_ACCOUNT_KEYS a destination with no
  *                    key typed gets its connected account's (server/accounts/stream-keys.js, not waited for)
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
@@ -108,6 +109,8 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
         if (restream) out.outputsAssigned = await store.outputs.assignPending(restream);
         // Outputs of streams with where: own go to their owner's own machines only (OpenVibe.Link, kind restream-own).
         out.outputsAssigned += await store.outputs.assignOwn((owner) => store.workers.ownReady(owner));
+        // The machine went away (own_fallback on): after OPENRE_OWN_TAKEOVER_MS our server takes the waiting places over.
+        if (restream && config.outputs.ownMachines) out.outputsTakenOver = await store.outputs.takeOver(restream);
         await store.outputs.stopOrphans();
         // 6. keys
         out.keysRevoked = await store.definitions.expireGraceKeys();

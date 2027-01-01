@@ -210,6 +210,9 @@ function load(env = process.env) {
             maxPerOwnStream: int(env.OPENRE_OWN_MAX_DESTINATIONS, 500),
             // Own machines (OpenVibe.Link, worker kind restream-own): off until switched on.
             ownMachines: bool(env.OPENRE_OWN_MACHINES, false),
+            // A where: own stream with own_fallback on: how long a place waits, with none of the owner's machines ready,
+            // before OpenVibe's server takes it over (at most maxPerStream places of a session).
+            ownTakeoverMs: int(env.OPENRE_OWN_TAKEOVER_MS, 10000),
             // SSRF: destinations may not point at loopback/private/link-local addresses unless
             // this is on (tests; a LAN restream box). Checked on write and again before ffmpeg.
             allowPrivateHosts: bool(env.OPENRE_DEST_ALLOW_PRIVATE, false),

@@ -24,6 +24,10 @@ const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'fa
 const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
 const KEY_PLATFORMS = "('twitch', 'kick', 'youtube')";
+// An output row's stream's where ('server' or 'own'), read with the row so it can say where it runs now.
+const RUN_WHERE = `(SELECT sd.run_where FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id WHERE s.id = o.session_id)`;
+// None of the stream's owner's machines is ready (sd: the stream; @fresh: the oldest heartbeat still counted).
+const NO_MACHINE = `NOT EXISTS (SELECT 1 FROM workers w WHERE w.kind = 'restream-own' AND w.owner_subject = sd.owner_subject AND w.state = 'ready' AND w.heartbeat_at >= @fresh)`;
 // A chat's room when the destination names no channel: the owner's connected account's own (YouTube: the channel id;
 // Kick: the channel's slug, its name with "-" for "_"; Twitch: the login). A channel_ref that is set always wins.
 const CHAT_FROM = `ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
@@ -41,19 +45,28 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         destsOf: db.prepare('SELECT * FROM destinations WHERE definition_id = ? ORDER BY created_at'),
         countOf: db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?'),
         deleteDest: db.prepare('DELETE FROM destinations WHERE id = ?'),
-        getOut: db.prepare('SELECT * FROM outputs WHERE id = ?'),
+        getOut: db.prepare(`SELECT o.*, ${RUN_WHERE} AS run_where FROM outputs o WHERE o.id = ?`),
         lockOut: db.prepare('SELECT * FROM outputs WHERE id = ? FOR UPDATE'),
         outBySessionDest: db.prepare('SELECT * FROM outputs WHERE session_id = ? AND destination_id = ?'),
-        outsOfSession: db.prepare('SELECT * FROM outputs WHERE session_id = ? ORDER BY created_at'),
+        outsOfSession: db.prepare(`SELECT o.*, ${RUN_WHERE} AS run_where FROM outputs o WHERE o.session_id = ? ORDER BY o.created_at`),
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
             VALUES (?, ?, ?, 'run', 'pending', ?, ?)`),
         pendingUnassigned: db.prepare(`SELECT o.* FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
             JOIN stream_definitions sd ON sd.id = s.definition_id
-            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'server' ORDER BY o.created_at`),
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND (sd.run_where = 'server' OR o.taken_at IS NOT NULL)
+            ORDER BY o.created_at`),
         // Outputs of streams that run on their owner's own machine wait for one of that person's machines.
         pendingOwn: db.prepare(`SELECT o.id, sd.owner_subject FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
             JOIN stream_definitions sd ON sd.id = s.definition_id
-            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'own' ORDER BY o.created_at`),
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'own' AND o.taken_at IS NULL
+            ORDER BY o.created_at`),
+        // Waiting places of where: own streams with own_fallback on, with no machine of their owner ready: each session's
+        // in the order of its places.
+        waitingForTakeover: db.prepare(`SELECT o.id, o.session_id, o.updated_at FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
+            JOIN destinations d ON d.id = o.destination_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND o.taken_at IS NULL AND s.state = 'live'
+              AND sd.run_where = 'own' AND sd.own_fallback = 1 AND ${NO_MACHINE}
+            ORDER BY o.session_id, d.created_at, d.id`),
         // What one machine carries: its open outputs, and only those of streams its own person owns.
         ownFor: db.prepare(`SELECT o.*, s.state AS session_state FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
             JOIN stream_definitions sd ON sd.id = s.definition_id
@@ -63,7 +76,18 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         assignOwn: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, updated_at = @now
             WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND EXISTS (
                 SELECT 1 FROM workers w JOIN ingest_sessions s ON s.id = outputs.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
-                WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')`),
+                WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')
+                AND taken_at IS NULL`),
+        // To our server, when the machine went away: still no worker, waited long enough, still no machine of the owner
+        // ready and the stream still wants it, all in the one statement.
+        takeOver: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, taken_at = @now, updated_at = @now
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND taken_at IS NULL AND updated_at <= @since AND EXISTS (
+                SELECT 1 FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id
+                WHERE s.id = outputs.session_id AND s.state = 'live' AND sd.run_where = 'own' AND sd.own_fallback = 1 AND ${NO_MACHINE})`),
+        // What runs where for one person: the open places of their where: own streams' live sessions.
+        placesOf: db.prepare(`SELECT o.*, s.definition_id AS stream_id, sd.run_where FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id JOIN destinations d ON d.id = o.destination_id
+            WHERE sd.owner_subject = ? AND sd.run_where = 'own' AND s.state = 'live' AND o.state IN ${OPEN} ORDER BY s.id, d.created_at, d.id`),
         forWorker: db.prepare(`SELECT * FROM outputs WHERE worker_id = ? AND state IN ${OPEN}`),
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
@@ -340,6 +364,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             desired: o.desired,
             state: o.state,
             worker: o.worker_id ? { id: o.worker_id, generation: o.worker_generation } : null,
+            // Where this place runs now: on the owner's own machine, or on OpenVibe's server (a where: server stream, or
+            // one whose machine went away and our server took over).
+            runs_on: o.run_where === 'own' && o.taken_at == null ? 'own' : 'server',
+            taken_over: o.taken_at != null,
             restart_attempts: o.restart_attempts,
             max_restart_attempts: config.outputs.maxRestarts,
             next_restart_at: o.next_restart_at ? new Date(o.next_restart_at).toISOString() : null,
@@ -477,6 +505,40 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     }
 
     /**
+     * Coordinator: our server takes over (own_fallback on) the places of a where: own stream that waited takeoverMs with
+     * none of the owner's machines ready, the first maxPerStream of each session in the order of its places. Only a row
+     * with no worker is given (the same shape as every assignment), so one holder at a time stays true; a machine that
+     * comes back finds its old epoch gone. What our server took stays there until the session ends (assignPending gives
+     * it again if our worker lets it go); the rest, and new places, wait for the machine.
+     */
+    async function takeOver(worker) {
+        let n = 0;
+        const fresh = now() - config.workers.leaseMs;
+        const since = now() - config.outputs.ownTakeoverMs;
+        const sessions = new Map();
+        for (const o of await q.waitingForTakeover.all({ fresh })) {
+            if (Number(o.updated_at) > since) continue;
+            if (!sessions.has(o.session_id)) sessions.set(o.session_id, []);
+            sessions.get(o.session_id).push(o);
+        }
+        for (const [sessionId, rows] of sessions) {
+            // The count and the gifts in one SERIALIZABLE transaction: two coordinators cannot both fill the last place.
+            n += await db.tx(async () => {
+                let room = config.outputs.maxPerStream - Number((await db.prepare('SELECT COUNT(*) AS n FROM outputs WHERE session_id = ? AND taken_at IS NOT NULL').get(sessionId)).n);
+                let given = 0;
+                for (const o of rows) {
+                    if (room <= 0) break;
+                    if (!(await q.takeOver.run({ w: worker.id, g: worker.generation, now: now(), since, fresh, id: o.id })).changes) continue;
+                    room--;
+                    given++;
+                }
+                return given;
+            });
+        }
+        return n;
+    }
+
+    /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
      * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
      * the same worker. Lock the row through the check, update, and any resulting event.
@@ -559,6 +621,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         stopDestination,
         assignPending,
         assignOwn,
+        takeOver,
+        /** The open places of a person's where: own streams, each with where it runs now. */
+        placesOf: async (owner) => (await q.placesOf.all(owner)).map((o) => ({ ...publicOutput(o), stream_id: o.stream_id })),
         ownFor: async (workerId, owner) => await q.ownFor.all(workerId, owner),
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
