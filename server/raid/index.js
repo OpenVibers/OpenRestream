@@ -4,10 +4,12 @@
  * and everybody goes there together when it ends. OPENRE_RAID, off by default; one raid a stream at a time.
  *
  *   start(definition, { to: { place, channel, name }, from_name, countdown_s }, by)
- *       the plan (server/raid/plan.js); Twitch's own raid is asked for now, so Twitch shows its own countdown too;
+ *       the plan (server/raid/plan.js); Twitch's own raid is asked for now, so Twitch shows its own countdown too
+ *       (Twitch's raid goes by itself 90 s after it is asked for, so a longer countdown asks 90 s before its end);
  *       openre.raid.counting goes out first: Live shows the countdown to OpenVibe's viewers, the target sees who
  *       comes and from where
- *   stop(definition, by)   during the countdown: nobody goes, Twitch's raid is taken back, openre.raid.stopped
+ *   stop(definition, by)   during the countdown: nobody goes, Twitch's raid is taken back (every raid asked for, also
+ *                          one whose answer failed), openre.raid.stopped
  *   current(id)            the raid of a stream (kept ten minutes after it ended), or null
  *
  * When the countdown ends, and never sooner by this clock: openre.raid.go (Live moves the viewers who saw the
@@ -29,6 +31,8 @@ const COUNT_MAX_MS = 120_000;
 const KEEP_MS = 10 * 60_000;
 const RETRY_MS = 5_000;
 const RETRIES = 6;
+// Twitch's own raid goes by itself this long after it was asked for: a longer countdown asks for it this long before its end.
+const TWITCH_RAID_MS = 90_000;
 
 const later = (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return () => clearTimeout(t); };
 
@@ -107,15 +111,10 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
             from_name: String(input.from_name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || null,
             started_at: at, go_at: at + ms, ended_at: null, rooms: Object.fromEntries(dests.map((x) => [x.id, x.channel_ref])),
             places: planRaid({ target: to, destinations: dests, writers, rights }), cancel: null, unsent: null, tries: 0,
+            raidAs, cancelAsk: null,
         };
-        for (const p of r.places.filter((q) => q.does === 'raid')) {
-            try {
-                await writers.twitch.raid(to.channel, raidAs[p.destination_id]);
-            } catch (err) {
-                p.error = err.message;
-                p.does = p.text ? 'line' : 'nothing';
-            }
-        }
+        const askAt = r.go_at - TWITCH_RAID_MS;
+        if (askAt <= at) await askTwitch(r, false);
         try {
             await emit(TYPES.raidCounting, r, by);
         } catch (err) {
@@ -125,7 +124,29 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
         }
         raids.set(d.id, r);
         r.cancel = schedule(() => go(r).catch((err) => log.warn(`[raid] ${r.id}: ${err && err.message}`)), ms);
+        if (askAt > at) r.cancelAsk = schedule(() => askTwitch(r, true).catch((err) => log.warn(`[raid] ${r.id}: ${err && err.message}`)), askAt - at);
         return show(r);
+    }
+
+    // Twitch's own raid, for each place that raids. Asked for later (`later`), the account is looked up again then; a
+    // raid asked for counts as started even when its answer failed (Twitch may have started it), so a stop takes it back.
+    async function askTwitch(r, later) {
+        for (const p of r.places.filter((q) => q.does === 'raid' && !q.asked)) {
+            if (r.state !== 'counting') return;
+            try {
+                const a = later ? await accounts.forDestination(targetFor(r, p), 'raid') : r.raidAs[p.destination_id];
+                if (!a) throw new Error('Twitch is not connected for raids any more.');
+                if (r.state !== 'counting') return;
+                r.raidAs[p.destination_id] = a;
+                p.asked = true;
+                await writers.twitch.raid(r.to.channel, a);
+            } catch (err) {
+                p.error = err.message;
+                p.does = p.text ? 'line' : 'nothing';
+            }
+            // Stopped while Twitch was asked: its raid is taken back now.
+            if (p.asked && r.state === 'stopped') await untwitch(r, [p]);
+        }
     }
 
     async function stop(d, by = null) {
@@ -136,6 +157,7 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
         r.state = 'stopped';
         r.ended_at = now();
         if (r.cancel) r.cancel();
+        if (r.cancelAsk) r.cancelAsk();
         try {
             await announce(r, TYPES.raidStopped, by);
         } finally {
@@ -145,10 +167,12 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
         return show(r);
     }
 
-    async function untwitch(r) {
-        for (const p of r.places.filter((q) => q.does === 'raid')) {
-            const a = await accounts.forDestination(targetFor(r, p), 'raid').catch(() => null);
-            if (a) await writers.twitch.unraid(a).catch((err) => { p.error = err.message; });
+    // Each raid asked for is taken back, with the account it was asked as when the lookup fails or finds none now.
+    async function untwitch(r, list = r.places.filter((q) => q.asked)) {
+        for (const p of list) {
+            const a = (await accounts.forDestination(targetFor(r, p), 'raid').catch(() => null)) || r.raidAs[p.destination_id];
+            if (!a) { p.error = 'Twitch\'s raid could not be taken back: stop it on Twitch.'; continue; }
+            await writers.twitch.unraid(a).catch((err) => { p.error = `Twitch's raid could not be taken back: ${err.message}`; });
         }
     }
 
@@ -188,4 +212,4 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
     return { start, stop, go: async (id) => (raids.get(id) ? await go(raids.get(id)) : null), current: (id) => { prune(); return show(raids.get(id)) || null; } };
 }
 
-module.exports = { createRaids, COUNT_MIN_MS, COUNT_MAX_MS, RETRY_MS };
+module.exports = { createRaids, COUNT_MIN_MS, COUNT_MAX_MS, RETRY_MS, TWITCH_RAID_MS };

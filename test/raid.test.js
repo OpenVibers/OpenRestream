@@ -6,7 +6,7 @@
 const assert = require('assert');
 const { runtime, bootApi, request, userToken, manualClock, suite, silent, tmpDir, outboxEnvelopes, OWNER, OTHER } = require('./helpers');
 const { load } = require('../server/config');
-const { createRaids, RETRY_MS } = require('../server/raid');
+const { createRaids, RETRY_MS, TWITCH_RAID_MS } = require('../server/raid');
 const { targetOf, planRaid } = require('../server/raid/plan');
 const { createWriters } = require('../server/chat/writers');
 const { purposesOf, scopesFor } = require('../server/accounts/providers');
@@ -22,7 +22,7 @@ function fakeWriter({ plain = false, links = false } = {}) {
         write: async (target, text, a) => { w.got.push({ room: target.room, text, as: a.login }); w.session = target.session_id; return { id: `m${w.got.length}` }; } };
     if (plain) {
         w.raid = async (login) => { if (w.refuse) throw new Error(w.refuse); w.raids.push(login); return { to_id: '42' }; };
-        w.unraid = async () => { w.unraids++; };
+        w.unraid = async (a) => { w.unraids++; w.unraidAs = a && a.token; };
     }
     return w;
 }
@@ -31,7 +31,7 @@ const accountsWith = ({ raid = true } = {}) => ({
 });
 
 /** A live stream with a Twitch and a Kick destination, and raids whose countdown the test fires by hand. */
-async function setup({ raid = true, env = {} } = {}) {
+async function setup({ raid = true, env = {}, accounts = accountsWith({ raid }) } = {}) {
     const clock = manualClock();
     const rt = await runtime({ clock, dir, env: { OPENRE_RAID: 'on', ...env } });
     for (const table of RESET) await rt.db.prepare(`DELETE FROM ${table}`).run();
@@ -43,7 +43,7 @@ async function setup({ raid = true, env = {} } = {}) {
     const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
     const writers = { twitch: fakeWriter({ plain: true }), kick: fakeWriter() };
     const timers = [];
-    const raids = createRaids({ rt, writers, accounts: accountsWith({ raid }), log: silent,
+    const raids = createRaids({ rt, writers, accounts, log: silent,
         schedule: (fn, ms) => { const x = { fn, ms, off: false }; timers.push(x); return () => { x.off = true; }; } });
     const fire = async () => { const x = timers.pop(); if (x && !x.off) await x.fn(); await new Promise((r) => setImmediate(r)); };
     const types = async () => (await outboxEnvelopes(rt.db)).filter((e) => /^openre\.raid\./.test(e.event_type));
@@ -213,6 +213,87 @@ t('go-outbox-down: the end while the outbox is down still writes each line once,
     while (s.timers.some((x) => !x.off)) await s.fire();
     assert.deepStrictEqual((await s.types()).map((e) => e.event_type), ['openre.raid.counting', 'openre.raid.go'], 'sent once');
     assert.deepStrictEqual([s.writers.twitch.got.length, s.writers.kick.got.length], [1, 1], 'no line twice');
+});
+
+t('twitch-reply-lost: Twitch started the raid but its answer was lost; a stop still takes it back', async () => {
+    const s = await setup();
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    s.writers.twitch.raid = async (login) => { s.writers.twitch.raids.push(login); throw new Error('Could not reach Twitch (no answer in time).'); };
+    const raid = await s.raids.start(s.definition, { to: { place: 'twitch', channel: 'boblive' } }, OWNER);
+    assert.strictEqual(raid.places[1].does, 'line', 'its line is said instead at the end');
+    await s.raids.stop(s.definition, OWNER);
+    assert.strictEqual(s.writers.twitch.unraids, 1, 'a raid whose answer was lost may be running at Twitch');
+    // The same when the countdown could not be announced.
+    const n = await setup();
+    await n.rt.store.sessions.transition(n.session.id, 'live');
+    n.writers.twitch.raid = async () => { throw new Error('Twitch answered with an error (503).'); };
+    n.rt.events.enqueue = async () => { throw new Error('outbox down'); };
+    await assert.rejects(n.raids.start(n.definition, { to: { place: 'twitch', channel: 'boblive' } }), /outbox down/);
+    assert.strictEqual(n.writers.twitch.unraids, 1);
+});
+
+t('stop-lookup-fails: the account cannot be looked up at the stop; Twitch\'s raid is still taken back, as the account it was asked as', async () => {
+    let down = false;
+    const accounts = { forDestination: async (d, purpose = 'chat') => {
+        if (down) throw new Error('database unavailable');
+        return { token: `tok_${purpose}`, login: `${d.platform}_me`, broadcaster_id: '7', user_id: '7' };
+    } };
+    const s = await setup({ accounts });
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    await s.raids.start(s.definition, { to: { place: 'twitch', channel: 'boblive' } }, OWNER);
+    down = true;
+    const stopped = await s.raids.stop(s.definition, OWNER);
+    assert.deepStrictEqual([s.writers.twitch.unraids, s.writers.twitch.unraidAs], [1, 'tok_raid'], 'a failed lookup is not "nothing to take back"');
+    assert.strictEqual(stopped.places[1].error, undefined);
+    // Twitch refuses to take it back: the stop says so, never a quiet success.
+    const n = await setup();
+    await n.rt.store.sessions.transition(n.session.id, 'live');
+    await n.raids.start(n.definition, { to: { place: 'twitch', channel: 'boblive' } }, OWNER);
+    n.writers.twitch.unraid = async () => { throw new Error('Twitch answered with an error (500).'); };
+    assert.match((await n.raids.stop(n.definition, OWNER)).places[1].error, /could not be taken back/);
+});
+
+t('twitch-long-countdown: Twitch\'s raid goes by itself after 90 s, so a 120 s countdown asks for it 90 s before its end', async () => {
+    const s = await setup();
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    await s.raids.start(s.definition, { to: { place: 'twitch', channel: 'boblive' }, countdown_s: 120 }, OWNER);
+    assert.deepStrictEqual(s.writers.twitch.raids, [], 'not asked at the start: Twitch would go 30 s early');
+    assert.deepStrictEqual(s.timers.map((x) => x.ms), [120000, 120000 - TWITCH_RAID_MS]);
+    s.clock.advance(120000 - TWITCH_RAID_MS);
+    await s.fire();
+    assert.deepStrictEqual(s.writers.twitch.raids, ['boblive'], 'asked 90 s before the end');
+    await s.raids.stop(s.definition, OWNER);
+    assert.strictEqual(s.writers.twitch.unraids, 1);
+    // Stopped before Twitch was asked: it never is.
+    const n = await setup();
+    await n.rt.store.sessions.transition(n.session.id, 'live');
+    await n.raids.start(n.definition, { to: { place: 'twitch', channel: 'boblive' }, countdown_s: 100 }, OWNER);
+    await n.raids.stop(n.definition, OWNER);
+    while (n.timers.some((x) => !x.off)) await n.fire();
+    assert.deepStrictEqual([n.writers.twitch.raids, n.writers.twitch.unraids], [[], 0]);
+    // Stopped while Twitch was being asked: taken back once it answered.
+    const m = await setup();
+    await m.rt.store.sessions.transition(m.session.id, 'live');
+    await m.raids.start(m.definition, { to: { place: 'twitch', channel: 'boblive' }, countdown_s: 120 }, OWNER);
+    let answer;
+    const order = [];
+    m.writers.twitch.raid = (login) => { m.writers.twitch.raids.push(login); return new Promise((res) => { answer = () => { order.push('raided'); res({ to_id: '42' }); }; }); };
+    m.writers.twitch.unraid = async () => { order.push('unraid'); };
+    m.clock.advance(120000 - TWITCH_RAID_MS);
+    const asking = m.timers.pop().fn();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(m.writers.twitch.raids, ['boblive']);
+    await m.raids.stop(m.definition, OWNER);
+    answer();
+    await asking;
+    assert.deepStrictEqual(order, ['unraid', 'raided', 'unraid'], 'the raid that landed after the stop is taken back');
+    assert.strictEqual(m.raids.current(m.definition.id).state, 'stopped');
+    // A countdown of 90 s or less still asks at the start, so Twitch shows its own countdown.
+    const q = await setup();
+    await q.rt.store.sessions.transition(q.session.id, 'live');
+    await q.raids.start(q.definition, { to: { place: 'twitch', channel: 'boblive' }, countdown_s: 90 }, OWNER);
+    assert.deepStrictEqual(q.writers.twitch.raids, ['boblive']);
+    await q.raids.stop(q.definition, OWNER);
 });
 
 t('Twitch\'s raid through Helix with channel:manage:raids; the right is asked for only with ?for=raid', async () => {
