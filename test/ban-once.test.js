@@ -58,6 +58,14 @@ t('off by default: without OPENRE_CHAT_MODERATION nothing is carried anywhere', 
 
 t('one ban reaches Twitch and Kick for the same person; YouTube and Discord say why not; the undo lifts it everywhere', async () => {
     const { api, fake, act } = await boot();
+    // Every platform reads its account at once, so which platform is asked first is not fixed: on PostgreSQL Kick's
+    // answer came back first (main at e112a16b). Twitch's read is made slow here, so the test cannot count on an order.
+    const accounts = api.rt.store.accounts;
+    const forModeration = accounts.forModeration;
+    accounts.forModeration = async (owner, platform) => {
+        if (platform === 'twitch') await new Promise((done) => setTimeout(done, 30));
+        return forModeration(owner, platform);
+    };
     const r = await act({ act: 'ban', reason: 'slurs', person: [{ platform: 'twitch', login: 'Sam' }, { platform: 'kick', login: 'sam_k' }] });
     assert.strictEqual(r.status, 200, r.text);
     assert.deepStrictEqual(r.body.places.map((p) => [p.platform, p.done]), [['twitch', true], ['kick', true], ['youtube', false], ['discord', false]]);
@@ -65,7 +73,10 @@ t('one ban reaches Twitch and Kick for the same person; YouTube and Discord say 
     assert.match(place(r, 'discord')[0].why, /cannot sign in to Discord yet/);
     assert.deepStrictEqual(r.body.suggestions, []);
 
-    const [tw, kk] = moderationCalls(fake);
+    const calls = moderationCalls(fake);
+    assert.strictEqual(calls.length, 2);
+    const tw = calls.find((c) => c.url.startsWith('https://api.twitch.tv/'));
+    const kk = calls.find((c) => c.url.startsWith('https://api.kick.com/'));
     assert.deepStrictEqual([tw.method, tw.url, tw.query, tw.body, tw.auth], ['POST', 'https://api.twitch.tv/helix/moderation/bans',
         { broadcaster_id: '1234', moderator_id: '1234' }, { data: { user_id: '555', reason: 'slurs' } }, 'Bearer tw_access']);
     assert.deepStrictEqual([kk.method, kk.url, kk.body, kk.auth], ['POST', 'https://api.kick.com/public/v1/moderation/bans',
@@ -78,7 +89,8 @@ t('one ban reaches Twitch and Kick for the same person; YouTube and Discord say 
     const back = await act(r.body.undo);
     assert.deepStrictEqual(back.body.places.filter((p) => p.done).map((p) => p.platform), ['twitch', 'kick']);
     assert.strictEqual(back.body.undo, null);
-    assert.deepStrictEqual(moderationCalls(fake).map((c) => [c.method, c.query.user_id || (c.body && c.body.user_id)]), [['DELETE', '555'], ['DELETE', 9090]]);
+    assert.deepStrictEqual(moderationCalls(fake).map((c) => [new URL(c.url).host, c.method, c.query.user_id || (c.body && c.body.user_id)]).sort(),
+        [['api.kick.com', 'DELETE', 9090], ['api.twitch.tv', 'DELETE', '555']]);
     assert.ok(!fake.calls.some((c) => /users|channels/.test(c.url)), 'known ids are not looked up again');
     await api.close();
 });
