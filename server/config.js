@@ -244,6 +244,8 @@ function load(env = process.env) {
             // Lines per destination per minute sent on; the rest are counted as held back (a raid must not flood
             // the outbox).
             maxLinesPerMinute: int(env.OPENRE_CHAT_MAX_LINES_PER_MINUTE, 600),
+            // The platforms read (twitch, kick, youtube). Kick and YouTube only once Live stops reading them itself.
+            platforms: list(env.OPENRE_CHAT_PLATFORMS, ['twitch']).map((p) => p.toLowerCase()),
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),

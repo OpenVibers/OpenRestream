@@ -11,6 +11,9 @@
  *   on.deleted(what)           { ids } one or more lines, { writer_id, writer_login } one person, { all: true }
  *   on.closed(error)           the connection went away (error in plain words); the relay reconnects, Live's
  *                              backoff: base, ×1.5 a failure, at most the max
+ *   on.ended(error)            the driver gave up for this session (YouTube's page after 5 tries): stopped, no reconnect
+ *   on.viewers(v)              { count, live } the platform's own viewer count (Kick), null when it is not known
+ * and is given the whole target as a third argument (the YouTube driver asks for the owner's sign-in with it).
  * The relay runs in the session coordinator while it holds the lease, so one process reads each chat, and a
  * destination is read for its newest live session only (Live's relay could hold two bridges for one channel and
  * doubled every line). Lines are never logged; a bridge keeps counts and the last error only.
@@ -118,6 +121,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
             if (!mine()) return;
             b.conn = null;
             b.handle = null;
+            b.viewers = null;
             setState(b, 'reconnecting', error || 'The chat connection closed.');
             const wait = b.delay;
             b.delay = Math.min(Math.round(b.delay * 1.5), reconnectMaxMs);
@@ -129,8 +133,14 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
                 open: () => { if (mine()) { b.delay = reconnectBaseMs; setState(b, 'connected'); } },
                 line: (l) => { if (mine()) guard(b, () => onLine(b, l)); },
                 deleted: (d) => { if (mine()) guard(b, () => onDeleted(b, d)); },
+                viewers: (v) => {
+                    if (!mine()) return;
+                    const n = Number(v && v.count);
+                    b.viewers = v && Number.isInteger(n) && n >= 0 ? { count: n, live: v.live !== false, at: now() } : null;
+                },
+                ended: (error) => { if (mine()) { b.conn = null; b.viewers = null; setState(b, 'stopped', error); } },
                 closed,
-            });
+            }, { ...b.target });
         } catch (err) {
             closed(`Could not open the chat (${err && err.message}).`);
         }
@@ -155,7 +165,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
         for (const [key, target] of want) {
             if (bridges.has(key)) continue;
             const b = { target, state: null, error: null, lastError: null, delay: reconnectBaseMs, window: { start: now(), n: 0 },
-                heldBack: 0, chain: Promise.resolve(), stopped: false, conn: null, handle: null, timer: null };
+                heldBack: 0, chain: Promise.resolve(), stopped: false, conn: null, handle: null, timer: null, viewers: null };
             bridges.set(key, b);
             connect(b);
         }
@@ -172,6 +182,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
         status: () => [...bridges.values()].map((b) => ({
             ...b.target, state: b.state, error: b.error, last_error: b.lastError && { text: b.lastError.text, at: new Date(b.lastError.at).toISOString() },
             lines_this_minute: now() - b.window.start < 60000 ? b.window.n : 0, held_back: b.heldBack,
+            viewers: b.viewers && { count: b.viewers.count, live: b.viewers.live, at: new Date(b.viewers.at).toISOString() },
         })),
     };
 }
