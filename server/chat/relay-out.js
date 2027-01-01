@@ -4,7 +4,7 @@
  * goes to every OTHER platform of the same stream whose destination has chat_write on, once.
  *
  *   offer(line)   { id: '<born platform>:<its id>', stream_id, born_on: 'openvibe' | platform, text,
- *                   writer: { id, name, bot }, emotes: [{ name, start, end }], reply_to_name, picture_url,
+ *                   writer: { id, name, bot, picture }, emotes: [{ name, start, end }], reply_to_name, picture_url,
  *                   may_go_out, echo }
  *     Chat's answer decides: without may_go_out === true nothing goes (held, hidden, deleted, slurs and what the
  *     platform forbids, whatever the streamer's own nudge says). Commands (! or /) and bot lines stay home. A line
@@ -18,8 +18,10 @@
  *                 somebody typing the same words is a real line. The reader marks it echo: Chat hides it and it
  *                 is never offered again.
  *
- * Names: Twitch and Kick take no name for each line, so one line from the streamer's connected account,
- * "alex (Twitch): hello", emotes as their names, a reply as "→ name". Limits are each platform's own with room to
+ * Names: Twitch, Kick, YouTube and Telegram take no name for each line, so one line from the streamer's connected account,
+ * "alex (Twitch): hello", emotes as their names, a reply as "→ name". Where a platform takes a name and picture for each
+ * line (Discord's webhooks), the line goes as the person, "alex · Twitch" with their picture; a gathered line goes
+ * under the place's own name. Limits are each platform's own with room to
  * spare; when more waits than fits, the lines are gathered into one ("3 people: …") instead of lost, and
  * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
  * says "Not connected" and nothing is written. Lines are never logged.
@@ -40,6 +42,7 @@ const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) ||
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const clip = (s, n) => [...s].slice(0, n).join('');
 const writerName = (l) => (l.writer && typeof l.writer === 'object' ? l.writer.name : null);
+const picture = (l) => (l.writer && typeof l.writer === 'object' && /^https:\/\/\S+$/.test(l.writer.picture || '') ? l.writer.picture : null);
 
 /** The text with each emote as its name (places count code points), a reply as "→ name", a picture only as a link. */
 function render(line, links) {
@@ -69,10 +72,13 @@ function cut(s, max) {
     return `${out}…`;
 }
 
-/** As many waiting lines as fit in one platform line: { text, used }. */
+/** As many waiting lines as fit in one platform line: { text, used, as } (as: the person, where the platform takes names). */
 function gather(queue, writer) {
     const max = Math.min(writer.max, READ_MAX);
-    if (queue.length === 1) return { text: cut(named(queue[0], writer), max), used: 1 };
+    const one = (l) => (writer.names
+        ? { text: cut(render(l, writer.links), max), used: 1, as: { name: `${clip(oneLine(writerName(l)), NAME_MAX) || 'someone'} · ${placeName(l.born_on)}`, picture: picture(l) } }
+        : { text: cut(named(l, writer), max), used: 1 });
+    if (queue.length === 1) return one(queue[0]);
     let used = 0;
     let body = '';
     for (const l of queue) {
@@ -82,6 +88,7 @@ function gather(queue, writer) {
         body = next;
         used++;
     }
+    if (used === 1) return one(queue[0]);
     const people = new Set(queue.slice(0, used).map(writerName)).size;
     return { text: cut(people > 1 ? `${people} people: ${body}` : body, max), used };
 }
@@ -161,7 +168,14 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                 d.queue.length = 0;
                 return;
             }
-            const { lines: limit, perMs } = writer.limits(account);
+            const { lines: limit, perMs, why } = writer.limits(account);
+            if (!(limit > 0)) {
+                // Nothing may go there now (YouTube's day is used up): said plainly, and nothing kept for hours.
+                setError(d, why || `${placeName(d.target.platform)} takes no lines now.`);
+                d.dropped += d.queue.length;
+                d.queue.length = 0;
+                return;
+            }
             const t = now();
             d.sent = d.sent.filter((x) => t - x < perMs);
             if (d.sent.length >= limit) {
@@ -176,7 +190,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             d.echoes.push(echo);
             let res;
             try {
-                res = await writer.write(d.target, batch.text, account);
+                res = await writer.write(d.target, batch.text, account, batch.as);
             } catch (err) {
                 setError(d, String((err && err.message) || 'The line was not written.').slice(0, 300));
                 if (err && err.rateLimited) {
@@ -277,6 +291,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             state: d.error ? 'error' : 'ready', error: d.error,
             last_error: d.lastError && { text: d.lastError.text, at: new Date(d.lastError.at).toISOString() },
             waiting: d.queue.length, written: d.written, gathered: d.gathered, dropped: d.dropped,
+            ...(writers[d.target.platform].quota ? { quota: writers[d.target.platform].quota() } : {}),
         })),
     };
 }

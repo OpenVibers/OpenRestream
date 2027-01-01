@@ -35,10 +35,10 @@ t('the service manifest proposal validates and lists exactly the guarded capabil
     assert.deepStrictEqual([...manifest.eventsProduced].sort(), Object.values(TYPES).sort());
 });
 
-t('every chat event OpenRestream emits has a proposed payload schema', () => {
-    const chat = Object.values(TYPES).filter((type) => type.startsWith('openre.chat.')).sort();
-    assert.deepStrictEqual(chat, ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status']);
-    assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'events')).sort(), chat.map((type) => `${type}.v1.json`));
+t('every chat and poll event OpenRestream emits has a proposed payload schema', () => {
+    const proposed = Object.values(TYPES).filter((type) => /^openre\.(chat|poll)\./.test(type)).sort();
+    assert.deepStrictEqual(proposed, ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status', 'openre.poll.result', 'openre.poll.started']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'events')).sort(), proposed.map((type) => `${type}.v1.json`));
 });
 
 t('the active resource capability names both guarded index routes', () => {

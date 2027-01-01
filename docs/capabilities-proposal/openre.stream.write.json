@@ -16,6 +16,7 @@
   "implementedBy": [
     "POST /api/v1/streams",
     "PATCH /api/v1/streams/:id",
-    "DELETE /api/v1/streams/:id"
+    "DELETE /api/v1/streams/:id",
+    "PUT /api/v1/streams/:id/always-on"
   ]
 }

@@ -1,0 +1,19 @@
+{
+  "id": "openre.chat.moderate",
+  "version": "1.0",
+  "owner": "openre",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Ban once: carry a ban, a time-out or its lift for one person to every platform where the streamer's connected account may moderate (Twitch, Kick), in the streamer's own channels only. Held by OpenVibe.Chat for the moderators a streamer chose, always naming the streamer (X-OV-Subject); it answers what was done on each platform and why not.",
+  "permissions": [
+    "openre:chat"
+  ],
+  "resourceConstraints": [
+    "owner"
+  ],
+  "quotaClass": "openre-write",
+  "events": [],
+  "implementedBy": [
+    "POST /api/v1/streams/:id/moderation"
+  ]
+}
