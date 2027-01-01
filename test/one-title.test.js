@@ -167,7 +167,7 @@ t('our one map: other spellings find the category, best match first, with each p
 });
 
 t('with ban once from main: one account holds both rights, each feature finds its own, connecting for one keeps the other', async () => {
-    assert.deepStrictEqual(PURPOSES, ['chat', 'video', 'moderate', 'channel']);
+    assert.deepStrictEqual(PURPOSES, ['chat', 'video', 'moderate', 'channel', 'raid']);
     assert.deepStrictEqual(scopesFor('twitch', ['moderate', 'channel']), ['moderator:manage:banned_users', 'moderator:manage:chat_messages', 'channel:manage:broadcast']);
     const both = ['user:write:chat', 'moderator:manage:banned_users', 'moderator:manage:chat_messages', 'channel:manage:broadcast'];
     const { api } = await boot({ env: { ...ON, OPENRE_CHAT_MODERATION: 'on' }, twitch: both, kick: null });

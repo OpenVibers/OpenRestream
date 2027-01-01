@@ -8,6 +8,7 @@
  *                                                    Kick moderation:ban moderation:chat_message:manage
  *   channel  set the title, category and tags of the person's own channel (server/channel/info.js), asked for only
  *          when the streamer turns "One title everywhere" on   Twitch channel:manage:broadcast   Kick channel:write
+ *   raid   start Twitch's own raid (server/raid)     Twitch channel:manage:raids      (Kick has none)
  * Kick also needs user:read to say who signed in; Twitch answers that from /oauth2/validate with no right at all.
  * A sign-in asks for what the person asked for now plus what their account could already do, so connecting for
  * chat never takes the stream key away (Live's accounts come over with video only: scripts/accounts-from-live.js).
@@ -22,7 +23,7 @@ const PROVIDERS = {
     twitch: {
         name: 'Twitch', pkce: false, always: [],
         authorizeUrl: 'https://id.twitch.tv/oauth2/authorize', tokenUrl: 'https://id.twitch.tv/oauth2/token', revokeUrl: 'https://id.twitch.tv/oauth2/revoke',
-        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'], moderate: ['moderator:manage:banned_users', 'moderator:manage:chat_messages'], channel: ['channel:manage:broadcast'] },
+        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'], moderate: ['moderator:manage:banned_users', 'moderator:manage:chat_messages'], channel: ['channel:manage:broadcast'], raid: ['channel:manage:raids'] },
     },
     kick: {
         name: 'Kick', pkce: true, always: ['user:read'],
@@ -30,13 +31,13 @@ const PROVIDERS = {
         rights: { chat: ['chat:write'], video: ['channel:read', 'streamkey:read'], moderate: ['moderation:ban', 'moderation:chat_message:manage'], channel: ['channel:write'] },
     },
 };
-const PURPOSES = ['chat', 'video', 'moderate', 'channel'];
+const PURPOSES = ['chat', 'video', 'moderate', 'channel', 'raid'];
 
 const scopeList = (s) => (Array.isArray(s) ? s : String(s || '').split(/[\s,]+/)).filter(Boolean);
 /** What a set of scopes lets us do: ['chat', 'video'] where every scope of that purpose is there. */
 const purposesOf = (platform, scopes) => {
     const have = new Set(scopeList(scopes));
-    return PURPOSES.filter((p) => PROVIDERS[platform].rights[p].every((s) => have.has(s)));
+    return PURPOSES.filter((p) => PROVIDERS[platform].rights[p] && PROVIDERS[platform].rights[p].every((s) => have.has(s)));
 };
 const scopesFor = (platform, purposes) => [...new Set([...PROVIDERS[platform].always, ...purposes.flatMap((p) => PROVIDERS[platform].rights[p] || [])])];
 

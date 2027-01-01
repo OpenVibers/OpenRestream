@@ -61,6 +61,15 @@ owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a c
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
 the newest vote wins until the end; counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
 are kept, who voted is deleted, and `openre.poll.result` goes out.
+Raid anywhere (`server/raid/`, `server/api/raid.js`, `OPENRE_RAID`, off by default): `POST|GET|DELETE /api/v1/streams/:id/raid`;
+a live streamer names the next streamer (`to: { place: openvibe|twitch|kick|youtube, channel, name }`), a countdown (10 to
+120 s) starts and `openre.raid.counting` goes out first; stopped during it, nobody goes (`openre.raid.stopped`); at its end,
+never sooner, `openre.raid.go` (Live moves the viewers who saw that raid id's countdown), Twitch's own raid where the target
+is on Twitch (asked for at the start, or 90 s before the end of a longer countdown as Twitch's goes by itself after 90 s; taken back on a stop even when its answer failed; right `raid` = `channel:manage:raids`, only with `?for=raid`), else one friendly line in
+each other chat as the owner's account (a link only where the writer takes links; Twitch names no other service). The countdown
+lives in the API process: a restart forgets it and nobody is moved.
+A stop or an end whose event cannot go out (outbox down) still does its part once (Twitch's raid taken back, the lines
+written); the event stays on the raid and goes again every 5 s (six times) or with the next `DELETE`, never redoing the rest.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
