@@ -24,7 +24,8 @@
  * under the place's own name. Limits are each platform's own with room to
  * spare; when more waits than fits, the lines are gathered into one ("3 people: …") instead of lost, and
  * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
- * says "Not connected" and nothing is written. Lines are never logged.
+ * says "Not connected" and nothing is written; a sign-in the platform refused (401) is marked "connect again" at once
+ * (`accounts.refused(account)`). Lines are never logged.
  */
 const catalogue = require('../catalogue');
 
@@ -200,6 +201,15 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                     d.queue.unshift(...lines.filter((l) => !gone.has(l.id)));
                     d.sent = Array(limit).fill(now());
                     continue;
+                }
+                if (err && err.signInGone) {
+                    // The platform took the sign-in back (401): the account says "connect again" now, and the lines
+                    // waiting here cannot go anywhere either, so the plain words stay the last error.
+                    d.dropped += lines.length + d.queue.length;
+                    d.queue.length = 0;
+                    d.echoes = d.echoes.filter((e) => e !== echo);
+                    if (accounts.refused) await Promise.resolve(accounts.refused(account)).catch((e) => log.warn(`[chat-out] ${d.target.platform}: could not mark the sign-in (${e && e.message})`));
+                    return;
                 }
                 // Not tried again: a timeout may have posted it, and a second copy is worse than one line missing.
                 d.dropped += lines.length;

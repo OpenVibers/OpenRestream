@@ -12,7 +12,10 @@ const { bringFromLive } = require('../scripts/accounts-from-live');
 
 const t = suite('accounts');
 const dir = tmpDir();
-const ON = { OPENRE_ACCOUNTS: 'on', TWITCH_CLIENT_ID: 'tw_client', TWITCH_CLIENT_SECRET: 'tw_secret', KICK_CLIENT_ID: 'kk_client', KICK_CLIENT_SECRET: 'kk_secret' };
+const ON = { OPENRE_ACCOUNTS: 'on', TWITCH_CLIENT_ID: 'tw_client', TWITCH_CLIENT_SECRET: 'tw_secret', KICK_CLIENT_ID: 'kk_client', KICK_CLIENT_SECRET: 'kk_secret',
+    GOOGLE_CLIENT_ID: 'gg_client', GOOGLE_CLIENT_SECRET: 'gg_secret' };
+const YT = 'https://www.googleapis.com/auth/youtube';
+const CHANNEL = 'UCabcdefghijklmnopqrstuv';
 const cookie = (subjectId = OWNER) => `ov_token=${userToken({ subjectId })}`;
 
 /** Twitch's and Kick's sign-in and API as a fake: each call recorded; `renew` decides what a renewal answers. */
@@ -23,6 +26,12 @@ function fakePlatforms() {
         const u = new URL(url);
         const form = Object.fromEntries(new URLSearchParams(String(init.body || '')));
         f.calls.push({ url: `${u.origin}${u.pathname}`, form, headers: init.headers || {} });
+        if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/token') {
+            if (form.grant_type === 'refresh_token') return json(200, { access_token: `gg_renewed_${++f.n}`, expires_in: 3599, scope: f.googleScope || `${YT}.force-ssl` });
+            return json(200, { access_token: 'gg_access_plain', refresh_token: 'gg_refresh_plain', expires_in: 3599, scope: f.googleScope || `${YT}.force-ssl` });
+        }
+        if (u.pathname === '/youtube/v3/channels') return json(200, { items: [{ id: CHANNEL, snippet: { title: 'Alex Live', customUrl: '@AlexLive' } }] });
+        if (u.hostname === 'oauth2.googleapis.com' && u.pathname === '/revoke') return json(200, {});
         if (u.pathname === '/oauth2/token' || u.pathname === '/oauth/token') {
             const kick = u.hostname === 'id.kick.com';
             if (form.grant_type === 'refresh_token') {
@@ -214,7 +223,7 @@ t('Live\'s accounts come over sealed: a dry run first, numbers only, never over 
     ];
     const liveDb = { prepare: () => ({ all: async () => rows }) };
     const dry = await bringFromLive({ liveDb, accounts: rt.store.accounts, apply: false });
-    assert.deepStrictEqual(dry, { seen: 5, brought: 2, already_here: 1, no_subject: 1, no_token: 0, later_youtube: 1, can_chat: 0, can_video: 2 });
+    assert.deepStrictEqual(dry, { seen: 5, brought: 2, already_here: 1, no_subject: 1, no_token: 1, can_chat: 0, can_read: 0, can_video: 2 });
     assert.strictEqual((await rt.db.prepare('SELECT count(*) AS n FROM connected_accounts').get()).n, 1, 'a dry run writes nothing');
     assert.deepStrictEqual(await bringFromLive({ liveDb, accounts: rt.store.accounts, apply: true }), dry);
     const row = await rt.db.prepare("SELECT * FROM connected_accounts WHERE owner_subject = ? AND platform = 'twitch'").get(OWNER);
@@ -222,6 +231,120 @@ t('Live\'s accounts come over sealed: a dry run first, numbers only, never over 
     assert.deepStrictEqual([row.source, rt.box.open(row.refresh_enc), (await rt.store.accounts.get(OWNER, 'twitch')).can], ['live', 'live_refresh_plain', ['video']]);
     assert.strictEqual(rt.box.open((await rt.db.prepare("SELECT access_enc FROM connected_accounts WHERE owner_subject = ? AND platform = 'twitch'").get(OTHER)).access_enc), 'here');
     assert.strictEqual((await bringFromLive({ liveDb, accounts: rt.store.accounts, apply: true })).already_here, 3);
+});
+
+t('YouTube: Google\'s sign-in with youtube.force-ssl for chat (offline, PKCE), the channel is who, only its own chat is written', async () => {
+    const fake = fakePlatforms();
+    const api = await bootApi({ dir, env: ON, fetchImpl: fake.fetch });
+    await api.rt.db.prepare('DELETE FROM connected_accounts').run();
+    const { to, back } = await connect(api, 'youtube');
+    assert.strictEqual(`${to.origin}${to.pathname}`, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.strictEqual(to.searchParams.get('scope'), `${YT}.force-ssl`);
+    assert.deepStrictEqual(['access_type', 'prompt'].map((k) => to.searchParams.get(k)), ['offline', 'consent']);
+    const exchange = fake.calls.find((c) => c.form.grant_type === 'authorization_code');
+    assert.strictEqual(crypto.createHash('sha256').update(exchange.form.code_verifier).digest('base64url'), to.searchParams.get('code_challenge'));
+    assert.strictEqual(back.headers.get('location'), 'https://openvibe.live/studio/go-live?connected=youtube');
+    const row = await api.rt.db.prepare("SELECT * FROM connected_accounts WHERE owner_subject = ? AND platform = 'youtube'").get(OWNER);
+    assert.doesNotMatch(JSON.stringify(row), /gg_access_plain|gg_refresh_plain/);
+    const list = await request(api.base, 'GET', '/api/v1/accounts', { cookie: cookie() });
+    const yt = list.body.accounts.find((a) => a.platform === 'youtube');
+    // force-ssl reads the chat too; the stream key needs readonly, which force-ssl carries.
+    assert.deepStrictEqual([yt.state, yt.login, yt.name, yt.can], ['connected', 'alexlive', 'Alex Live', ['chat', 'read', 'video']]);
+    // Reading only: the read-only right, nothing more; a right YouTube has none of here is left out.
+    await api.rt.db.prepare('DELETE FROM connected_accounts').run();
+    const read = await request(api.base, 'GET', '/accounts/youtube/connect?for=read,moderate', { cookie: cookie() });
+    assert.strictEqual(new URL(read.headers.get('location')).searchParams.get('scope'), `${YT}.readonly`);
+    await connect(api, 'youtube');
+
+    const { definition } = await api.rt.store.definitions.create({ owner_subject: OWNER });
+    const target = { destination_id: 'dst_yt', stream_id: definition.id, platform: 'youtube', room: CHANNEL };
+    const a = await api.rt.store.accounts.forDestination(target);
+    assert.deepStrictEqual([a.token, a.user_id, a.broadcaster_id], ['gg_access_plain', CHANNEL, CHANNEL]);
+    assert.strictEqual(await api.rt.store.accounts.forReading(target), 'gg_access_plain');
+    // Another channel is never written in nor read as them, not even one whose id only differs in case.
+    for (const room of ['UCsomeoneelse0000000000', CHANNEL.toLowerCase(), 'alexlive']) {
+        assert.strictEqual(await api.rt.store.accounts.forDestination({ ...target, room }), null);
+        assert.strictEqual(await api.rt.store.accounts.forReading({ ...target, room }), null);
+    }
+    // Reading only (youtube.readonly): read, never write.
+    await api.rt.db.prepare(`UPDATE connected_accounts SET scopes = '${YT}.readonly' WHERE owner_subject = ?`).run(OWNER);
+    assert.strictEqual(await api.rt.store.accounts.forDestination(target), null);
+    assert.strictEqual(await api.rt.store.accounts.forReading(target), 'gg_access_plain');
+    assert.strictEqual(await api.rt.store.accounts.forReading({ ...target, platform: 'twitch' }), null, 'Twitch and Kick chats are read without a sign-in');
+
+    const gone = await request(api.base, 'DELETE', '/api/v1/accounts/youtube', { cookie: cookie(), headers: { Origin: api.base } });
+    assert.strictEqual(gone.body.removed, true);
+    assert.strictEqual(fake.calls.filter((c) => c.url === 'https://oauth2.googleapis.com/revoke').length, 1);
+    await api.close();
+});
+
+t('Live\'s YouTube connections come over with the whole youtube right: chat, reading and the key at once', async () => {
+    const rt = await runtime({ dir, env: ON, fetchImpl: fakePlatforms().fetch });
+    await rt.db.prepare('DELETE FROM connected_accounts').run();
+    const rows = [{ platform: 'youtube', platform_user_id: CHANNEL, platform_username: 'Alex Live', access_token: 'yt_live_plain', refresh_token: 'yt_refresh_plain', token_expires_at: null, scope: YT, subject_id: OWNER }];
+    const liveDb = { prepare: () => ({ all: async () => rows }) };
+    assert.deepStrictEqual(await bringFromLive({ liveDb, accounts: rt.store.accounts, apply: true }),
+        { seen: 1, brought: 1, already_here: 0, no_subject: 0, no_token: 0, can_chat: 1, can_read: 1, can_video: 1 });
+    const a = await rt.store.accounts.get(OWNER, 'youtube');
+    assert.deepStrictEqual([a.login, a.name, a.can], [null, 'Alex Live', ['chat', 'read', 'video']]);
+    const { definition } = await rt.store.definitions.create({ owner_subject: OWNER });
+    assert.strictEqual(await rt.store.accounts.forReading({ destination_id: 'd', stream_id: definition.id, platform: 'youtube', room: CHANNEL }), 'yt_live_plain');
+});
+
+t('a writer that gets 401 marks that sign-in "connect again" at once; a newer connect is never marked', async () => {
+    const fake = fakePlatforms();
+    const { rt, target } = await accountsRuntime(fake);
+    const writer = { max: 500, links: false, limits: () => ({ lines: 15, perMs: 30000 }),
+        write: async () => { throw Object.assign(new Error('Twitch no longer accepts the sign-in. Connect Twitch again in Go live.'), { signInGone: true }); } };
+    const chat = createChat({ rt: { ...rt, config: { ...rt.config, chat: { ...rt.config.chat, relayOut: true } } }, drivers: {}, writers: { twitch: writer }, log: silent });
+    chat.out.sync([{ ...target, session_id: 'ses_1' }]);
+    for (const n of [1, 2]) chat.out.offer({ id: `openvibe:${n}`, stream_id: target.stream_id, born_on: 'openvibe', text: `hello ${n}`, writer: { id: 'usr_a', name: 'sam' }, may_go_out: true });
+    await chat.out.flush();
+    const a = await rt.store.accounts.get(OWNER, 'twitch');
+    assert.deepStrictEqual([a.state, a.message], ['connect_again', 'Twitch no longer accepts the sign-in. Connect Twitch again in Go live.']);
+    assert.strictEqual(await rt.store.accounts.forDestination(target), null);
+    assert.strictEqual(fake.calls.filter((c) => c.form.grant_type === 'refresh_token').length, 0, 'marked without waiting for a renewal');
+    const status = chat.out.status().find((d) => d.destination_id === target.destination_id);
+    assert.match(status.error, /Connect Twitch again/);
+
+    // An account handed out before the person connected again: its 401 leaves the new sign-in alone.
+    await rt.store.accounts.connect(OWNER, 'twitch', { access: 'fresh', refresh: null, scopes: ['user:write:chat'], expiresIn: null }, { account_id: '1234', login: 'alexlive', name: 'AlexLive' });
+    const old = await rt.store.accounts.forDestination(target);
+    await rt.store.accounts.connect(OWNER, 'twitch', { access: 'newer', refresh: null, scopes: ['user:write:chat'], expiresIn: null }, { account_id: '1234', login: 'alexlive', name: 'AlexLive' });
+    assert.strictEqual(await rt.store.accounts.refused(old), false);
+    assert.strictEqual((await rt.store.accounts.get(OWNER, 'twitch')).state, 'connected');
+    assert.strictEqual(await rt.store.accounts.refused({ token: 'made up' }), false);
+    // Renewed since it was handed out: the 401 was the old token's, the renewed one is tried next.
+    const before = await rt.store.accounts.forDestination(target);
+    await rt.db.prepare("UPDATE connected_accounts SET access_enc = ? WHERE owner_subject = ? AND platform = 'twitch'").run(rt.box.seal('renewed_meanwhile'), OWNER);
+    assert.strictEqual(await rt.store.accounts.refused(before), false);
+    assert.strictEqual((await rt.store.accounts.get(OWNER, 'twitch')).state, 'connected');
+});
+
+t('with accounts on, YouTube chat is read with the official liveChat API as the owner\'s connected account', async () => {
+    const fake = fakePlatforms();
+    const rt = await runtime({ dir, env: { ...ON, OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_PLATFORMS: 'youtube' }, fetchImpl: fake.fetch });
+    await rt.db.prepare('DELETE FROM connected_accounts').run();
+    const { definition } = await rt.store.definitions.create({ owner_subject: OWNER });
+    await rt.store.accounts.connect(OWNER, 'youtube', { access: 'yt_read_plain', refresh: null, scopes: [`${YT}.readonly`], expiresIn: null }, { account_id: CHANNEL, login: 'alexlive', name: 'Alex Live' });
+    const asked = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+        asked.push({ url: String(url), auth: (init.headers || {}).Authorization || null });
+        return { ok: true, status: 200, json: async () => ({ items: [] }) };
+    };
+    let chat;
+    try {
+        chat = createChat({ rt, writers: {}, log: silent });
+        chat.sync([{ session_id: 'ses_1', stream_id: definition.id, destination_id: 'dst_yt', platform: 'youtube', room: CHANNEL }]);
+        for (let i = 0; i < 50 && !asked.length; i++) await new Promise((r) => setTimeout(r, 10));
+    } finally {
+        globalThis.fetch = real;
+        if (chat) chat.stopAll();
+    }
+    assert.match(asked[0].url, /^https:\/\/www\.googleapis\.com\/youtube\/v3\/liveBroadcasts\?/);
+    assert.strictEqual(asked[0].auth, 'Bearer yt_read_plain');
+    assert.ok(!asked.some((c) => c.url.startsWith('https://www.youtube.com/')), 'the public page is not scraped');
 });
 
 t.run();
