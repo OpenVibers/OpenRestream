@@ -43,8 +43,9 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick and YouTube read, each only when
-`OPENRE_CHAT_PLATFORMS` names it, Twitch alone by default; Kick's viewer counts go to the relay's status;
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube and Owncast read, each only when
+`OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,
+every connection through openvibe-shared/egress, one anonymous chat user "OpenVibe" a server), Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared

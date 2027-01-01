@@ -63,7 +63,7 @@ t('an empty server takes the platform\'s usual one; Kick and custom still need t
         assert.match(editCustom.text, /<details class="ovk-fold" open><summary><span>Advanced/);
         assert.match(editCustom.text, /value="custom" checked/);
         const editTwitch = await request(api.base, 'GET', `/destinations/${by.twitch.id}`, { cookie });
-        assert.match(editTwitch.text, /name="channel_ref" maxlength="64" value="someone"/);
+        assert.match(editTwitch.text, /name="channel_ref" maxlength="200" value="someone"/);
         assert.match(editTwitch.text, /<details class="ovk-fold"><summary>/, 'Advanced stays closed with nothing in it');
         const saved = await request(api.base, 'POST', `/destinations/${by.twitch.id}`, { cookie, form: { platform: 'twitch', server_url: '', stream_key: '', channel_ref: 'other_name', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf } });
         assert.strictEqual(saved.status, 303);
@@ -289,7 +289,7 @@ t('every destination field has an associated label', async () => {
         const add = stream.slice(stream.indexOf(`action="/streams/${def.id}/destinations"`));
         const edit = (await request(api.base, 'GET', `/destinations/${dest.id}`, { cookie })).text;
         for (const html of [add.slice(0, add.indexOf('</form>')), edit]) {
-            assert.match(html, /<label for="dest-channel">Channel \(optional, for viewer counts\)<\/label><input type="text" id="dest-channel" name="channel_ref"[^>]*aria-describedby="dest-channel-hint"/);
+            assert.match(html, /<label for="dest-channel">Channel \(optional, for viewer counts and chat\)<\/label><input type="text" id="dest-channel" name="channel_ref"[^>]*aria-describedby="dest-channel-hint"/);
             assert.match(html, /<p class="muted" id="dest-channel-hint">/);
             for (const name of ['name', 'stream_key', 'server_url', 'channel_ref', 'quality_preset', 'srt_latency_ms', 'srt_passphrase']) {
                 const id = (new RegExp(`<(?:input|select)[^>]*\\bid="([^"]+)"[^>]*\\bname="${name}"`).exec(html) || [])[1];

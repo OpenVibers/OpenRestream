@@ -31,7 +31,8 @@
       "enum": [
         "twitch",
         "kick",
-        "youtube"
+        "youtube",
+        "owncast"
       ],
       "description": "The platform the line was born on."
     },

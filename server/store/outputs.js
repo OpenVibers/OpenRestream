@@ -12,8 +12,9 @@ const { TYPES } = require('../events');
 const { validateDestinationUrl } = require('../destination-url');
 const { StoreError, cleanText, parseJson } = require('./definitions');
 const { createOutputDeliveries } = require('./output-deliveries');
+const { ownAddress } = require('../chat/owncast');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'custom']);
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
 const { SHAPES } = require('../../workers/restream/ffmpeg-args');
@@ -132,8 +133,11 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         // it the count is honestly unknown (viewers:null), never guessed from the RTMP key or the name.
         if ('channel_ref' in input) {
             const platform = f.platform || basePlatform;
-            const raw = cleanText(input.channel_ref, 64, '');
+            const raw = cleanText(input.channel_ref, platform === 'owncast' ? 200 : 64, '');
             if (!raw) f.channel_ref = null;
+            // Owncast: the server's web address, for its chat (server/chat/owncast.js). Longer than 200 is refused, not
+            // cut: a cut address could name somebody else's server.
+            else if (platform === 'owncast' && String(input.channel_ref).trim().length <= 200 && ownAddress(raw)) f.channel_ref = ownAddress(raw);
             else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
@@ -141,6 +145,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
                 : platform === 'kick' ? 'channel_ref for kick is the channel slug, or empty'
+                : platform === 'owncast' ? 'channel_ref for owncast is the web address of your Owncast server (https://, a public server), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {
             // A platform change without a new channel: the old platform's channel names nobody on the new one (a Twitch
