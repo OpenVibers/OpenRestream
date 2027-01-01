@@ -117,7 +117,7 @@ t('what could not be done says why, in plain words, and the rest still happens',
     assert.deepStrictEqual(place(own, 'kick').map((p) => [p.login, p.why]).sort(), [['alex_live', 'That is your own account.'], ['nobody', 'No Kick account is called nobody.']]);
     assert.strictEqual(moderationCalls(none.fake).length, 0);
     assert.strictEqual((await none.act({ act: 'timeout', minutes: 0, person: [{ platform: 'kick', id: '1' }] })).status, 400);
-    assert.strictEqual((await none.act({ act: 'ban', person: [{ platform: 'robotstreamer', id: '1' }] })).status, 400);
+    assert.strictEqual((await none.act({ act: 'ban', person: [{ platform: 'rumble', id: '1' }] })).status, 400);
     assert.strictEqual((await none.act({ act: 'ban', person: [{ platform: 'kick', login: 'a b' }] })).status, 400);
     await none.api.close();
 });

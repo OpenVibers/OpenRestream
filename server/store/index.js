@@ -44,10 +44,9 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const alwaysOn = createAlwaysOn({ db, clock });
     // Twitch and Kick accounts a person connected (server/accounts): the chat relay writes as them.
     const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
-    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn };
     // Everybody plays (server/polls.js): one question counted from every chat.
     const polls = createPolls({ db, events, clock });
-    return { definitions, workers, sessions, outputs, recordings, accounts, polls };
+    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {
