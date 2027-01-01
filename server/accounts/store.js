@@ -10,16 +10,22 @@
  *                                           owner's own channel with the chat right, or null
  *   bring(owner, platform, fields)          scripts/accounts-from-live.js: never over an account connected here
  *
- * Renewing: one at a time an account in this process; the new tokens are written only while the generation is the
- * one read, so a person who connected again meanwhile keeps their new sign-in. When the platform refuses the renewal
+ * Renewing: one at a time an account in this process; the new tokens are written only while the row still holds the
+ * generation and the sealed renewal token that were read, so a person who connected again meanwhile keeps their new
+ * sign-in (also after a disconnect, when the new row starts at generation 1 again). When the platform refuses the renewal
  * the account says, in plain words, to connect again; a platform that did not answer is tried at the next need.
  */
 const { PROVIDERS, purposesOf, scopeList } = require('./providers');
 
 const EARLY_MS = 60_000;
-const fold = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// A Twitch login is its channel exactly (letters, digits, _): alex_live and alexlive are two people. Kick's slug is
+// the name with its punctuation folded.
+const fold = (platform, s) => {
+    const low = String(s || '').toLowerCase();
+    return platform === 'twitch' ? low : low.replace(/[^a-z0-9]/g, '');
+};
 
-function createAccounts({ db, box, clock = { now: () => Date.now() }, providers, definitions, log = console }) {
+function createAccounts({ db, box, clock = { now: () => Date.now() }, providers, definitions, enabled = false, log = console }) {
     const now = () => clock.now();
     const q = {
         get: db.prepare('SELECT * FROM connected_accounts WHERE owner_subject = ? AND platform = ?'),
@@ -36,9 +42,9 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
             ON CONFLICT (owner_subject, platform) DO NOTHING`),
         renewed: db.prepare(`UPDATE connected_accounts SET access_enc = @access, refresh_enc = COALESCE(@refresh, refresh_enc), expires_at = @expires,
                 scopes = CASE WHEN @scopes = '' THEN scopes ELSE @scopes END, updated_at = @now
-            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation`),
+            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation AND refresh_enc = @used`),
         takenBack: db.prepare(`UPDATE connected_accounts SET state = 'connect_again', error = @error, updated_at = @now
-            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation`),
+            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation AND refresh_enc = @used`),
         remove: db.prepare('DELETE FROM connected_accounts WHERE owner_subject = ? AND platform = ? RETURNING platform, access_enc'),
     };
     const renewing = new Map();
@@ -61,7 +67,7 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
 
     async function renew(r) {
         const gen = Number(r.generation);
-        const where = { owner: r.owner_subject, platform: r.platform, generation: gen, now: now() };
+        const where = { owner: r.owner_subject, platform: r.platform, generation: gen, used: r.refresh_enc, now: now() };
         try {
             const t = await providers.renew(r.platform, box.open(r.refresh_enc));
             // Connected again meanwhile (maybe another account): neither written nor handed out; the next need reads the new one.
@@ -81,18 +87,19 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         if (!r || r.state !== 'connected' || !r.access_enc) return null;
         if (!r.expires_at || Number(r.expires_at) - now() > EARLY_MS) return { token: box.open(r.access_enc), row: r };
         if (!r.refresh_enc) return null;
-        const key = `${owner}:${platform}:${r.generation}`;
+        const key = `${owner}:${platform}:${r.generation}:${r.refresh_enc}`;
         if (!renewing.has(key)) renewing.set(key, renew(r).finally(() => renewing.delete(key)));
         const access = await renewing.get(key);
         return access ? { token: access, row: r } : null;
     }
 
     async function forDestination(target) {
-        if (!target || !PROVIDERS[target.platform]) return null;
+        // OPENRE_ACCOUNTS off: nobody can see or disconnect an account, so nothing is written as one either.
+        if (!enabled || !target || !PROVIDERS[target.platform]) return null;
         const d = await definitions.row(target.stream_id);
         if (!d) return null;
         // Only the owner's own channel: their account is its broadcaster, and nobody else's chat is written as them.
-        const fits = (r) => r && purposesOf(r.platform, r.scopes).includes('chat') && fold(r.login) !== '' && fold(r.login) === fold(target.room);
+        const fits = (r) => r && purposesOf(r.platform, r.scopes).includes('chat') && fold(r.platform, r.login) !== '' && fold(r.platform, r.login) === fold(r.platform, target.room);
         if (!fits(await q.get.get(d.owner_subject, target.platform))) return null;
         // Checked again on the row the token came from: a connect in between may have been another account.
         const t = await token(d.owner_subject, target.platform);

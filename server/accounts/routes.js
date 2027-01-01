@@ -50,7 +50,7 @@ function createAccountRoutes({ config, auth, accounts, providers }) {
             const purposes = [...new Set([...(asked.length ? asked : ['chat']), ...(had ? had.can : [])])];
             const state = crypto.randomBytes(32).toString('base64url');
             const started = providers.authorize(platform, { state, purposes });
-            res.cookie(FLOW, Buffer.from(JSON.stringify({ platform, state, verifier: started.verifier, next: back, owner: me })).toString('base64url'), cookie);
+            res.cookie(FLOW, Buffer.from(JSON.stringify({ platform, state, verifier: started.verifier, next: back, owner: me, purposes })).toString('base64url'), cookie);
             return res.redirect(started.url);
         } catch (err) { return next(err); }
     });
@@ -73,7 +73,11 @@ function createAccountRoutes({ config, auth, accounts, providers }) {
         try {
             const tokens = await providers.exchange(platform, String(req.query.code), flow.verifier || null);
             const who = await providers.identity(platform, tokens.access);
-            if (!purposesOf(platform, tokens.scopes).length) return failed(400, `${name} isn't connected`, `${name} did not give the rights it was asked for. Start it again and allow them.`);
+            // Every right asked for (what the account had too: a sign-in never takes one away); a flow started before
+            // the purposes were kept needs one at least.
+            const got = purposesOf(platform, tokens.scopes);
+            const wanted = Array.isArray(flow.purposes) ? flow.purposes.filter((p) => PURPOSES.includes(p)) : [];
+            if (!got.length || !wanted.every((p) => got.includes(p))) return failed(400, `${name} isn't connected`, `${name} did not give the rights it was asked for. Start it again and allow them.`);
             await accounts.connect(me, platform, tokens, who);
             return res.redirect(withParam(back, 'connected', platform));
         } catch (err) {

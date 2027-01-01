@@ -224,4 +224,95 @@ t('Live\'s accounts come over sealed: a dry run first, numbers only, never over 
     assert.strictEqual((await bringFromLive({ liveDb, accounts: rt.store.accounts, apply: true })).already_here, 3);
 });
 
+t('a renewal still out when the person disconnects and connects again writes nothing and hands out nothing', async () => {
+    const fake = fakePlatforms();
+    const { rt, clock, target } = await accountsRuntime(fake);
+    clock.advance(3600_000);
+    let release;
+    fake.hold = new Promise((r) => { release = r; });
+    const slow = rt.store.accounts.forDestination(target);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(fake.calls.filter((c) => c.form.grant_type === 'refresh_token').length, 1, 'the renewal is out');
+    // Disconnected (the row is gone) and connected again: the new row starts over, it must not look like the old one.
+    assert.strictEqual(await rt.store.accounts.remove(OWNER, 'twitch'), true);
+    await rt.store.accounts.connect(OWNER, 'twitch', { access: 'new_access', refresh: 'new_refresh', scopes: ['user:write:chat'], expiresIn: 3600_000 }, { account_id: '1234', login: 'alexlive', name: 'AlexLive' });
+    release();
+    assert.strictEqual(await slow, null, 'the disconnected sign-in is not handed out');
+    fake.hold = null;
+    const row = await rt.db.prepare("SELECT * FROM connected_accounts WHERE owner_subject = ? AND platform = 'twitch'").get(OWNER);
+    assert.deepStrictEqual([rt.box.open(row.access_enc), rt.box.open(row.refresh_enc), row.state], ['new_access', 'new_refresh', 'connected']);
+    assert.strictEqual((await rt.store.accounts.forDestination(target)).token, 'new_access');
+
+    // The same when the platform refuses the old renewal: the new sign-in is not told to connect again.
+    clock.advance(3600_000);
+    fake.hold = new Promise((r) => { release = r; });
+    fake.renew = () => ({ ok: false, status: 400, json: async () => ({ error: 'invalid_grant' }) });
+    const refused = rt.store.accounts.forDestination(target);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    await rt.store.accounts.remove(OWNER, 'twitch');
+    await rt.store.accounts.connect(OWNER, 'twitch', { access: 'newer_access', refresh: 'newer_refresh', scopes: ['user:write:chat'], expiresIn: 3600_000 }, { account_id: '1234', login: 'alexlive', name: 'AlexLive' });
+    release();
+    assert.strictEqual(await refused, null);
+    assert.strictEqual((await rt.store.accounts.get(OWNER, 'twitch')).state, 'connected');
+});
+
+t('Twitch: a login is the channel exactly, so alex_live never writes as if it were alexlive', async () => {
+    const fake = fakePlatforms();
+    const { rt, target } = await accountsRuntime(fake);
+    await rt.store.accounts.connect(OWNER, 'twitch', { access: 'a', refresh: null, scopes: ['user:write:chat'], expiresIn: null }, { account_id: '55', login: 'alex_live', name: 'alex_live' });
+    assert.strictEqual(await rt.store.accounts.forDestination({ ...target, room: 'alexlive' }), null);
+    assert.strictEqual((await rt.store.accounts.forDestination({ ...target, room: 'Alex_Live' })).login, 'alex_live');
+});
+
+t('OPENRE_ACCOUNTS off: an account connected before is not written as (the person cannot see or disconnect it)', async () => {
+    const fake = fakePlatforms();
+    const { rt, target } = await accountsRuntime(fake);
+    const off = await runtime({ dir, env: { ...ON, OPENRE_ACCOUNTS: 'off' }, fetchImpl: fake.fetch });
+    assert.strictEqual(await off.store.accounts.forDestination(target), null);
+    const got = [];
+    const writer = { max: 500, links: false, limits: () => ({ lines: 15, perMs: 30000 }), write: async (d, text) => { got.push(text); return { id: 'm1' }; } };
+    const chat = createChat({ rt: { ...off, config: { ...off.config, chat: { ...off.config.chat, relayOut: true } } }, drivers: {}, writers: { twitch: writer }, log: silent });
+    chat.out.sync([{ ...target, session_id: 'ses_1' }]);
+    chat.out.offer({ id: 'openvibe:2', stream_id: target.stream_id, born_on: 'openvibe', text: 'hello', writer: { id: 'usr_a', name: 'sam' }, may_go_out: true });
+    await chat.out.flush();
+    assert.deepStrictEqual(got, []);
+    assert.ok((await rt.store.accounts.forDestination(target)), 'on, the same account writes');
+});
+
+t('a sign-in that comes back without a right it asked for is not "connected", and keeps what the account had', async () => {
+    const fake = fakePlatforms();
+    const plain = fake.fetch;
+    let granted = ['channel:read:stream_key'];
+    const fetchImpl = async (url, init = {}) => {
+        const u = new URL(url);
+        if (u.pathname === '/oauth2/token') {
+            fake.calls.push({ url: `${u.origin}${u.pathname}`, form: Object.fromEntries(new URLSearchParams(String(init.body || ''))), headers: {} });
+            return { ok: true, status: 200, json: async () => ({ access_token: 'partial', refresh_token: 'partial_r', expires_in: 14400, scope: granted }) };
+        }
+        return plain(url, init);
+    };
+    const api = await bootApi({ dir, env: ON, fetchImpl });
+    await api.rt.db.prepare('DELETE FROM connected_accounts').run();
+    const asked = await connect(api, 'twitch');
+    assert.strictEqual(asked.to.searchParams.get('scope'), 'user:write:chat');
+    assert.strictEqual(asked.back.status, 400, 'chat was asked for, only the stream key came back');
+    assert.match(asked.back.text, /did not give the rights it was asked for/);
+    assert.strictEqual(await api.rt.store.accounts.get(OWNER, 'twitch'), null);
+
+    // An account that restreams (video) and now connects for chat: a sign-in with chat only would take video away.
+    await api.rt.store.accounts.connect(OWNER, 'twitch', { access: 'v', refresh: 'vr', scopes: ['channel:read:stream_key'], expiresIn: null }, { account_id: '1234', login: 'alexlive', name: 'AlexLive' });
+    granted = ['user:write:chat'];
+    const more = await connect(api, 'twitch');
+    assert.strictEqual(more.to.searchParams.get('scope'), 'user:write:chat channel:read:stream_key');
+    assert.strictEqual(more.back.status, 400);
+    assert.deepStrictEqual((await api.rt.store.accounts.get(OWNER, 'twitch')).can, ['video']);
+    granted = ['user:write:chat', 'channel:read:stream_key'];
+    const all = await connect(api, 'twitch');
+    assert.strictEqual(all.back.headers.get('location'), 'https://openvibe.live/studio/go-live?connected=twitch');
+    assert.deepStrictEqual((await api.rt.store.accounts.get(OWNER, 'twitch')).can, ['chat', 'video']);
+    await api.close();
+});
+
 t.run();

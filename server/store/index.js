@@ -40,7 +40,7 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
     // Twitch and Kick accounts a person connected (server/accounts): the chat relay writes as them.
-    const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
+    const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, enabled: config.accounts.enabled, log });
     return { definitions, workers, sessions, outputs, recordings, accounts };
 }
 
