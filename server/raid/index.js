@@ -14,6 +14,10 @@
  * countdown of this raid id), then the line in each other platform's chat, as server/chat/writers.js allows it now (a
  * writer whose limits say no lines, YouTube at the end of its day, gets none and says why). The countdown lives in
  * this process: a restart during it forgets the raid, and nobody is moved.
+ *
+ * What a stop or the end does happens once even when its event cannot go out (the outbox is down): a stop still takes
+ * Twitch's raid back, the end still writes its lines. The event is kept on the raid and sent again, by itself every
+ * RETRY_MS (RETRIES times) and by the next stop (DELETE) or go; sending it again never does the rest again.
  */
 const { StoreError } = require('../store/definitions');
 const { TYPES } = require('../events');
@@ -23,6 +27,8 @@ const { targetOf, planRaid } = require('./plan');
 const COUNT_MIN_MS = 10_000;
 const COUNT_MAX_MS = 120_000;
 const KEEP_MS = 10 * 60_000;
+const RETRY_MS = 5_000;
+const RETRIES = 6;
 
 const later = (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return () => clearTimeout(t); };
 
@@ -46,6 +52,25 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
             event_type: type, actor: actor(by), subject: { type: 'stream', id: r.stream_id }, visibility: 'internal', priority: 'important',
             payload: { ...rest, raid_id: r.id, owner: { type: 'user', id: r.owner }, places: places.map(({ place, does }) => ({ place, does })) },
         });
+    }
+    // An event that could not go out stays on the raid (r.unsent) until it does; one sender at a time.
+    async function announce(r, type, by) {
+        try {
+            await emit(type, r, by);
+            r.unsent = null;
+        } catch (err) {
+            r.unsent = { type, by };
+            if ((r.tries = (r.tries || 0) + 1) <= RETRIES) {
+                schedule(() => resend(r).catch((e) => log.warn(`[raid] ${r.id}: ${type} not sent again: ${e && e.message}`)), RETRY_MS);
+            }
+            throw err;
+        }
+    }
+    async function resend(r) {
+        const u = r.unsent;
+        if (!u) return;
+        r.unsent = null;
+        await announce(r, u.type, u.by);
     }
     function prune() {
         for (const [id, r] of raids) if (r.ended_at && now() - r.ended_at > KEEP_MS) raids.delete(id);
@@ -81,7 +106,7 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
             id: newId('raid', at), stream_id: d.id, session_id: live.id, owner: d.owner_subject, state: 'counting', to, countdown_ms: ms,
             from_name: String(input.from_name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || null,
             started_at: at, go_at: at + ms, ended_at: null, rooms: Object.fromEntries(dests.map((x) => [x.id, x.channel_ref])),
-            places: planRaid({ target: to, destinations: dests, writers, rights }), cancel: null,
+            places: planRaid({ target: to, destinations: dests, writers, rights }), cancel: null, unsent: null, tries: 0,
         };
         for (const p of r.places.filter((q) => q.does === 'raid')) {
             try {
@@ -105,12 +130,18 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
 
     async function stop(d, by = null) {
         const r = raids.get(d.id);
+        // Stopped already, but its event did not go out: only the event is sent again, Twitch's raid was taken back.
+        if (r && r.state === 'stopped' && r.unsent) { await resend(r); return show(r); }
         if (!r || r.state !== 'counting') throw new StoreError(409, 'openre.no_raid', 'no raid is counting down');
         r.state = 'stopped';
         r.ended_at = now();
         if (r.cancel) r.cancel();
-        await emit(TYPES.raidStopped, r, by);
-        await untwitch(r);
+        try {
+            await announce(r, TYPES.raidStopped, by);
+        } finally {
+            // Nobody goes, whether or not the event went out.
+            await untwitch(r);
+        }
         return show(r);
     }
 
@@ -122,12 +153,23 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
     }
 
     async function go(r) {
+        // Gone already, but openre.raid.go did not go out: only the event is sent again, the lines were written.
+        if (r.state === 'gone' && r.unsent) { await resend(r); return show(r); }
         if (r.state !== 'counting' || raids.get(r.stream_id) !== r) return show(r);
         // Nobody goes before the countdown they saw has ended.
         if (now() < r.go_at) { r.cancel = schedule(() => go(r).catch(() => {}), r.go_at - now()); return show(r); }
         r.state = 'gone';
         r.ended_at = now();
-        await emit(TYPES.raidGo, r, r.owner);
+        try {
+            await announce(r, TYPES.raidGo, r.owner);
+        } finally {
+            // The other chats hear where everybody went, whether or not the event went out.
+            await writeLines(r);
+        }
+        return show(r);
+    }
+
+    async function writeLines(r) {
         for (const p of r.places) {
             if (p.does === 'raid' || p.does === 'move') { p.done = true; continue; }
             if (p.does !== 'line') continue;
@@ -141,10 +183,9 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
                 p.done = true;
             } catch (err) { p.error = err.message; }
         }
-        return show(r);
     }
 
     return { start, stop, go: async (id) => (raids.get(id) ? await go(raids.get(id)) : null), current: (id) => { prune(); return show(raids.get(id)) || null; } };
 }
 
-module.exports = { createRaids, COUNT_MIN_MS, COUNT_MAX_MS };
+module.exports = { createRaids, COUNT_MIN_MS, COUNT_MAX_MS, RETRY_MS };

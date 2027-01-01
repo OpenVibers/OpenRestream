@@ -67,6 +67,8 @@ never sooner, `openre.raid.go` (Live moves the viewers who saw that raid id's co
 is on Twitch (asked for at the start, right `raid` = `channel:manage:raids`, only with `?for=raid`), else one friendly line in
 each other chat as the owner's account (a link only where the writer takes links; Twitch names no other service). The countdown
 lives in the API process: a restart forgets it and nobody is moved.
+A stop or an end whose event cannot go out (outbox down) still does its part once (Twitch's raid taken back, the lines
+written); the event stays on the raid and goes again every 5 s (six times) or with the next `DELETE`, never redoing the rest.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer

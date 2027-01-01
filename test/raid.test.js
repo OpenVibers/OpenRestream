@@ -6,7 +6,7 @@
 const assert = require('assert');
 const { runtime, bootApi, request, userToken, manualClock, suite, silent, tmpDir, outboxEnvelopes, OWNER, OTHER } = require('./helpers');
 const { load } = require('../server/config');
-const { createRaids } = require('../server/raid');
+const { createRaids, RETRY_MS } = require('../server/raid');
 const { targetOf, planRaid } = require('../server/raid/plan');
 const { createWriters } = require('../server/chat/writers');
 const { purposesOf, scopesFor } = require('../server/accounts/providers');
@@ -169,6 +169,50 @@ t('the countdown could not be announced: no raid stays behind, Twitch\'s is take
     assert.deepStrictEqual([s.writers.twitch.raids, s.writers.twitch.unraids, s.timers.length], [['boblive'], 1, 0]);
     assert.strictEqual(s.raids.current(s.definition.id), null);
     assert.strictEqual((await s.raids.start(s.definition, { to: { place: 'openvibe', channel: 'bob' } })).state, 'counting');
+});
+
+t('stop-outbox-down: stopped while the outbox is down, Twitch\'s raid is still taken back once and the event is sent again', async () => {
+    const s = await setup();
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    await s.raids.start(s.definition, { to: { place: 'twitch', channel: 'boblive' } }, OWNER);
+    const countdown = s.timers[0];
+    const enqueue = s.rt.events.enqueue;
+    s.rt.events.enqueue = async () => { throw new Error('outbox down'); };
+    await assert.rejects(s.raids.stop(s.definition, OWNER), /outbox down/);
+    assert.deepStrictEqual([s.writers.twitch.unraids, s.raids.current(s.definition.id).state, countdown.off], [1, 'stopped', true], 'nobody goes though the event failed');
+    await assert.rejects(s.raids.stop(s.definition, OWNER), /outbox down/, 'a retry while it is still down says so again');
+    s.rt.events.enqueue = enqueue;
+    assert.strictEqual((await s.raids.stop(s.definition, OWNER)).state, 'stopped', 'the stop can be retried');
+    assert.deepStrictEqual((await s.types()).map((e) => e.event_type), ['openre.raid.counting', 'openre.raid.stopped']);
+    assert.strictEqual(s.writers.twitch.unraids, 1, 'the retry does not take the raid back again');
+    while (s.timers.some((x) => !x.off)) await s.fire(); // the countdown and the retries that come by themselves
+    assert.deepStrictEqual((await s.types()).map((e) => e.event_type), ['openre.raid.counting', 'openre.raid.stopped'], 'sent once');
+    assert.deepStrictEqual([s.writers.twitch.got, s.writers.kick.got, s.writers.twitch.unraids], [[], [], 1]);
+    await assert.rejects(s.raids.stop(s.definition), { code: 'openre.no_raid' });
+});
+
+t('go-outbox-down: the end while the outbox is down still writes each line once, openre.raid.go is sent again by itself', async () => {
+    const s = await setup();
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    await s.raids.start(s.definition, { to: { place: 'openvibe', channel: 'bob', name: 'Bob' } }, OWNER);
+    s.clock.advance(30000);
+    const enqueue = s.rt.events.enqueue;
+    s.rt.events.enqueue = async () => { throw new Error('outbox down'); };
+    await s.fire();
+    assert.strictEqual(s.raids.current(s.definition.id).state, 'gone');
+    assert.deepStrictEqual([s.writers.twitch.got.length, s.writers.kick.got.length], [1, 1], 'the lines do not wait for the event');
+    assert.deepStrictEqual((await s.types()).map((e) => e.event_type), ['openre.raid.counting']);
+    assert.strictEqual(s.timers.at(-1).ms, RETRY_MS, 'the event is tried again by itself');
+    await assert.rejects(s.raids.go(s.definition.id), /outbox down/);
+    s.rt.events.enqueue = enqueue;
+    await s.fire();
+    const events = await s.types();
+    assert.deepStrictEqual(events.map((e) => e.event_type), ['openre.raid.counting', 'openre.raid.go']);
+    assert.strictEqual(events[1].payload.raid_id, events[0].payload.raid_id, 'Live moves the viewers who saw this countdown');
+    assert.strictEqual((await s.raids.go(s.definition.id)).state, 'gone');
+    while (s.timers.some((x) => !x.off)) await s.fire();
+    assert.deepStrictEqual((await s.types()).map((e) => e.event_type), ['openre.raid.counting', 'openre.raid.go'], 'sent once');
+    assert.deepStrictEqual([s.writers.twitch.got.length, s.writers.kick.got.length], [1, 1], 'no line twice');
 });
 
 t('Twitch\'s raid through Helix with channel:manage:raids; the right is asked for only with ?for=raid', async () => {
