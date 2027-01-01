@@ -88,6 +88,7 @@ function createDefinitions({ db, config, events, clock }) {
             ...d,
             protocols: parseJson(d.protocols, ['rtmp']),
             mirror_to_live: Boolean(d.mirror_to_live),
+            own_fallback: d.own_fallback == null ? true : Boolean(Number(d.own_fallback)),
             record_to: d.record_to || null,
             external_refs: await q.refs.all(id),
         };
@@ -150,6 +151,11 @@ function createDefinitions({ db, config, events, clock }) {
             if (!WHERE.includes(input.where)) throw new StoreError(400, 'openre.invalid_field', `where must be one of ${WHERE.join(', ')}`);
             if (input.where === 'own' && base.run_where !== 'own' && !config.outputs.ownMachines) throw new StoreError(409, 'openre.own_machines_off', 'restreaming from your own machine is not switched on yet');
             out.run_where = input.where;
+        }
+        // If the machine goes away, OpenVibe's server takes over (on), or the places wait for it to come back (off).
+        if (input.own_fallback !== undefined) {
+            if (typeof input.own_fallback !== 'boolean') throw new StoreError(400, 'openre.invalid_field', 'own_fallback must be true or false');
+            out.own_fallback = input.own_fallback ? 1 : 0;
         }
         // The stream that never drops, as the streamer chose it (server/hold.js): minutes and the card's colours.
         if (input.hold !== undefined) {

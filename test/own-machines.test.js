@@ -8,6 +8,7 @@ const { serviceAuth } = require('openvibe-contracts');
 const { bootApi, request, userToken, serviceToken, manualClock, suite, silent, sleep, privateKey, ISSUER, OWNER, OTHER } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { open } = require('../server/own-seal');
+const { createToldStop } = require('../server/api/own-machines');
 
 const t = suite('own-machines');
 const LINK_A = 'lnk_01J0000000000000000000000A';
@@ -136,7 +137,8 @@ t('a person\'s machines carry all of their places, share them, and see nobody el
         assert.strictEqual(await count(rt, b.id), 12);
         assert.strictEqual(await count(rt, server.id), 0);
 
-        // The last machine's lease runs out: the outputs wait for a machine of the person, never for our server.
+        // The last machine's lease runs out: the outputs wait for a machine of the person (our server takes over only
+        // after OPENRE_OWN_TAKEOVER_MS, below).
         clock.advance(rt.config.workers.leaseMs + 1);
         await rt.store.workers.heartbeat(server.id);
         await rt.store.workers.heartbeat(other.id);
@@ -154,8 +156,8 @@ t('a person\'s machines carry all of their places, share them, and see nobody el
     } finally { await api.close(); }
 });
 
-/** A live where: own stream of OWNER with n places, and the coordinator. */
-async function ownLive(api, n, { endpoints } = {}) {
+/** A live where: own stream of OWNER with n places (with a clock: each a millisecond after the last), and the coordinator. */
+async function ownLive(api, n, { endpoints, clock } = {}) {
     const { rt } = api;
     const coordinator = createCoordinator({ rt, media: null, log: silent });
     const me = userToken();
@@ -163,6 +165,7 @@ async function ownLive(api, n, { endpoints } = {}) {
     await request(api.base, 'PATCH', `/api/v1/streams/${id}`, { token: me, body: { where: 'own' } });
     const dests = [];
     for (let i = 0; i < n; i++) {
+        if (clock) clock.advance(1);
         const d = await request(api.base, 'POST', `/api/v1/streams/${id}/destinations`, { token: me, body: { platform: 'custom', name: `Place ${i}`, server_url: 'rtmp://127.0.0.1:19350/app', stream_key: `live_key_${i}` } });
         assert.strictEqual(d.status, 201, d.text);
         dests.push(d.body.destination.id);
@@ -393,6 +396,204 @@ t('the heartbeat gives each place its shape from its quality, and the platform\'
         assert.deepStrictEqual(by[dests[2]].shape, { picture: 'as_is', crop_x: null, width: 1280, height: 720, fps: 30, video_kbps: 2500, audio_kbps: 128, encoder_preset: 'ultrafast', keyframe_frames: 60 });
         assert.strictEqual(by[dests[3]].server_url, null, 'no usual server: the machine says so, it never guesses');
         assert.deepStrictEqual(by[dests[3]].shape, { picture: 'as_is', crop_x: null, width: null, height: null, fps: null, video_kbps: 8000, audio_kbps: 192, encoder_preset: 'fast', keyframe_frames: 60 });
+    } finally { await api.close(); }
+});
+
+t('an ended place is closed: told stop at one heartbeat, stopped at the next, and the machine carries nothing', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    try {
+        const { coordinator, me, sessionId } = await ownLive(api, 2);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const hb = (await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token })).body.outputs;
+        for (const o of hb) {
+            const r = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/outputs/${o.id}/report`, { token: a.token, body: { epoch: o.epoch, state: 'live' } });
+            assert.strictEqual(r.body.applied, true);
+        }
+        // The session ends: desired goes to stop, and that raised the epoch Link 0.98.0 holds.
+        await rt.store.sessions.transition(sessionId, 'ending');
+        await rt.store.sessions.transition(sessionId, 'ended');
+        const told = (await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token })).body.outputs;
+        assert.deepStrictEqual(told.map((o) => o.desired), ['stop', 'stop']);
+        for (const o of told) {
+            // Link 0.98.0 stops the output and reports it for the epoch it held: that changes nothing.
+            const old = hb.find((x) => x.id === o.id);
+            assert.ok(o.epoch > old.epoch);
+            const r = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/outputs/${o.id}/report`, { token: a.token, body: { epoch: old.epoch, state: 'stopped' } });
+            assert.strictEqual(r.body.applied, false);
+            assert.strictEqual((await rt.store.outputs.outputRow(o.id)).state, 'live', 'never closed in the heartbeat that told the stop');
+        }
+        const next = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token });
+        assert.deepStrictEqual(next.body.outputs, [], 'nothing left to carry');
+        for (const o of told) {
+            const row = await rt.store.outputs.outputRow(o.id);
+            assert.strictEqual(row.state, 'stopped');
+            assert.ok(row.ended_at);
+        }
+        const list = await request(api.base, 'GET', '/api/v1/own-machines', { token: me });
+        assert.deepStrictEqual(list.body.machines.map((m) => m.carries), [0]);
+    } finally { await api.close(); }
+});
+
+t('what was told to stop is kept for one answer a machine, and forgotten for a machine that never asks again', () => {
+    const told = createToldStop(15000);
+    told.told('m1', [{ id: 'o1', epoch: 2 }], 1000);
+    told.told('m2', [], 1000);
+    assert.strictEqual(told.size(), 1, 'a machine told no stop is not kept');
+    told.told('m3', [{ id: 'o3', epoch: 5 }], 20000);
+    assert.strictEqual(told.size(), 1, 'm1 never asked again within a lease: let go');
+    assert.deepStrictEqual(told.take('m3'), [{ id: 'o3', epoch: 5 }]);
+    assert.deepStrictEqual(told.take('m3'), [], 'each stop is closed once');
+    assert.strictEqual(told.size(), 0);
+});
+
+/** The clock moves on by ms while our workers (not the person's machines) keep their heartbeats. */
+async function later(rt, clock, ms, ...workers) {
+    clock.advance(ms);
+    for (const id of workers) await rt.store.workers.heartbeat(id);
+}
+
+/** Where the outputs of a session are now: [on our server, on the machine, waiting]. */
+async function where(rt, sessionId, serverIds, machineIds) {
+    const rows = (await rt.store.outputs.outputsOfSession(sessionId)).filter((o) => o.state !== 'stopped');
+    return [
+        rows.filter((o) => o.worker && serverIds.includes(o.worker.id)).length,
+        rows.filter((o) => o.worker && machineIds.includes(o.worker.id)).length,
+        rows.filter((o) => !o.worker).length,
+    ];
+}
+
+t('the machine goes away: after the wait our server takes the first 10 places over, and keeps them until the end', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, me, id, dests, sessionId, ingestId } = await ownLive(api, 12, { clock });
+        assert.strictEqual((await request(api.base, 'GET', `/api/v1/streams/${id}`, { token: me })).body.stream.own_fallback, true, 'on by default');
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const held = new Map((await rt.store.outputs.forWorker(a.id)).map((o) => [o.id, o.delivery_epoch]));
+        assert.strictEqual(held.size, 12);
+
+        // The machine goes silent: lost after its lease, and its places wait OPENRE_OWN_TAKEOVER_MS for it.
+        await later(rt, clock, rt.config.workers.leaseMs + 1, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.strictEqual((await rt.store.workers.get(a.id)).state, 'lost');
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [0, 0, 12]);
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs - 1, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [0, 0, 12], 'not before the wait');
+        await later(rt, clock, 1, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [10, 0, 2], 'our server carries 10 places');
+        const outs = (await request(api.base, 'GET', `/api/v1/sessions/${sessionId}/outputs`, { token: me })).body.outputs;
+        const runsOn = Object.fromEntries(outs.map((o) => [o.destination_id, o.runs_on]));
+        assert.deepStrictEqual(dests.map((d) => runsOn[d]), [...Array(10).fill('server'), 'own', 'own'], 'the first 10 in their order');
+        assert.ok(outs.filter((o) => o.runs_on === 'server').every((o) => o.taken_over));
+        const places = (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.places;
+        assert.deepStrictEqual(places.map((p) => p.runs_on), [...Array(10).fill('server'), 'own', 'own']);
+        assert.ok(places.every((p) => p.stream_id === id && p.machine === null));
+        // Our restream worker runs them as any of its own.
+        assert.strictEqual(await count(rt, server.id), 10);
+
+        // The machine comes back: nothing our server took moves, the 2 waiting places go to it, and the epoch it held
+        // is gone (its report changes nothing, so it stops).
+        const b = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [10, 2, 0]);
+        const gone = (await rt.store.outputs.forWorker(server.id))[0];
+        const r = await request(api.base, 'POST', `/api/v1/own-machine/${b.id}/outputs/${gone.id}/report`, { token: b.token, body: { epoch: held.get(gone.id), state: 'live' } });
+        assert.strictEqual(r.body.applied, false);
+        // Never back and forth: a place our server lets go (its worker drains, say) goes back to our server.
+        assert.strictEqual(await rt.store.outputs.release(server.id), 10);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [10, 2, 0]);
+
+        // A new place of this session goes to the machine, and so does the whole next session.
+        await request(api.base, 'POST', `/api/v1/streams/${id}/destinations`, { token: me, body: { platform: 'custom', name: 'Place 12', server_url: 'rtmp://127.0.0.1:19350/app', stream_key: 'live_key_12' } });
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [10, 3, 0]);
+        await rt.store.sessions.transition(sessionId, 'ending');
+        await rt.store.sessions.transition(sessionId, 'ended');
+        const next = await rt.store.sessions.admit({ definition: await rt.store.definitions.get(id), key: null, protocol: 'rtmp', worker: await rt.store.workers.get(ingestId) });
+        await rt.store.sessions.transition(next.session.id, 'live');
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, next.session.id, [server.id], [b.id]), [0, 13, 0]);
+    } finally { await api.close(); }
+});
+
+t('own_fallback off: the places wait for the machine, however long', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, me, id, sessionId, ingestId } = await ownLive(api, 12);
+        const bad = await request(api.base, 'PATCH', `/api/v1/streams/${id}`, { token: me, body: { own_fallback: 'yes' } });
+        assert.strictEqual(bad.status, 400);
+        assert.strictEqual(bad.body.code, 'openre.invalid_field');
+        const off = await request(api.base, 'PATCH', `/api/v1/streams/${id}`, { token: me, body: { own_fallback: false } });
+        assert.strictEqual(off.body.stream.own_fallback, false);
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        await later(rt, clock, rt.config.workers.leaseMs + 1, server.id, ingestId);
+        await coordinator.syncTick();
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs * 6, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [0, 0, 12]);
+    } finally { await api.close(); }
+});
+
+t('a machine away for less than the wait gets every place back', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, sessionId, ingestId } = await ownLive(api, 12);
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        await later(rt, clock, rt.config.workers.leaseMs + 1, server.id, ingestId);
+        await coordinator.syncTick();
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs - 1000, server.id, ingestId);
+        const b = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id, b.id]), [0, 12, 0]);
+        // Alive and well past the wait: nothing moves to our server.
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs, server.id, ingestId, b.id);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [0, 12, 0]);
+    } finally { await api.close(); }
+});
+
+t('two coordinators at once never both give one place away, nor more than 10', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, sessionId, ingestId } = await ownLive(api, 12);
+        const other = createCoordinator({ rt, media: null, log: silent, holder: 'coordinator:other' });
+        const one = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(one.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        await later(rt, clock, rt.config.workers.leaseMs + 1, one.id, ingestId);
+        await coordinator.syncTick();
+        // A newer restream generation starts meanwhile: each side may pick another worker.
+        const two = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(two.id);
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs, one.id, two.id, ingestId);
+        const given = await Promise.all([rt.store.outputs.takeOver(await rt.store.workers.get(one.id)), other.syncTick(), rt.store.outputs.takeOver(await rt.store.workers.get(two.id)), coordinator.syncTick()]);
+        const taken = given[0] + given[1].outputsTakenOver + given[2] + given[3].outputsTakenOver;
+        assert.strictEqual(taken, 10, JSON.stringify(given));
+        assert.deepStrictEqual(await where(rt, sessionId, [one.id, two.id], [a.id]), [10, 0, 2]);
+        const rows = await rt.db.prepare('SELECT COUNT(*) AS n FROM outputs WHERE session_id = ? AND taken_at IS NOT NULL').get(sessionId);
+        assert.strictEqual(Number(rows.n), 10);
     } finally { await api.close(); }
 });
 
