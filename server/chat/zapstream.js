@@ -14,7 +14,8 @@
  *      we connected, and the live event itself (its p tags marked Host are the streamer). A second REQ follows the people
  *      who wrote (at most 200, asked again at most every whoMs): their kind 0 profile (name, picture) and their kind 5
  *      deletions. NIP-09 (09.md, read 2027-01-01): a deletion takes a line away only when its author wrote that line.
- *   3. Every event's signature is checked (live-post's valid); the same line from two relays comes once.
+ *   3. Every event's signature is checked (live-post's valid); the same line from two relays comes once. A deletion that
+ *      comes before its line (from a faster relay) is kept (the last 1000, by line and author) and that line never shows.
  * NIP-30 custom emoji (30.md, read 2027-01-01): ":shortcode:" with an "emoji" tag of that shortcode keeps its name in the
  * text and gets its place (code points, as Twitch); the picture's https address is its id. Nostr has no badges, colours
  * or logins: they stay empty; a writer without a profile yet is named by the start of their npub. The connection is in
@@ -34,6 +35,7 @@ const ROOM_MAX = 200;
 const RELAYS_MAX = 3;
 const SEEN_MAX = 5000;
 const WRITERS_MAX = 200;
+const EARLY_MAX = 1000;
 const str = (v, max) => (typeof v === 'string' && v && v.length <= max ? v : null);
 
 // ── NIP-19 naddr: bech32 (BIP-173) around type-length-value fields ──
@@ -172,6 +174,8 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
         const addr = `30311:${s.author}:${s.d}`;
         const since = Math.floor(clock.now() / 1000);
         const seen = new Map(); // line id -> its author ('' once taken away)
+        // A deletion can come (from another relay) before its line: `${line id}:${author}` kept until that line comes.
+        const early = new Set();
         const writers = new Map(); // pubkey -> { name, picture, at } or null before their profile came
         let hosts = new Set([s.author]);
         let hostsAt = -1;
@@ -194,12 +198,21 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
             if (e.kind === 1311) {
                 if (seen.has(e.id) || !tagged(e, 'a', addr) || !valid(e)) return;
                 if (seen.size >= SEEN_MAX) seen.delete(seen.keys().next().value);
-                seen.set(e.id, e.pubkey);
+                const gone = early.delete(`${e.id}:${e.pubkey}`);
+                seen.set(e.id, gone ? '' : e.pubkey);
+                if (gone) return;
                 meet(e.pubkey);
                 on.line(lineOf(e, writers.get(e.pubkey), hosts));
             } else if (e.kind === 5) {
                 const ids = e.tags.filter((t) => t[0] === 'e' && seen.get(t[1]) === e.pubkey).map((t) => t[1]);
-                if (!ids.length || !valid(e)) return;
+                const later = e.tags.filter((t) => t[0] === 'e' && HEX64.test(t[1]) && !seen.has(t[1])).map((t) => `${t[1]}:${e.pubkey}`);
+                if ((!ids.length && !later.some((k) => !early.has(k))) || !valid(e)) return;
+                for (const k of later.slice(0, EARLY_MAX)) {
+                    early.delete(k);
+                    if (early.size >= EARLY_MAX) early.delete(early.values().next().value);
+                    early.add(k);
+                }
+                if (!ids.length) return;
                 for (const id of ids) seen.set(id, '');
                 on.deleted({ ids });
             } else if (e.kind === 0) {

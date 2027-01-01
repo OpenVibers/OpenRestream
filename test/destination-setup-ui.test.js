@@ -63,7 +63,7 @@ t('an empty server takes the platform\'s usual one; Kick and custom still need t
         assert.match(editCustom.text, /<details class="ovk-fold" open><summary><span>Advanced/);
         assert.match(editCustom.text, /value="custom" checked/);
         const editTwitch = await request(api.base, 'GET', `/destinations/${by.twitch.id}`, { cookie });
-        assert.match(editTwitch.text, /name="channel_ref" maxlength="200" value="someone"/);
+        assert.match(editTwitch.text, /name="channel_ref" maxlength="1000" value="someone"/);
         assert.match(editTwitch.text, /<details class="ovk-fold"><summary>/, 'Advanced stays closed with nothing in it');
         const saved = await request(api.base, 'POST', `/destinations/${by.twitch.id}`, { cookie, form: { platform: 'twitch', server_url: '', stream_key: '', channel_ref: 'other_name', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf } });
         assert.strictEqual(saved.status, 303);

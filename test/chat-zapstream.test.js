@@ -10,7 +10,8 @@ const path = require('path');
 const { WebSocketServer } = require('ws');
 const Ajv = require('ajv/dist/2020');
 const addFormats = require('ajv-formats');
-const { runtime, suite, silent, waitFor, OWNER, ROOT } = require('./helpers');
+const { runtime, bootApi, request, userToken, suite, silent, waitFor, OWNER, ROOT } = require('./helpers');
+const { csrfFor } = require('../server/ui/routes');
 const { load } = require('../server/config');
 const catalogue = require('../server/catalogue');
 const { createChatRelay } = require('../server/chat/relay');
@@ -121,6 +122,8 @@ t('lines come from every relay once, signed, with emoji and the host; a profile 
     r1.push('who', ev(VIEWER, 0, [], JSON.stringify({ name: 'viewer_one', picture: 'https://pics.example.org/v.png' })));
     const again = ev(VIEWER, 1311, [['a', ADDR]], 'again', NOW + 2);
     r1.push('chat', again);
+    // The line first (a deletion that comes before its line is the next test's).
+    await waitFor(() => events.some((e) => e.subject.id === `zap-stream:${again.id}`), { what: 'the line to take away' });
     r2.push('who', ev(OTHER, 5, [['e', again.id], ['k', '1311']]));
     r2.push('who', ev(VIEWER, 5, [['e', again.id], ['k', '1311']]));
     r1.push('who', ev(VIEWER, 5, [['e', again.id], ['k', '1311']], '', NOW + 3));
@@ -150,6 +153,70 @@ t('lines come from every relay once, signed, with emoji and the host; a profile 
     assert.ok(!logged.some((x) => /beautiful|thanks|again/.test(x)), 'no line is logged');
     await r1.close();
     await r2.close();
+});
+
+// Review of 5d781e84 (C2): a deletion from a faster relay can come before its line from a slower one.
+t('delete-before-line: the author\'s deletion that comes first keeps the line away; another\'s, or a forged one, does not', async () => {
+    const [r1, r2] = [await fakeRelay(), await fakeRelay()];
+    const got = [];
+    const on = { open() {}, line: (l) => got.push(['line', l.text]), deleted: (d) => got.push(['deleted', d.ids]), closed() {}, ended() {} };
+    const driver = createZapStreamDriver({ tls: false, isAllowed: () => true, clock: { now: () => NOW * 1000 }, whoMs: 5 });
+    const h = driver.connect(encodeNaddr({ author: pub(SERVICE), d: D, relays: [r1.url, r2.url] }), on);
+    await waitFor(() => r1.conns.length && r2.conns.length, { what: 'both relays' });
+    const marks = { n: 0 };
+    // A line on the same socket after the others: once it is here, the relay's earlier events were read.
+    const mark = async (r) => { const m = `mark ${++marks.n}`; r.push('chat', ev(HOST, 1311, [['a', ADDR]], m, NOW + 10 + marks.n)); await waitFor(() => got.some((g) => g[1] === m), { what: m }); };
+    r1.push('chat', ev(VIEWER, 1311, [['a', ADDR]], 'hello'));
+    await waitFor(() => got.length === 1, { what: 'hello' });
+    await waitFor(() => r1.conns[0].got.some((m) => m[1] === 'who'), { what: 'the who subscription' });
+    const again = ev(VIEWER, 1311, [['a', ADDR]], 'again', NOW + 2);
+    const kept = ev(VIEWER, 1311, [['a', ADDR]], 'kept', NOW + 3);
+    const forgedFor = ev(VIEWER, 1311, [['a', ADDR]], 'not forged away', NOW + 4);
+    r2.push('who', ev(VIEWER, 5, [['e', again.id], ['k', '1311']], '', NOW + 5));
+    r2.push('who', ev(OTHER, 5, [['e', kept.id], ['k', '1311']], '', NOW + 5));
+    r2.push('who', { ...ev(VIEWER, 5, [['e', forgedFor.id], ['k', '1311']], '', NOW + 5), created_at: NOW + 6 });
+    await mark(r2);
+    r1.push('chat', again);
+    r1.push('chat', kept);
+    r1.push('chat', forgedFor);
+    await mark(r1);
+    r2.push('chat', again);
+    r2.push('who', ev(VIEWER, 5, [['e', again.id], ['k', '1311']], '', NOW + 7));
+    await mark(r2);
+    assert.deepStrictEqual(got.filter((g) => !/^mark /.test(g[1])), [['line', 'hello'], ['line', 'kept'], ['line', 'not forged away']],
+        'again never shows, from either relay, and is not taken away again; another author\'s or a forged deletion keeps the line');
+    h.close();
+    await r1.close();
+    await r2.close();
+});
+
+// Review of 5d781e84 (C1): the form's channel field let a browser cut a pasted naddr with three relays (252) to 200.
+t('long-form-paste: the stream address pasted in the form is kept whole and saved as a room that fits 200', async () => {
+    const api = await bootApi();
+    try {
+        const token = userToken({ subjectId: OWNER });
+        const cookie = `ov_token=${token}`;
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const page = await request(api.base, 'GET', `/streams/${def.id}`, { cookie });
+        assert.strictEqual(page.status, 200);
+        assert.match(page.text, /<input type="radio" name="platform" value="zap-stream"/);
+        const max = Number(/name="channel_ref" maxlength="(\d+)"/.exec(page.text)[1]);
+        const long = encodeNaddr({ author: pub(SERVICE), d: D, relays: ['wss://relay.example.org', 'wss://a-much-longer-relay-name.example.net', 'wss://third.example.com'] });
+        const one = encodeNaddr({ author: pub(SERVICE), d: D, relays: ['wss://relay.example.org'] });
+        assert.strictEqual(long.length, 252);
+        assert.strictEqual(one.length, 142);
+        const post = (pasted) => request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { platform: 'zap-stream', server_url: 'rtmp://ingest.example.org/live',
+            stream_key: 'sk_zap_1111', channel_ref: [...pasted].slice(0, max).join(''), quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrfFor(token) } });
+        for (const pasted of [long, `https://zap.stream/${long}`, one]) {
+            const res = await post(pasted);
+            assert.strictEqual(res.status, 303, `${pasted.length} characters pasted, as a browser keeps them (maxlength ${max}): ${res.text}`);
+        }
+        const saved = (await api.rt.store.outputs.destinations(def.id)).map((d) => d.channel_ref);
+        assert.deepStrictEqual(saved.map((r) => r.length), [142, 142, 142], 'saved within 200');
+        assert.deepStrictEqual(saved, [one, one, one], 'the first relay that fits, the stream\'s own address');
+        await assert.rejects(api.rt.store.outputs.createDestination(def.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', channel_ref: 'x'.repeat(65) }), /channel_ref for twitch/,
+            'the other platforms keep their own lengths in the store');
+    } finally { await api.close(); }
 });
 
 t('an address without a relay we may open is stopped, not tried again; a relay that refuses is said', async () => {
