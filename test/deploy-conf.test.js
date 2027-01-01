@@ -80,3 +80,11 @@ test('the openre.stream vhost returns 404 for /metrics, before the catch-all', (
     assert.ok(catchAll >= 0, 'the catch-all location / is present');
     assert.ok(metrics < catchAll, 'the metrics block comes before the catch-all');
 });
+
+test('an own machine\'s feed is proxied without buffering and with long reads, as /play/ is', () => {
+    const [apex] = serverBlocks(live(conf)).filter((b) => /^\s*server_name\s+openre\.stream\s*;/m.test(b) && /proxy_pass http:\/\/127\.0\.0\.1:4500;/m.test(b));
+    const start = apex.search(/^\s*location ~ \^\/api\/v1\/own-machine\/\[\^\/\]\+\/sessions\/\[\^\/\]\+\/feed\$ \{/m);
+    assert.ok(start >= 0, 'a regex location for the feed (it wins over the /api/ prefix)');
+    const block = apex.slice(start, apex.indexOf('}', start) + 1);
+    for (const d of ['proxy_pass http://127.0.0.1:4500', 'proxy_buffering off', 'proxy_read_timeout 12h', 'send_timeout 12h']) assert.ok(has(block, d), d);
+});

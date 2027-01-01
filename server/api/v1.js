@@ -54,6 +54,13 @@
  *                                  what was done on each platform and why not, same-name suggestions, and the undo. The
  *                                  streamer, or a service naming the streamer (Chat, for the moderators they chose);
  *                                  staff by themselves never (server/chat/moderation.js)
+ *   GET    /api/v1/categories?q=                openre.stream.read     our one map of categories: our name and each
+ *                                                                      platform's name for it (OPENRE_CHANNEL_INFO)
+ *   PUT    /api/v1/streams/:id/channel-info     openre.stream.write    one title everywhere (OPENRE_CHANNEL_INFO +
+ *                                  OPENRE_ACCOUNTS): { title?, category?, category_ids?: { twitch?, kick? }, tags? } →
+ *                                  what each connected platform took, the choices where it was unsure, and a connect
+ *                                  link where the right is missing. The streamer, or a service naming the streamer;
+ *                                  staff by themselves never (server/channel/info.js)
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -64,6 +71,7 @@ const alwaysOn = require('../always-on');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
+const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -637,6 +645,46 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (b.reason !== undefined && (typeof b.reason !== 'string' || b.reason.length > 500)) return fail(req, res, 400, 'validation.reason', 'reason is text of at most 500 characters');
         if (!person || person.includes(null)) return fail(req, res, 400, 'validation.person', 'person is 1 to 10 accounts { platform, id or login }');
         return res.json(await moderation.act(d.owner_subject, { act: b.act, minutes: b.act === 'timeout' ? minutes : null, reason: b.reason || '', person }));
+    }));
+
+    // One title everywhere: the streamer's own channels only, as their connected accounts; never staff acting for them.
+    const channelInfo = createChannelInfo({ accounts: store.accounts, fetchImpl: rt.fetchImpl || globalThis.fetch,
+        clientId: config.accounts.twitch.clientId, baseUrl: config.baseUrl });
+    const channelOff = (req, res) => (!config.channelInfo.enabled || !config.accounts.enabled
+        ? fail(req, res, 404, 'openre.not_found', 'one title everywhere is off (OPENRE_CHANNEL_INFO)') : null);
+    router.get('/categories', guard('openre.stream.read'), handle(async (req, res) => {
+        if (channelOff(req, res)) return undefined;
+        return res.json({ categories: searchCategories(String(req.query.q || '').slice(0, 100)) });
+    }));
+    const platformId = (v) => typeof v === 'string' && /^[0-9]{1,20}$/.test(v);
+    router.put('/streams/:id/channel-info', guard('openre.stream.write'), handle(async (req, res) => {
+        if (channelOff(req, res)) return undefined;
+        const d = await store.definitions.get(req.params.id);
+        // A service acts for one person (X-OV-Subject), a person for themselves: staff alone are never the streamer.
+        if (!d || d.state === 'archived' || !req.caller.subject || req.caller.subject !== d.owner_subject) return fail(req, res, 404, 'openre.stream_not_found', 'no such stream definition');
+        const b = req.body || {};
+        const change = {};
+        if (b.title !== undefined) {
+            change.title = cleanTitle(b.title);
+            if (change.title === null) return fail(req, res, 400, 'validation.title', 'a title is 1 to 140 characters');
+        }
+        if (b.category !== undefined) {
+            if (typeof b.category !== 'string' || !b.category.trim() || b.category.length > 100) return fail(req, res, 400, 'validation.category', 'a category is 1 to 100 characters');
+            change.category = b.category.trim();
+        }
+        if (b.category_ids !== undefined) {
+            const ids = b.category_ids;
+            if (!ids || typeof ids !== 'object' || Array.isArray(ids) || Object.entries(ids).some(([k, v]) => !['twitch', 'kick'].includes(k) || !platformId(v))) {
+                return fail(req, res, 400, 'validation.category_ids', 'category_ids is { twitch?, kick? }, each the platform\'s id as a string of digits');
+            }
+            change.category_ids = ids;
+        }
+        if (b.tags !== undefined) {
+            if (!Array.isArray(b.tags) || b.tags.length > 20 || b.tags.some((t) => typeof t !== 'string' || t.length > 100)) return fail(req, res, 400, 'validation.tags', 'tags are at most 20 words');
+            change.tags = cleanTags(b.tags);
+        }
+        if (!Object.keys(change).length) return fail(req, res, 400, 'validation.empty', 'name a title, a category or tags');
+        return res.json({ ...(change.tags ? { tags: change.tags } : {}), ...(await channelInfo.set(d.owner_subject, change)) });
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {
