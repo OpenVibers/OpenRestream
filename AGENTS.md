@@ -121,6 +121,11 @@ an output of it; `404` otherwise. The pull ends with the session, when the machi
 runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
 pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
+Each heartbeat `destination` carries its `shape` (`ffmpeg-args.js` `shapeOf`: picture, crop, size, fps, bitrates and
+encoder preset from its quality preset and overrides, what our server encodes for it) and, when its `server_url` is empty,
+the platform's usual server from the catalogue (its own nearest-server name, else its first; null if it has none).
+Link's upload test (`POST /api/v1/own-workers/upload-test`, anon, same switch): any bytes, at most 64 MB, `204` once all
+are read, nothing kept; four at once in this process, 30 s each; nginx passes it unbuffered, one at a time per address.
 
 **The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
 room, limits and measurements; places in the person's order; pins; what runs now; the time) → for each place a device,
