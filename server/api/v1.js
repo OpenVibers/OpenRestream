@@ -80,6 +80,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
             playback_visibility: d.playback_visibility,
             mirror_to_live: d.mirror_to_live,
             record_to: d.record_to || null,
+            where: d.run_where || 'server',
             state: d.state,
             revision: d.revision,
             external_refs: d.external_refs,
@@ -210,7 +211,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         let updated = await store.definitions.update(d.id, {
             title: b.title, description: b.description, protocols: b.protocols, recording_mode: b.recording_mode,
             recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, mirror_to_live: linkNow ? undefined : b.mirror_to_live, state: b.state,
-            record_to: b.record_to,
+            record_to: b.record_to, where: b.where,
         });
         let live = null;
         if (linkNow) { live = await liveLink.link(await store.definitions.get(d.id)); updated = await store.definitions.get(d.id); }

@@ -33,8 +33,22 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
             VALUES (?, ?, ?, 'run', 'pending', ?, ?)`),
         pendingUnassigned: db.prepare(`SELECT o.* FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
-            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' ORDER BY o.created_at`),
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'server' ORDER BY o.created_at`),
+        // Outputs of streams that run on their owner's own machine wait for one of that person's machines.
+        pendingOwn: db.prepare(`SELECT o.id, sd.owner_subject FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'own' ORDER BY o.created_at`),
+        // What one machine carries: its open outputs, and only those of streams its own person owns.
+        ownFor: db.prepare(`SELECT o.*, s.state AS session_state FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.worker_id = ? AND sd.owner_subject = ? AND o.state IN ${OPEN} ORDER BY o.created_at`),
         assign: db.prepare("UPDATE outputs SET worker_id = ?, worker_generation = ?, updated_at = ? WHERE id = ? AND worker_id IS NULL AND state = 'pending'"),
+        // To a person's machine: in the same statement, the machine is still ready and its person owns the stream.
+        assignOwn: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, updated_at = @now
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND EXISTS (
+                SELECT 1 FROM workers w JOIN ingest_sessions s ON s.id = outputs.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
+                WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')`),
         forWorker: db.prepare(`SELECT * FROM outputs WHERE worker_id = ? AND state IN ${OPEN}`),
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
@@ -166,16 +180,21 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     }
 
     async function createDestination(definitionId, input, { hold_reason = null } = {}) {
-        const def = await definitions.get(definitionId);
-        if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
-        if ((await q.countOf.get(definitionId)).n >= config.outputs.maxPerStream) throw new StoreError(409, 'openre.too_many_destinations', `at most ${config.outputs.maxPerStream} destinations per stream`);
         const f = destFields(input, { creating: true });
         const id = newId('destination', now());
-        const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
-        if (hold_reason) row.enabled = 0;
-        const cols = Object.keys(row);
-        await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
-        return publicDest(await q.getDest.get(id));
+        // The count and the stream's where in the same SERIALIZABLE transaction as the insert: a switch back to our
+        // server (at most maxPerStream places) and a new place at the same moment cannot both land.
+        return await db.tx(async () => {
+            const def = await definitions.get(definitionId);
+            if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
+            const max = def.run_where === 'own' ? config.outputs.maxPerOwnStream : config.outputs.maxPerStream;
+            if ((await q.countOf.get(definitionId)).n >= max) throw new StoreError(409, 'openre.too_many_destinations', `at most ${max} destinations per stream`);
+            const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
+            if (hold_reason) row.enabled = 0;
+            const cols = Object.keys(row);
+            await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
+            return publicDest(await q.getDest.get(id));
+        });
     }
 
     async function updateDestination(id, input) {
@@ -327,7 +346,23 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         return n;
     }
 
-    /** State changes reported by the restream worker, with the events they imply. */
+    /**
+     * Coordinator: a pending output of a stream with where: own goes to one of its owner's ready machines (the one
+     * carrying least), never to anybody else's and never to our server. Without a machine it waits for one.
+     */
+    async function assignOwn(readyOf) {
+        let n = 0;
+        const machines = new Map();
+        for (const o of await q.pendingOwn.all()) {
+            if (!machines.has(o.owner_subject)) machines.set(o.owner_subject, await readyOf(o.owner_subject));
+            const w = machines.get(o.owner_subject).sort((a, b) => a.carries - b.carries)[0];
+            if (!w || !(await q.assignOwn.run({ w: w.id, g: w.generation, now: now(), id: o.id })).changes) continue;
+            w.carries++;
+            n++;
+        }
+        return n;
+    }
+
     /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
      * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
@@ -403,6 +438,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         startDestination,
         stopDestination,
         assignPending,
+        assignOwn,
+        ownFor: async (workerId, owner) => await q.ownFor.all(workerId, owner),
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,

@@ -189,6 +189,11 @@ function load(env = process.env) {
             // Static OpenSSL ffmpeg for rtmps:// (GnuTLS rekeying issue, same as Live).
             ffmpegOpenSslPath: env.OPENRE_FFMPEG_OPENSSL_PATH || '',
             maxPerStream: int(env.OPENRE_MAX_DESTINATIONS, 10),
+            // A stream that runs on its owner's own machine (where: own) has no number of places from us; this only
+            // stops a runaway script from writing rows without end.
+            maxPerOwnStream: int(env.OPENRE_OWN_MAX_DESTINATIONS, 500),
+            // Own machines (OpenVibe.Link, worker kind restream-own): off until switched on.
+            ownMachines: bool(env.OPENRE_OWN_MACHINES, false),
             // SSRF: destinations may not point at loopback/private/link-local addresses unless
             // this is on (tests; a LAN restream box). Checked on write and again before ffmpeg.
             allowPrivateHosts: bool(env.OPENRE_DEST_ALLOW_PRIVATE, false),
