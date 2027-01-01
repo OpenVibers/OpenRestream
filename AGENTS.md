@@ -73,9 +73,14 @@ A stop or an end whose event cannot go out (outbox down) still does its part onc
 written); the event stays on the raid and goes again every 5 s (six times) or with the next `DELETE`, never redoing the rest.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
+Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch, Kick and YouTube, connected once with
+the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`,
+`youtube.force-ssl`; `for=read` asks YouTube for `youtube.readonly` only; the channel id is who on YouTube), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
-as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+as `accounts.forDestination` (the owner's own channel only), and a writer's 401 marks that sign-in "connect again" at once
+(`accounts.refused`); the YouTube reader uses `accounts.forReading` (official liveChat API, else the public page);
+`scripts/accounts-from-live.js` brings Live's over, YouTube too (dry run, counts only).
 One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
 `PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
 `channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;
