@@ -104,8 +104,9 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
      * One open session per definition: a second publisher with a valid key is refused while the
      * first is alive, exactly like Live's in-process ingest. A leftover open session whose lease
      * has expired (its worker died) is failed first, so a crashed worker never locks a stream out.
+     * source: 'live_feed' for Live's one feed (kept in media_info, which viewers and thumbnails merge into).
      */
-    async function admit({ definition, key, protocol, worker }) {
+    async function admit({ definition, key, protocol, worker, source = null }) {
         return await db.tx(async () => {
             for (const open of await q.openForDefinition.all(definition.id)) {
                 const leaseOk = open.lease_expires_at && open.lease_expires_at > now();
@@ -118,6 +119,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
                 worker_id: worker.id, worker_kind: worker.kind, worker_generation: worker.generation,
                 lease: now() + config.workers.leaseMs, now: now(),
             });
+            if (source) await q.mediaInfo.run(JSON.stringify({ source }), id);
             await q.transitionRow.run(id, null, 'starting', 'publish_accepted', `worker:${worker.id}`, now());
             return { session: shape(await q.get.get(id)) };
         });

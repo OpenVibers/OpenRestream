@@ -34,9 +34,12 @@ function createRecordings({ db, config, events, clock, definitions, sessions, wo
     const q = {
         get: db.prepare('SELECT * FROM recordings WHERE id = ?'),
         bySession: db.prepare('SELECT * FROM recordings WHERE session_id = ?'),
+        // Live's one feed (media_info.source 'live_feed', workers/webrtc/live-feed.js) is not recorded here: Live records
+        // its own stream, and asking Media for this session too made a second VOD of the same broadcast.
         missing: db.prepare(`SELECT s.id AS session_id, d.recording_mode AS mode, d.record_to FROM ingest_sessions s
             JOIN stream_definitions d ON d.id = s.definition_id LEFT JOIN recordings r ON r.session_id = s.id
-            WHERE s.state = 'live' AND d.recording_mode IN ('vod', 'clips') AND s.live_at <= ? AND r.id IS NULL`),
+            WHERE s.state = 'live' AND d.recording_mode IN ('vod', 'clips') AND s.live_at <= ? AND r.id IS NULL
+              AND COALESCE(NULLIF(s.media_info, '')::jsonb ->> 'source', '') <> 'live_feed'`),
         insert: db.prepare(`INSERT INTO recordings (id, session_id, mode, state, media_app, created_at, updated_at)
             VALUES (?, ?, ?, 'pending', ?, ?, ?)`),
         due: db.prepare(`SELECT r.* FROM recordings r JOIN ingest_sessions s ON s.id = r.session_id

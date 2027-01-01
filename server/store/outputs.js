@@ -262,6 +262,18 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     }
 
     /**
+     * Whether a session of this stream has anywhere to go: the stream is not record-only and one destination is on, not
+     * held, with a stream key, which is what the coordinator's auto-start and the owner's manual start both need (a
+     * failure cooldown and auto-start off still leave the Start button). Live's feed is taken and kept only while
+     * this holds (the API's POST /live-feeds and the WebRTC worker's heartbeat).
+     */
+    async function canSend(definitionId) {
+        return Boolean(await db.prepare(`SELECT 1 AS ok FROM destinations d JOIN stream_definitions sd ON sd.id = d.definition_id
+            WHERE d.definition_id = ? AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.stream_key_enc IS NOT NULL
+            LIMIT 1`).get(definitionId));
+    }
+
+    /**
      * Manual start (the owner pressed Start): creates or re-arms the output for the destination's
      * current live session. A manual start ignores a failure cooldown, like Live's.
      */
@@ -379,6 +391,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         outputRow: async (id) => await q.getOut.get(id),
         outputsOfSession: async (sessionId) => (await q.outsOfSession.all(sessionId)).map(publicOutput),
         ensureAutoOutputs,
+        canSend,
         startDestination,
         stopDestination,
         assignPending,

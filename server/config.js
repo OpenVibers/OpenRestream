@@ -39,6 +39,15 @@ function load(env = process.env) {
         // Never set in /etc/openvibe/openre.env (scripts/cutover-preflight.js checks that).
         drill: bool(env.OPENRE_DRILL, false),
 
+        // ── Live's one feed (ORFEED) ────────────────────────────
+        // Live hands a running stream's media to the WebRTC worker here as plain RTP from its media plane
+        // (POST /api/v1/live-feeds). Off by default: Live keeps restreaming itself until both halves are there.
+        // liveUrl: where a new worker generation asks Live to send the feed to it (PUT /internal/openre/feeds/:id).
+        liveFeed: {
+            enabled: bool(env.OPENRE_LIVE_FEED, false),
+            liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
+        },
+
         // ── Identity: OpenVibe.Network ──────────────────────────
         networkUrl: trim(env.OV_NETWORK_URL || 'https://openvibe.network'),
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
