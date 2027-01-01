@@ -36,6 +36,9 @@ const RELAYS_MAX = 3;
 const SEEN_MAX = 5000;
 const WRITERS_MAX = 200;
 const EARLY_MAX = 1000;
+// The relay's openre.chat.deleted carries at most 100 ids (relay.js LIST_MAX, the schema's maxItems): a deletion naming
+// more is said in batches, or the rest would be marked gone here and never taken away anywhere.
+const IDS_MAX = 100;
 const str = (v, max) => (typeof v === 'string' && v && v.length <= max ? v : null);
 
 // ── NIP-19 naddr: bech32 (BIP-173) around type-length-value fields ──
@@ -204,7 +207,7 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
                 meet(e.pubkey);
                 on.line(lineOf(e, writers.get(e.pubkey), hosts));
             } else if (e.kind === 5) {
-                const ids = e.tags.filter((t) => t[0] === 'e' && seen.get(t[1]) === e.pubkey).map((t) => t[1]);
+                const ids = [...new Set(e.tags.filter((t) => t[0] === 'e' && seen.get(t[1]) === e.pubkey).map((t) => t[1]))];
                 const later = e.tags.filter((t) => t[0] === 'e' && HEX64.test(t[1]) && !seen.has(t[1])).map((t) => `${t[1]}:${e.pubkey}`);
                 if ((!ids.length && !later.some((k) => !early.has(k))) || !valid(e)) return;
                 for (const k of later.slice(0, EARLY_MAX)) {
@@ -214,7 +217,7 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
                 }
                 if (!ids.length) return;
                 for (const id of ids) seen.set(id, '');
-                on.deleted({ ids });
+                for (let i = 0; i < ids.length; i += IDS_MAX) on.deleted({ ids: ids.slice(i, i + IDS_MAX) });
             } else if (e.kind === 0) {
                 const w = writers.get(e.pubkey);
                 if (w === undefined || (w && w.at >= e.created_at) || !valid(e)) return;

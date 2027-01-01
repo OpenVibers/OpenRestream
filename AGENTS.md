@@ -64,8 +64,8 @@ chat as an anon over XMPP WebSocket, `channel_ref` the live's public https watch
 every request to a server a person typed goes through `server/own-server.js`; GoodGame: `goodgame.js`, its open chat protocol v2 as a guest,
 `channel_ref` the channel name of goodgame.ru/<name>, its chat id from API v4 `/api/4/streams/<name>`, kept for the process;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
-that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away)
-by the line's own author; not written: live-post's NIP-46 right is `sign_event:30311,sign_event:5` only), Twitch alone by default; Kick's viewer counts go to the relay's status;
+that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away; one naming more than 100 lines goes out
+as several `openre.chat.deleted` of at most 100) by the line's own author; not written: live-post's NIP-46 right is `sign_event:30311,sign_event:5` only), Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared

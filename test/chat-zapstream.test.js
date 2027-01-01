@@ -190,6 +190,40 @@ t('delete-before-line: the author\'s deletion that comes first keeps the line aw
     await r2.close();
 });
 
+// Review of 63efe7e5 (C3): one NIP-09 deletion may name more lines than an openre.chat.deleted carries (100).
+t('delete-101: one deletion naming 101 lines, from both relays, takes all 101 away once, in events of at most 100', async () => {
+    for (const n of [101, 100]) {
+        const [r1, r2] = [await fakeRelay(), await fakeRelay()];
+        const events = [];
+        const driver = createZapStreamDriver({ tls: false, isAllowed: () => true, clock: { now: () => NOW * 1000 }, whoMs: 5 });
+        const relay = createChatRelay({ config: load({}), events: { enqueue: async (e) => { events.push(e); } }, drivers: { 'zap-stream': driver }, log: silent });
+        relay.sync([target(encodeNaddr({ author: pub(SERVICE), d: D, relays: [r1.url, r2.url] }))]);
+        await waitFor(() => relay.status()[0].state === 'connected' && r1.conns.length && r2.conns.length, { what: 'both relays' });
+        const lines = Array.from({ length: n }, (_, i) => ev(VIEWER, 1311, [['a', ADDR]], `line ${i}`, NOW + 1 + i));
+        for (const l of lines) { r1.push('chat', l); r2.push('chat', l); }
+        const said = (text) => events.some((e) => e.event_type === 'openre.chat.message' && e.payload.text === text);
+        const mark = async (r, m) => { r.push('chat', ev(HOST, 1311, [['a', ADDR]], m, NOW + 500)); await waitFor(() => said(m), { what: m }); };
+        await mark(r1, 'mark 1');
+        await mark(r2, 'mark 2');
+        const del = ev(VIEWER, 5, [...lines.map((l) => ['e', l.id]), ['e', lines[0].id], ['k', '1311']], '', NOW + 400);
+        r1.push('who', del);
+        r2.push('who', del);
+        await mark(r1, 'mark 3');
+        await mark(r2, 'mark 4');
+        await relay.flush();
+        assert.strictEqual(events.filter((e) => e.event_type === 'openre.chat.message' && /^line /.test(e.payload.text)).length, n, 'each line once');
+        const gone = events.filter((e) => e.event_type === 'openre.chat.deleted');
+        for (const g of gone) assert.ok(schemaOf['openre.chat.deleted'](g.payload), JSON.stringify(schemaOf['openre.chat.deleted'].errors));
+        assert.deepStrictEqual(gone.map((g) => g.payload.ids.length), n > 100 ? [100, 1] : [100], `${n} lines: batches of at most 100`);
+        const ids = gone.flatMap((g) => g.payload.ids);
+        assert.deepStrictEqual(ids.slice().sort(), lines.map((l) => l.id).sort(), `all ${n} taken away, each once, the second relay's copy nothing`);
+        relay.stopAll();
+        await relay.flush();
+        await r1.close();
+        await r2.close();
+    }
+});
+
 // Review of 5d781e84 (C1): the form's channel field let a browser cut a pasted naddr with three relays (252) to 200.
 t('long-form-paste: the stream address pasted in the form is kept whole and saved as a room that fits 200', async () => {
     const api = await bootApi();
