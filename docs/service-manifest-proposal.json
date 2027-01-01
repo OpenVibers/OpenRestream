@@ -38,7 +38,10 @@
     "openre.chat.deleted",
     "openre.chat.status",
     "openre.poll.started",
-    "openre.poll.result"
+    "openre.poll.result",
+    "openre.raid.counting",
+    "openre.raid.stopped",
+    "openre.raid.go"
   ],
   "eventsConsumed": [],
   "namespacesOwned": [

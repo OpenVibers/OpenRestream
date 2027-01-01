@@ -273,6 +273,14 @@ function load(env = process.env) {
         // off for the same channels (one writer a channel); needs OPENRE_ACCOUNTS.
         channelInfo: { enabled: bool(env.OPENRE_CHANNEL_INFO, false) },
 
+        // ── Raid anywhere (server/raid) ─────────────────────────
+        // Off until Live's Go live panel has its switch: then a live streamer picks the next streamer and, after a
+        // countdown, OpenVibe's viewers go along, Twitch raids where the target is on Twitch, the other chats get a line.
+        raid: {
+            enabled: bool(env.OPENRE_RAID, false),
+            countdownMs: int(env.OPENRE_RAID_COUNTDOWN_MS, 30000),
+        },
+
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
             url: trim(env.MEDIA_URL || 'http://127.0.0.1:4100'),
