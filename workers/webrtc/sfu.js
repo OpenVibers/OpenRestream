@@ -218,6 +218,7 @@ function createSfu({ config, log = console }) {
             channels: codec && codec.channels,
             ssrc: encoding && encoding.ssrc,
             codecParameters: codec && codec.parameters,
+            localPort: transport.tuple && transport.tuple.localPort,
         };
     }
 
@@ -232,6 +233,22 @@ function createSfu({ config, log = console }) {
         }
         try { transport.close(); } catch { /* gone */ }
         r.transports.delete(key);
+    }
+
+    /** A feed's own transport (and so its producer), closed: a comeback from a new sender replaced it. */
+    function closeFeedTransport(sessionId, transportId) {
+        const r = room(sessionId);
+        const transport = r && r.transports.get(`feed-${transportId}`);
+        if (!transport) return;
+        try { transport.close(); } catch { /* gone */ }
+        r.transports.delete(`feed-${transportId}`);
+    }
+
+    /** Every output's video consumer asks its producer for a key frame (the hold relay waits for one to switch back). */
+    function requestEgressKeyframes(sessionId) {
+        const r = room(sessionId);
+        if (!r) return;
+        for (const { consumer, peerId } of r.consumers.values()) if (peerId === '__egress__' && consumer.kind === 'video' && !consumer.closed) consumer.requestKeyFrame().catch(() => {});
     }
 
     function findProducerByKind(sessionId, kind) {
@@ -308,7 +325,7 @@ function createSfu({ config, log = console }) {
         init, setAnnouncedIp,
         getOrCreateRouter, hasRouter, getRouterCapabilities,
         createTransport, connectTransport, restartIce, produce, consume,
-        createPlainConsumer, closePlainConsumer, createPlainProducer,
+        createPlainConsumer, closePlainConsumer, createPlainProducer, closeFeedTransport, requestEgressKeyframes,
         findProducerByKind, hasProducers, getProducers, getViewerCount,
         closePeer, requestViewerKeyframes, closeSession, closeAll,
     };

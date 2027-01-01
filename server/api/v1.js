@@ -49,6 +49,11 @@
  *                                  Or { live_slot_id, live_stream_id, source: { kind: 'flv' | 'mpegts', url } }: Live's
  *                                  loopback copy of an RTMP or JSMPEG stream, only on OPENRE_LIVE_FEED_SOURCES
  *                                  (404 openre.feed_source_off while empty, 400 openre.feed_source_refused elsewhere)
+ *                                  destination is on. Ended like any session: POST /sessions/:id/end. With the hold
+ *                                  (OPENRE_HOLD), a feed that stops without an end keeps its session on the card for
+ *                                  the stream's minutes, and an announce from a new sender (a studio back) with the
+ *                                  same kinds and codecs goes on in it: 201 { feed: { …, resumed: true } } with new
+ *                                  ports; other kinds or codecs start a new session (the held one ends source_changed).
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
@@ -600,7 +605,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (!(await store.outputs.canSend(d.id))) {
             return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
         }
-        const w = await store.workers.newestReady('webrtc');
+        // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
+        // anything else to the newest.
+        const open = (await store.sessions.openFor(d.id)).find(s => s.protocol === 'webrtc' && s.worker_id);
+        const holder = open && await store.workers.get(open.worker_id);
+        const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;
         if (!port) return fail(req, res, 503, 'openre.worker_unavailable', 'no WebRTC worker is ready');
         const pick = (p) => ({ mid: p.mid, codecs: p.codecs, headerExtensions: p.headerExtensions || [], encodings: p.encodings, rtcp: p.rtcp });

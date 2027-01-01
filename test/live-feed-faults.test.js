@@ -24,7 +24,7 @@ function gatedSfu() {
     Object.assign(sfu, {
         available: true, init: async () => {}, setAnnouncedIp() {},
         async createPlainProducer() { if (gate) await gate; n++; return { transport: { getStats: async () => [] }, producerId: `p${n}`, port: 30000 + n, rtcpPort: null }; },
-        closeSession(id) { sfu.closed.push(id); }, closeAll() {}, getViewerCount: () => 0, findProducerByKind: () => null, hasProducers: () => true, getProducers: () => [], closePlainConsumer() {},
+        closeSession(id) { sfu.closed.push(id); }, closeAll() {}, getViewerCount: () => 0, findProducerByKind: () => null, hasProducers: () => true, getProducers: () => [], closePlainConsumer() {}, closeFeedTransport() {},
     });
     return sfu;
 }
@@ -128,7 +128,7 @@ t('teardown of the API part', async () => {
 });
 
 // ── The feed part alone: a stand-in worker, the real store for the destination rule ──
-function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 } } = {}) {
+function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 }, worker: own = {}, sfu = gatedSfu(), config: more = {} } = {}) {
     const sessions = new Map();
     const ended = [];
     const pending = [];
@@ -143,16 +143,16 @@ function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 } } 
         goLive: async () => {},
         endSession: async (id, reason) => { const s = sessions.get(id); if (s) { s.ended = true; sessions.delete(id); } ended.push([id, reason]); },
         endSessionRecord: async (s, reason) => w.endSession(s.sessionId, reason),
-        startThumbnails() {}, timer() {},
+        startThumbnails() {}, timer() {}, withHold() {},
         safe: (p) => { pending.push(Promise.resolve(p)); return p; },
+        ...own,
     };
     const store = {
         definitions: { get: async (id) => ({ id, state: 'active' }) },
         outputs: api.rt.store.outputs,
         workers: { newestReady: async () => next },
     };
-    const config = { oauth: { clientId: 'openre', clientSecret: 'fixture-client-secret' }, networkInternalUrl: 'http://network.test', liveFeed: { liveUrl: 'http://live.test' }, webrtc: { mediaStallMs: 600000 } };
-    const sfu = gatedSfu();
+    const config = { oauth: { clientId: 'openre', clientSecret: 'fixture-client-secret' }, networkInternalUrl: 'http://network.test', liveFeed: { liveUrl: 'http://live.test' }, webrtc: { mediaStallMs: 600000 }, ...more };
     const f = createLiveFeeds({ store, config, sfu, worker: w, log: silent, fetchImpl, retryMs: [0, 0, 0, 0] });
     return { f, sessions, ended, pending, sfu };
 }
@@ -269,6 +269,98 @@ t('draining with no newer generation keeps the feed here (it ended at once, the 
     assert.strictEqual(posts[1].url, 'http://127.0.0.1:4999/feed');
     assert.strictEqual(posts[1].body.handover, true);
     assert.strictEqual(posts[1].body.live_stream_id, '9101');
+});
+
+t('a held feed with outputs is back when they show the source, not at its first RTP; RTP that stops again brings the card back, the time going on', async () => {
+    const s = await stream();
+    let bytes = 0;
+    const checks = [];   // the feed's watch, one look at a time
+    const calls = [];
+    const relay = { n: 1, on: 'source', quiet: 0, outputs: () => relay.n, state: () => relay.on, sourceQuietMs: () => relay.quiet, lost() { calls.push('card again'); relay.on = 'card'; } };
+    const sfu = gatedSfu();
+    sfu.createPlainProducer = async () => ({ transport: { getStats: async () => [{ bytesReceived: bytes }] }, producerId: 'p1', port: 31000, rtcpPort: null });
+    const p = part({ sfu, config: { hold: { stallMs: 500 } }, worker: {
+        timer: (sess, fn) => { checks.push(fn); },
+        goLive: async (sess) => { sess.live = true; },
+        withHold: (sess) => { sess.relay = relay; },
+        sourceLost: async (sess) => { calls.push('lost'); sess.held = { since: Date.now() }; relay.on = 'card'; },
+        sourceBack: async (sess) => { calls.push('back'); sess.held = null; },
+    } });
+    assert.strictEqual((await p.f.take(feedOf(s.definition.id))).status, 201);
+    const sess = [...p.sessions.values()][0];
+    /** One look of the watch, the clock `ahead` ms on (no waiting: the quiet time is read from Date.now). */
+    const look = async (ahead = 0) => {
+        const real = Date.now;
+        const at = real() + ahead;
+        Date.now = () => at;
+        try { await checks.shift()(); } finally { Date.now = real; }
+    };
+    bytes = 100;
+    await look();
+    assert.strictEqual(sess.live, true);
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost'], 'no RTP for the hold\'s stall time: the source is lost');
+    bytes = 200;
+    relay.on = 'source';   // the relay takes the comeback's first packet and waits for its key frame
+    await look();
+    assert.deepStrictEqual(calls, ['lost'], 'RTP alone, no picture out yet: still held, the time of this loss goes on');
+    assert.ok(sess.held);
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost'], 'the relay had a packet of it just now (the transport\'s count lags): not yet');
+    relay.quiet = 1000;
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost', 'card again'], 'it stopped again with no picture out: the card, not a new hold time');
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost', 'card again'], 'once');
+    relay.n = 0;   // no output to show it to: its RTP is the comeback
+    bytes = 300;
+    await look();
+    assert.deepStrictEqual(calls, ['lost', 'card again', 'back']);
+});
+
+t('kind-change: a held video-only feed back as audio only is a new session (source_changed), not a resume into outputs with no leg for it; VP8 → new VP8 resumes, the same announce again is 200', async () => {
+    const OPUS = { codecs: [{ mimeType: 'audio/opus', payloadType: 100, clockRate: 48000, channels: 2, parameters: {}, rtcpFeedback: [] }], encodings: [{ ssrc: 22222222 }], rtcp: { cname: 'live' } };
+    const s = await stream();
+    const refed = [];
+    const relay = { outputs: () => 1, state: () => 'card', sourceQuietMs: () => 0, lost() {} };
+    const p = part({ config: { hold: { stallMs: 500 } }, worker: {
+        withHold: (sess) => { sess.relay = relay; },
+        refeed: async (sess) => { refed.push([sess.sessionId, Object.keys(sess.feed.ports).join('+')]); },
+    } });
+    const first = await p.f.take(feedOf(s.definition.id));
+    assert.strictEqual(first.status, 201, JSON.stringify(first.body));
+    const held = p.sessions.get(first.body.session_id);
+    held.held = { since: Date.now() };
+
+    // VP8 → VP8 from a new sender (new SSRC): the same session goes on, its outputs moved to the new producer.
+    const vp8 = { ...VIDEO, encodings: [{ ssrc: 33333333 }] };
+    const back = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8 } }));
+    assert.strictEqual(back.status, 201, JSON.stringify(back.body));
+    assert.strictEqual(back.body.resumed, true);
+    assert.strictEqual(back.body.session_id, first.body.session_id);
+    assert.deepStrictEqual(refed, [[first.body.session_id, 'video']]);
+    // The same announce again (a retry): the same session and ports, nothing moved again.
+    const again = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8 } }));
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.deepStrictEqual(again.body, { session_id: back.body.session_id, live_stream_id: back.body.live_stream_id, video: back.body.video, audio: null });
+    assert.strictEqual(refed.length, 1);
+
+    // Back as Opus alone: the outputs have a video leg only, so it would reach none. The held session ends, a new one begins.
+    const audio = await p.f.take(feedOf(s.definition.id, { codecs: { audio: OPUS } }));
+    assert.strictEqual(audio.status, 201, JSON.stringify(audio.body));
+    assert.strictEqual(audio.body.resumed, undefined, 'not a resume into outputs with no audio leg');
+    assert.notStrictEqual(audio.body.session_id, first.body.session_id);
+    assert.strictEqual(audio.body.video, null);
+    assert.ok(audio.body.audio && audio.body.audio.port > 0);
+    assert.deepStrictEqual(p.ended, [[first.body.session_id, 'source_changed']]);
+    assert.strictEqual(refed.length, 1, 'no output moved over to the audio-only sender');
+
+    // And the other way round: audio added to it is other kinds as well (its outputs were opened for audio alone).
+    const both = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8, audio: OPUS } }));
+    assert.strictEqual(both.status, 201, JSON.stringify(both.body));
+    assert.strictEqual(both.body.resumed, undefined);
+    assert.deepStrictEqual(p.ended.map(e => e[1]), ['source_changed', 'source_changed']);
+    assert.strictEqual(refed.length, 1);
 });
 
 t('teardown', async () => {

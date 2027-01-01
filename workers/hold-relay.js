@@ -52,10 +52,11 @@ const isKeyframe = (t) => t.type === VIDEO && (t.data[0] >> 4) === 1 && !isVideo
 const isEndOfSequence = (t) => t.type === VIDEO && (t.data[0] & 0x0f) === 7 && t.data[1] === 2;
 
 /**
- * The card encoder's arguments: the source's size, rate and sound, a few hundred kbit/s of a still picture, in the
- * streamer's colours (server/hold.js; each #rrggbb, checked when it was saved, and checked again here).
+ * The card's picture and sound, for any encoder: the source's size and rate, in the streamer's colours (server/hold.js;
+ * each #rrggbb, checked when it was saved, and checked again here). → { inputs, vf, r, ar, mono }: two lavfi inputs (a
+ * still colour with the words and a clock, quiet sound) and the filter that draws the words.
  */
-function cardArgs({ width, height, fps, sampleRate, channels, background, text: ink }) {
+function cardPicture({ width, height, fps, sampleRate, channels, background, text: ink }) {
     const colour = (c, d) => (/^#[0-9a-f]{6}$/.test(String(c)) ? `0x${String(c).slice(1)}` : d);
     const bg = colour(background, '0x1d2433');
     const fg = colour(ink, '0xf3f4f6');
@@ -63,12 +64,19 @@ function cardArgs({ width, height, fps, sampleRate, channels, background, text: 
     const h = height > 0 ? height + (height % 2) : 720;
     const r = fps > 0 && fps <= 120 ? Math.round(fps) : 30;
     const ar = [8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000].includes(sampleRate) ? sampleRate : 48000;
-    const text = `drawtext=text='Back in a moment':fontcolor=${fg}:fontsize=h/12:x=(w-tw)/2:y=h/2-th,`
+    const mono = channels === 1;
+    const vf = `drawtext=text='Back in a moment':fontcolor=${fg}:fontsize=h/12:x=(w-tw)/2:y=h/2-th,`
         + `drawtext=text='%{eif\\:t/60\\:d\\:2}\\:%{eif\\:mod(t\\,60)\\:d\\:2}':fontcolor=${fg}@0.7:fontsize=h/18:x=(w-tw)/2:y=h/2+th`;
-    return ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:r=${r}`,
-        '-re', '-f', 'lavfi', '-i', `anullsrc=r=${ar}:cl=${channels === 1 ? 'mono' : 'stereo'}`, '-vf', text,
+    const inputs = ['-re', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:r=${r}`, '-re', '-f', 'lavfi', '-i', `anullsrc=r=${ar}:cl=${mono ? 'mono' : 'stereo'}`];
+    return { inputs, vf, r, ar, mono };
+}
+
+/** The RTMP card encoder's arguments: cardPicture as H.264 + AAC FLV, a few hundred kbit/s of a still picture. */
+function cardArgs(params) {
+    const { inputs, vf, r, ar, mono } = cardPicture(params);
+    return ['-hide_banner', '-loglevel', 'error', ...inputs, '-vf', vf,
         '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', String(r), '-pix_fmt', 'yuv420p',
-        '-b:v', '300k', '-maxrate', '300k', '-bufsize', '600k', '-c:a', 'aac', '-b:a', '64k', '-ar', String(ar), '-ac', channels === 1 ? '1' : '2',
+        '-b:v', '300k', '-maxrate', '300k', '-bufsize', '600k', '-c:a', 'aac', '-b:a', '64k', '-ar', String(ar), '-ac', mono ? '1' : '2',
         '-f', 'flv', 'pipe:1'];
 }
 
@@ -197,4 +205,4 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         lastSourceAt: () => sourceAt, reading: () => Boolean(feeds.source && !feeds.source.done) };
 }
 
-module.exports = { createHoldRelay, flvParser, flvTag, cardArgs };
+module.exports = { createHoldRelay, flvParser, flvTag, cardArgs, cardPicture };
