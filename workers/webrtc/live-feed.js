@@ -21,8 +21,10 @@
  *                for those minutes, then it ends 'source_lost'. Live announcing a new sender for the stream meanwhile
  *                (new SSRCs, or a new Live stream of it) is the comeback: new ports, the same session, 201 resumed.
  *                An end asked for still ends at once; another codec or other kinds end the held session and start a new one.
- *   handOver()   this generation drains: each feed's session ends ('feed_handover') and the newest generation takes
- *                the same feed and asks Live to send it to its own ports (PUT <Live>/internal/openre/feeds/<stream id>).
+ *   handOver()   this process must go (a stop signal, or its drain's deadline): each feed's session ends
+ *                ('feed_handover') and the newest generation takes the same feed and asks Live to send it to its own
+ *                ports (PUT <Live>/internal/openre/feeds/<stream id>). A newer generation alone hands nothing over: a
+ *                feed stays where it runs until its stream ends, because a hand-over reconnects every place.
  *
  * A stream that came to Live by RTMP (OBS) or JSMPEG comes as { source: { kind: 'flv' | 'mpegts', url } } instead: Live's
  * own loopback copy, on a source named in OPENRE_LIVE_FEED_SOURCES (server/feed-source.js). This worker reads it once
@@ -363,7 +365,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
     }
 
     /**
-     * This generation drains: the newest one takes every feed (its session here ends first: one open per stream). With
+     * This process must go: the newest generation takes every feed (its session here ends first: one open per stream). With
      * no newer generation (systemctl stop with nothing beside it) the feed stays here, as any session does through a
      * drain, and the next heartbeat looks again; it ended at once before, and the restream stopped mid-broadcast.
      */
