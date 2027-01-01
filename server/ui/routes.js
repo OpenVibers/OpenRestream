@@ -30,6 +30,7 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { holdOf, MINUTES: HOLD_MINUTES } = require('../hold');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -543,11 +544,26 @@ ${whereItGoes(d.record_to)}
 <div class="ore-live-only"><label>Playback</label><select name="playback_visibility">${['public', 'unlisted', 'private'].map(m => `<option${d.playback_visibility === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div>
 <div><label>State</label><select name="state">${['active', 'disabled'].map(m => `<option${d.state === m ? ' selected' : ''}>${m}</option>`).join('')}</select></div></div>
 <label class="ore-live-only"><input type="checkbox" name="mirror_to_live" value="1"${d.mirror_to_live ? ' checked' : ''}> Show it live on my OpenVibe Live channel too</label>
-<button type="submit">Save</button>`)}
+${config.hold.enabled ? holdFields(d) : ''}<button type="submit">Save</button>`)}
 ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Delete this stream</button>', { cls: 'ore-delete', confirm: 'Delete this stream? Its ingest keys stop working at once. Recordings already on OpenVibe.Video stay there.' })}</div>
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Sessions</h2>${await sessionTable(sessions)}`,
         });
     });
+
+    /**
+     * If the stream drops (OPENRE_HOLD, server/hold.js): how long everyone keeps a "Back in a moment" card instead of
+     * losing the stream, and the card's two colours, with the card as it looks in them.
+     */
+    function holdFields(d) {
+        const h = holdOf(d);
+        const tile = (m) => `<label class="ore-option"><input type="radio" name="hold_minutes" value="${m}"${h.minutes === m ? ' checked' : ''}><span><strong>${m ? `${m} min` : 'Off'}</strong></span></label>`;
+        return `<fieldset class="ore-choice ore-hold"><legend>If your stream drops</legend>
+<p class="muted">Everyone watching gets a "Back in a moment" card until you are back, for up to:</p>
+<div class="ore-options ore-tiles">${HOLD_MINUTES.map(tile).join('')}</div>
+<div class="row"><div><label for="hold-background">Card colour</label><input type="color" id="hold-background" name="hold_background" value="${esc(h.background)}"></div>
+<div><label for="hold-text">Words</label><input type="color" id="hold-text" name="hold_text" value="${esc(h.text)}"></div></div>
+<p class="ore-hold-card" style="background:${esc(h.background)};color:${esc(h.text)}">Back in a moment</p></fieldset>`;
+    }
 
     /** The stream page's OpenVibe Live line: where it shows, that it is off, or why switching it on failed. */
     function liveStatus(d, failed) {
@@ -686,7 +702,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         // Record only wins: the fields it hides are still posted, and the store sets them for a record-only stream.
         const recordTo = b.record_to === 'videos' ? 'videos' : null;
         const want = b.mirror_to_live === '1' && !recordTo;
-        await store.definitions.update(d.id, { title: b.title, recording_mode: b.recording_mode, recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, state: b.state, record_to: recordTo, mirror_to_live: want && liveLink ? undefined : want });
+        // The hold is on the form only while OPENRE_HOLD is on (holdFields).
+        const hold = b.hold_minutes !== undefined ? { minutes: b.hold_minutes, background: b.hold_background, text: b.hold_text } : undefined;
+        await store.definitions.update(d.id, { title: b.title, recording_mode: b.recording_mode, recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, state: b.state, record_to: recordTo, mirror_to_live: want && liveLink ? undefined : want, hold });
         if (want && liveLink) {
             // Switching it on gets the Live slot first; refused, it stays off and the page says why.
             const r = await liveLink.link(await store.definitions.get(d.id));

@@ -33,6 +33,7 @@ const { createWorkerRuntime } = require('./runtime');
 const { createThumbnailer } = require('./thumbnails');
 const { createMediaClient } = require('../server/media-client');
 const { createHoldRelay } = require('./hold-relay');
+const { holdOf } = require('../server/hold');
 
 const SESSION_PATH_RE = /^\/live\/(ses_[0-9A-HJKMNP-TV-Z]{26})$/;
 
@@ -80,8 +81,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     // left but whose `finish` write has not committed yet would let the drained process exit before
     // it lands, leaving the session live until the coordinator fails it lease_expired.
     let pendingEnds = 0;
-    // The stream that never drops (config.hold): session id → { relay, params }, and the sessions whose source is
-    // away (session id → { p, timer }): still live, still leased by this worker, ended when the timer runs out.
+    // The stream that never drops (config.hold): session id → { relay, params, look }, and the sessions whose source is
+    // away (session id → { p, timer }): still live, still leased by this worker, ended when the timer runs out. How
+    // long, and the card's colours, are the stream's own (server/hold.js), read each time its source connects.
     const relays = new Map();
     const held = new Map();
     let publicServers = [];
@@ -138,6 +140,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         if (parts.length !== 3 || parts[1] !== 'live') return { error: 'bad path' };
         const r = await store.definitions.resolveIngestKey(parts[2], 'rtmp');
         if (r.error) return { error: r.error };
+        const hold = holdOf(r.definition);
         if (config.hold.enabled) {
             // Back (same slot, another network, another app): a publisher of this worker that still hangs on the
             // session leaves as a lost source, and the new one goes on in the same session.
@@ -147,12 +150,12 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             if (h) {
                 clearTimeout(h.timer);
                 held.delete(open.id);
-                return { sessionId: open.id, definitionId: r.definition.id, hint: r.key.hint, resumed: true };
+                return { sessionId: open.id, definitionId: r.definition.id, hint: r.key.hint, hold, resumed: true };
             }
         }
         const a = await store.sessions.admit({ definition: r.definition, key: r.key, protocol: 'rtmp', worker: runtime.me });
         if (a.error) return { error: a.error };
-        return { sessionId: a.session.id, definitionId: r.definition.id, hint: r.key.hint };
+        return { sessionId: a.session.id, definitionId: r.definition.id, hint: r.key.hint, hold };
     }
     function admitThenPublish(session) {
         const onPublish = session.onPublish.bind(session);
@@ -189,7 +192,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         // Rename before node-media-server registers the publisher (it reads publishStreamPath
         // right after this synchronous event): from here on the stream is /live/<session id>.
         s.publishStreamPath = `/live/${adm.sessionId}`;
-        publishers.set(id, { sessionId: adm.sessionId, definitionId: adm.definitionId, endReason: null, thumbTimer: null, resumed: Boolean(adm.resumed) });
+        publishers.set(id, { sessionId: adm.sessionId, definitionId: adm.definitionId, endReason: null, thumbTimer: null, resumed: Boolean(adm.resumed), hold: adm.hold });
         log.log(`[rtmp] session ${adm.sessionId} ${adm.resumed ? 'is back' : 'accepted'} for ${adm.definitionId} (key …${adm.hint})`);
     });
 
@@ -203,13 +206,15 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             await stopNms(id);
             return;
         }
-        if (config.hold.enabled) {
-            let r = relays.get(p.sessionId);
+        // A stream held for 0 minutes (the streamer chose off) gets no relay: a lost source ends it, as without the hold.
+        let r = relays.get(p.sessionId);
+        if (config.hold.enabled && (r || p.hold.minutes > 0)) {
             if (!r) {
                 r = { params: {} };
-                r.relay = createHoldRelay({ sessionId: p.sessionId, rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.sessionId}.flv`, params: () => r.params, config, log });
+                r.relay = createHoldRelay({ sessionId: p.sessionId, rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.sessionId}.flv`, params: () => ({ ...r.params, ...r.look }), config, log });
                 relays.set(p.sessionId, r);
             }
+            r.look = { background: p.hold.background, text: p.hold.text };
             r.relay.attach();
         }
         startThumbnails(p);
@@ -249,9 +254,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const proper = Boolean(nms(id) && nms(id).properEnd);
         if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
         publishers.delete(id);
-        if (!proper && !p.endReason && relays.has(p.sessionId)) {
-            held.set(p.sessionId, { p, timer: setTimeout(() => endHeld(p.sessionId, 'source_lost').catch((err) => log.error(`[rtmp] hold end: ${err.stack || err}`)), config.hold.minutes * 60000) });
-            log.log(`[rtmp] session ${p.sessionId}: source lost, held for ${config.hold.minutes} min`);
+        if (!proper && !p.endReason && relays.has(p.sessionId) && p.hold.minutes > 0) {
+            held.set(p.sessionId, { p, timer: setTimeout(() => endHeld(p.sessionId, 'source_lost').catch((err) => log.error(`[rtmp] hold end: ${err.stack || err}`)), p.hold.minutes * config.hold.minuteMs) });
+            log.log(`[rtmp] session ${p.sessionId}: source lost, held for ${p.hold.minutes} min`);
             await store.sessions.setSourceLost(p.sessionId, true);
             return;
         }
