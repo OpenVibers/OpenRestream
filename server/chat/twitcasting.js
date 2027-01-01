@@ -127,7 +127,11 @@ function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThi
             const { movie, owner } = await liveOf();
             const comments = async (q) => {
                 const b = await call(`/movies/${movie}/comments?${q}`, held);
-                return (Array.isArray(b.comments) ? b.comments : []).filter((c) => c && num(c.id) !== null);
+                // An answer without its list is no answer, as a 5xx is: read as none, the start would be lost (the next
+                // poll then says the live's older comments) or a backfill would stop short and move the cursor past
+                // comments never said.
+                if (!Array.isArray(b.comments)) throw new Error('TwitCasting did not answer with the comments.');
+                return b.comments.filter((c) => c && num(c.id) !== null);
             };
             let after = (await comments('limit=1')).reduce((m, c) => (m === null || num(c.id) > m ? num(c.id) : m), null);
             if (held.done) return;

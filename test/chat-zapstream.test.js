@@ -271,4 +271,49 @@ t('an address without a relay we may open is stopped, not tried again; a relay t
     await refusing.close();
 });
 
+t('replay-after-reconnect: a relay that ignores since brings no line from before we connected, so a reconnect says none twice', async () => {
+    // A relay that answers every REQ with all it keeps of this chat, since or not (NIP-01 asks relays to honour it).
+    const kept = [];
+    const conns = [];
+    const server = http.createServer();
+    const wss = new WebSocketServer({ server });
+    wss.on('connection', (ws) => {
+        conns.push(ws);
+        ws.on('message', (raw) => {
+            const m = JSON.parse(raw.toString());
+            if (m[0] !== 'REQ') return;
+            if (m[1] === 'chat') for (const e of kept) ws.send(JSON.stringify(['EVENT', 'chat', e]));
+            ws.send(JSON.stringify(['EOSE', m[1]]));
+        });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const clock = { t: NOW * 1000, now: () => clock.t };
+    const events = [];
+    const driver = createZapStreamDriver({ tls: false, isAllowed: () => true, clock });
+    const relay = createChatRelay({ config: load({ OPENRE_CHAT_RECONNECT_BASE_MS: '20' }), events: { enqueue: async (e) => { events.push(e); } },
+        drivers: { 'zap-stream': driver }, clock, log: silent });
+    kept.push(ev(VIEWER, 1311, [['a', ADDR]], 'an hour before we came', NOW - 3600));
+    relay.sync([target(encodeNaddr({ author: pub(SERVICE), d: D, relays: [`ws://127.0.0.1:${server.address().port}`] }))]);
+    await waitFor(() => relay.status()[0].state === 'connected', { what: 'connected' });
+    const hello = ev(VIEWER, 1311, [['a', ADDR]], 'hello', NOW);
+    kept.push(hello);
+    for (const ws of conns) ws.send(JSON.stringify(['EVENT', 'chat', hello]));
+    await waitFor(() => events.some((e) => e.subject.id === `zap-stream:${hello.id}`), { what: 'hello' });
+    // A minute on, the relay drops us; the next connection asks since then, and is answered with everything again.
+    clock.t += 60000;
+    for (const ws of conns.splice(0)) ws.terminate();
+    await waitFor(() => events.some((e) => e.event_type === 'openre.chat.status' && e.payload.state === 'reconnecting'), { what: 'reconnecting' });
+    await waitFor(() => relay.status()[0].state === 'connected' && conns.length === 1, { what: 'connected again' });
+    const after = ev(VIEWER, 1311, [['a', ADDR]], 'after the reconnect', NOW + 61);
+    conns[0].send(JSON.stringify(['EVENT', 'chat', after]));
+    await waitFor(() => events.some((e) => e.subject.id === `zap-stream:${after.id}`), { what: 'a line after it' });
+    relay.stopAll();
+    await relay.flush();
+    assert.deepStrictEqual(events.filter((e) => e.event_type === 'openre.chat.message').map((e) => e.payload.text), ['hello', 'after the reconnect'],
+        'never the line from before, and hello once');
+    for (const ws of conns) ws.terminate();
+    wss.close();
+    await new Promise((r) => server.close(r));
+});
+
 t.run();

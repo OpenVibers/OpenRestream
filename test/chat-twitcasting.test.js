@@ -32,7 +32,7 @@ const comment = (id, message, from, created = 1798761600) => ({ id, message, fro
 /** TwitCasting on loopback: current_live while `s.live`, comments newest first (after slice_id, which ignores offset, as
  * the doc says; else from offset), at most 50; errors as the doc says. `spent` replies say none are left (all, unset). */
 async function fakeTwitCasting(s = {}) {
-    const state = { live: true, comments: [], refuse: null, reset: null, spent: Infinity, ...s };
+    const state = { live: true, comments: [], refuse: null, reset: null, spent: Infinity, bare: null, ...s };
     const asked = [];
     const server = http.createServer((req, res) => {
         asked.push({ url: req.url, auth: req.headers.authorization, version: req.headers['x-api-version'], at: Date.now() });
@@ -45,6 +45,8 @@ async function fakeTwitCasting(s = {}) {
                 : json(404, { error: { code: 404, message: 'Not Found' } });
         }
         if (u.pathname === `/movies/${MOVIE}/comments`) {
+            // `bare(query)`: a 200 that is not the comments list (a gateway's page, a changed shape), once each time it says so.
+            if (state.bare && state.bare(u.search)) return json(200, { movie_id: MOVIE });
             const slice = u.searchParams.get('slice_id');
             const from = slice ? 0 : Number(u.searchParams.get('offset') || 0);
             const list = state.comments.filter((c) => !slice || BigInt(c.id) > BigInt(slice)).reverse()
@@ -193,6 +195,45 @@ t('burst-51: a burst larger than a page is said whole, once, in order', async ()
     assert.deepStrictEqual(seen, ids(101, 201));
     assert.ok(tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?offset=50&limit=50`), 'older page by offset');
     await tc.close();
+});
+
+t('bare-answer: a 200 without the comments list is no answer: the live\'s older comments never come, no page is skipped', async () => {
+    const early = person('5', 'early', 'Early');
+    const before = Array.from({ length: 5 }, (_, i) => comment(String(100 + i), `said before we came ${i}`, early));
+    // The start (limit=1) answers without its list: read as "no comments", the next poll asked for the newest 50 and
+    // said the five from before we came as new lines.
+    let once = true;
+    const tc = await fakeTwitCasting({ comments: before, bare: (q) => q === '?limit=1' && once && !(once = false) });
+    const events = [];
+    const relay = createChatRelay({ config: load({ OPENRE_CHAT_RECONNECT_BASE_MS: '20' }), events: { enqueue: async (e) => { events.push(e); } },
+        drivers: { twitcasting: fast(tc) }, log: silent });
+    relay.sync([target('streamer_a')]);
+    await waitFor(() => tc.asked.filter((a) => a.url === `/movies/${MOVIE}/comments?limit=1`).length === 2 && relay.status()[0].state === 'connected', { what: 'a new start after the bare answer' });
+    tc.state.comments.push(comment('105', 'after we came', early));
+    await waitFor(() => events.some((e) => e.event_type === 'openre.chat.message'), { what: 'the new line' });
+    await waitFor(() => tc.asked.some((a) => a.url === `/movies/${MOVIE}/comments?slice_id=105&limit=50`), { what: 'a poll after it' });
+    relay.stopAll();
+    await relay.flush();
+    assert.deepStrictEqual(events.filter((e) => e.event_type === 'openre.chat.message').map((e) => e.subject.id), ['twitcasting:105'], 'only the line after we came');
+    assert.ok(events.some((e) => e.event_type === 'openre.chat.status' && e.payload.state === 'reconnecting'
+        && e.payload.error === 'TwitCasting did not answer with the comments.'), 'said, and started again');
+    await tc.close();
+
+    // A backfill page (offset=50) answers without its list: read as an empty page, the cursor moved past 101–110, never
+    // said. Now it is an error as a 5xx is: nothing past the cursor is said from that poll, and it is said.
+    const tc2 = await fakeTwitCasting({ comments: [comment('100', 'before', early)] });
+    const seen = [];
+    const got = [];
+    const on = { open() {}, line: (l) => seen.push(l.id), deleted() {}, closed: (w) => got.push(w), ended: (w) => got.push(w) };
+    const opened = new Promise((r) => { on.open = r; });
+    fast(tc2).connect('streamer_a', on);
+    await opened;
+    tc2.state.bare = (q) => q.startsWith('?offset=');
+    for (let i = 101; i <= 160; i += 1) tc2.state.comments.push(comment(String(i), `line ${i}`, early));
+    await waitFor(() => got.length === 1, { what: 'the poll failed' });
+    assert.deepStrictEqual(got, ['TwitCasting did not answer with the comments.']);
+    assert.deepStrictEqual(seen, [], 'no page said with a hole under it');
+    await tc2.close();
 });
 
 t.run();

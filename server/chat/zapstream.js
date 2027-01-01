@@ -199,7 +199,9 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
         function event(e) {
             if (!shaped(e)) return;
             if (e.kind === 1311) {
-                if (seen.has(e.id) || !tagged(e, 'a', addr) || !valid(e)) return;
+                // Only lines from the time we connected, as the REQ asked: a relay that ignores `since` would bring the
+                // chat's history again at every reconnect (seen starts empty), out to every other chat and into polls.
+                if (seen.has(e.id) || e.created_at < since || !tagged(e, 'a', addr) || !valid(e)) return;
                 if (seen.size >= SEEN_MAX) seen.delete(seen.keys().next().value);
                 const gone = early.delete(`${e.id}:${e.pubkey}`);
                 seen.set(e.id, gone ? '' : e.pubkey);
