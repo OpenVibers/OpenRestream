@@ -4,7 +4,9 @@
 // (SIGTERM, as systemd does on a deploy), the session stays live and its lease keeps being renewed
 // by the worker; a new API process starts and serves the same live session.
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { tmpDir, testEnv, child, waitFor, request, userToken, apiChild, sleep, suite, OWNER, multiProcess } = require('./helpers');
 const { load } = require('../server/config');
 const { openRuntime } = require('../server/store');
@@ -31,8 +33,30 @@ t('inherited-host: an API started where HOST=::ffff:127.0.0.1 is set still comes
     }
 });
 
+// Relative to the child's cwd (ROOT, see child()), never an absolute path: Node splits NODE_OPTIONS at spaces, so
+// `--require /home/x/openre work/test/...` would look for the module "/home/x/openre" and exit 1 (MODULE_NOT_FOUND).
+const DIE_BY_SIGNAL = '--require ./test/fixtures/die-by-signal.js';
+
+t('signal-in-spaced-checkout: the die-by-signal preload still loads when the checkout path has a space', async () => {
+    const spaced = path.join(tmpDir(), 'openre5242 work');
+    fs.mkdirSync(path.join(spaced, 'test', 'fixtures'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, 'fixtures', 'die-by-signal.js'), path.join(spaced, 'test', 'fixtures', 'die-by-signal.js'));
+    const run = (nodeOptions) => new Promise((resolve) => {
+        const p = spawn(process.execPath, ['-e', ''], { cwd: spaced, env: { ...process.env, NODE_OPTIONS: nodeOptions }, stdio: ['ignore', 'ignore', 'pipe'] });
+        let err = '';
+        p.stderr.on('data', (c) => { err += c; });
+        p.on('exit', (code, signal) => resolve({ code, signal, err }));
+    });
+    // The absolute form this test used before: split at the space, the preload is never found.
+    const absolute = await run(`--require ${path.join(spaced, 'test', 'fixtures', 'die-by-signal.js')}`);
+    assert.strictEqual(absolute.code, 1, absolute.err);
+    assert.match(absolute.err, /MODULE_NOT_FOUND/);
+    const relative = await run(DIE_BY_SIGNAL);
+    assert.deepStrictEqual({ code: relative.code, signal: relative.signal }, { code: null, signal: 'SIGKILL' }, relative.err);
+});
+
 t('an API killed by a signal before it listens fails apiChild at once, not at the listen timeout', async () => {
-    const env = { ...await testEnv(tmpDir()), NODE_OPTIONS: `--require ${path.join(__dirname, 'fixtures', 'die-by-signal.js')}` };
+    const env = { ...await testEnv(tmpDir()), NODE_OPTIONS: DIE_BY_SIGNAL };
     const t0 = Date.now();
     await assert.rejects(apiChild(env), /openre-api exited SIGKILL before it listened/);
     assert.ok(Date.now() - t0 < 15000, `gave up after ${Date.now() - t0} ms`);
