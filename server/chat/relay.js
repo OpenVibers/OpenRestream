@@ -5,7 +5,8 @@
  * server/integrations/chat-relay-service.js (00cd997f), which keeps running until it is switched off there.
  *
  * A driver is { connect(room, on) -> { close() } } and calls
- *   on.open()                  joined the room; the backoff starts again from the base
+ *   on.open(note?)             joined the room; the backoff starts again from the base (note: a plain-words warning
+ *                              that stays on the status while connected, as Telegram's privacy mode)
  *   on.line(line)              { id, text, writer: { id, login, name, color, picture, badges, owner }, emotes,
  *                              reply_to, born_at }
  *   on.deleted(what)           { ids } one or more lines, { writer_id, writer_login } one person, { all: true }
@@ -133,7 +134,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         };
         try {
             b.handle = drivers[b.target.platform].connect(b.target.room, {
-                open: () => { if (mine()) { b.delay = reconnectBaseMs; setState(b, 'connected'); } },
+                open: (note) => { if (mine()) { b.delay = reconnectBaseMs; setState(b, 'connected', typeof note === 'string' ? note : null); } },
                 line: (l) => { if (mine()) guard(b, () => onLine(b, l)); },
                 deleted: (d) => { if (mine()) guard(b, () => onDeleted(b, d)); },
                 viewers: (v) => {

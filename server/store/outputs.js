@@ -15,9 +15,10 @@ const { createOutputDeliveries } = require('./output-deliveries');
 const { ownAddress } = require('../chat/owncast');
 const { watchAddress } = require('../chat/peertube');
 const { channelKey } = require('../chat/goodgame');
+const { rumbleUrl, ROOM: RUMBLE_ROOM } = require('../chat/rumble');
 const { OWNCAST_TOKEN } = require('../chat/writers');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'custom']);
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'rumble', 'custom']);
 // What a server a person typed the address of keeps as its channel_ref, in the form it is saved (null: not one).
 const OWN_REF = { owncast: ownAddress, peertube: watchAddress };
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
@@ -43,6 +44,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
         chatTokenOf: db.prepare("SELECT chat_token_enc FROM destinations WHERE id = ? AND platform = 'owncast'"),
+        chatUrlOf: db.prepare("SELECT chat_url_enc FROM destinations WHERE id = ? AND platform = 'rumble'"),
         destsOf: db.prepare('SELECT * FROM destinations WHERE definition_id = ? ORDER BY created_at'),
         countOf: db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?'),
         deleteDest: db.prepare('DELETE FROM destinations WHERE id = ?'),
@@ -103,8 +105,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         logsOfOutput: db.prepare('SELECT level, message, at FROM output_logs WHERE output_id = ? ORDER BY id DESC LIMIT ?'),
         // What the chat relay reads: each enabled destination with chat_read on, of a live session, and its room: the
         // channel it names, else (Twitch, Kick, YouTube) the owner's own connected account's channel (ROOM_OF_ACCOUNT).
+        // Rumble's is its sealed Live Stream API address, never in a room: the room only says one is saved.
         chatTargets: db.prepare(`SELECT * FROM (SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform,
-                ${ROOM_OF_ACCOUNT} AS room
+                CASE WHEN d.platform <> 'rumble' THEN ${ROOM_OF_ACCOUNT} WHEN d.chat_url_enc IS NOT NULL THEN '${RUMBLE_ROOM}' END AS room
             FROM ${CHAT_FROM} WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1) t WHERE room IS NOT NULL ORDER BY session_id, destination_id`),
         // Where one chat everywhere writes: each enabled destination of a live session with chat_write on, and every
         // Twitch, Kick and YouTube one (chat_write false there: only lines said on OpenVibe, which Chat sends only while the
@@ -151,6 +154,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             has_srt_passphrase: Boolean(d.srt_passphrase_enc),
             // Owncast: an access token to write in its chat is kept (sealed, never shown).
             has_chat_token: Boolean(d.chat_token_enc),
+            // Rumble: the Live Stream API address its chat is read at is kept (sealed, never shown).
+            has_chat_url: Boolean(d.chat_url_enc),
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
             auto_start: Boolean(d.auto_start),
@@ -240,6 +245,14 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             if (token && !OWNCAST_TOKEN.test(token)) throw new StoreError(400, 'openre.invalid_field', 'chat_token is the access token from Owncast\'s admin (Integrations, Access tokens)');
             f.chat_token_enc = token ? box.seal(token) : null;
         } else if (f.platform && basePlatform === 'owncast' && f.platform !== 'owncast') f.chat_token_enc = null;
+        // Rumble's Live Stream API address, to read its chat: a secret (it shows the streamer's followers and subs), sealed
+        // as the key is; another platform keeps none.
+        if (input.chat_url !== undefined && input.chat_url !== '__keep__') {
+            const raw = input.chat_url == null ? '' : String(input.chat_url).trim();
+            if (raw && (f.platform || basePlatform) !== 'rumble') throw new StoreError(400, 'openre.invalid_field', 'chat_url is only for rumble destinations');
+            if (raw && !rumbleUrl(raw)) throw new StoreError(400, 'openre.invalid_field', 'chat_url is the Live Stream API address from rumble.com/account/livestream-api (https://rumble.com/…)');
+            f.chat_url_enc = raw ? box.seal(rumbleUrl(raw)) : null;
+        } else if (f.platform && basePlatform === 'rumble' && f.platform !== 'rumble') f.chat_url_enc = null;
         if (input.srt_passphrase !== undefined && input.srt_passphrase !== '__keep__') {
             const p = input.srt_passphrase == null ? '' : String(input.srt_passphrase);
             if (p && (p.length < 10 || p.length > 79)) throw new StoreError(400, 'openre.invalid_srt_passphrase', 'SRT passphrase must be 10–79 characters');
@@ -605,6 +618,11 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         chatTokenOf: async (id) => {
             const r = await q.chatTokenOf.get(id);
             return r && r.chat_token_enc ? { token: box.open(r.chat_token_enc), user_id: '', login: '', own: true, bot_echo: true, moderator: false, can_delete: false } : null;
+        },
+        // What server/chat/rumble.js reads: the destination's Live Stream API address, opened, or null. Never logged.
+        chatUrlOf: async (id) => {
+            const r = await q.chatUrlOf.get(id);
+            return r && r.chat_url_enc ? box.open(r.chat_url_enc) : null;
         },
         chatWriteTargets: async () => (await q.chatWriteTargets.all()).map((r) => ({ ...r, chat_write: Boolean(r.chat_write) })),
         createDestination,
