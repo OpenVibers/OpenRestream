@@ -14,9 +14,10 @@ const { StoreError, cleanText, parseJson } = require('./definitions');
 const { createOutputDeliveries } = require('./output-deliveries');
 const { ownAddress } = require('../chat/owncast');
 const { watchAddress } = require('../chat/peertube');
+const { channelKey } = require('../chat/goodgame');
 const { OWNCAST_TOKEN } = require('../chat/writers');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'custom']);
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'custom']);
 // What a server a person typed the address of keeps as its channel_ref, in the form it is saved (null: not one).
 const OWN_REF = { owncast: ownAddress, peertube: watchAddress };
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
@@ -204,12 +205,14 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
+            else if (platform === 'goodgame' && channelKey(raw)) f.channel_ref = channelKey(raw);
             else throw new StoreError(400, 'openre.invalid_channel_ref',
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
                 : platform === 'kick' ? 'channel_ref for kick is the channel slug, or empty'
                 : platform === 'owncast' ? 'channel_ref for owncast is the web address of your Owncast server (https://, a public server), or empty'
                 : platform === 'peertube' ? 'channel_ref for peertube is the watch address of your live (https://your-server/w/…, a public server), or empty'
+                : platform === 'goodgame' ? 'channel_ref for goodgame is the channel name from its address (goodgame.ru/<name>), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {
             // A platform change without a new channel: the old platform's channel names nobody on the new one (a Twitch
