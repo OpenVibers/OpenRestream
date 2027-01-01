@@ -17,7 +17,7 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
   relay), `rtmp-ingest.js`, `restream-worker.js`, `jsmpeg.js`, `webrtc.js` (WHIP + mediasoup SFU),
-  `thumbnails.js`, `restream/`.
+  `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default).
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
