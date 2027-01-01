@@ -8,8 +8,10 @@
  *   set(owner, place, { on, words, end_words, at_end })
  *   remove(owner, place)                          → the row that was, with its secret, to revoke
  *   plan()                                        a waiting row for each place switched on of each stream that went
- *                                                 live since (at most WINDOW_MS ago); rows of ended streams move on
+ *                                                 live since (at most WINDOW_MS ago); rows of ended streams move on (a
+ *                                                 post, or a send whose answer never came, to ending)
  *   due() / take(row) / done(row, fields)         what the poster does now, taken once (next_at moves first)
+ *   stream(session)                               that session's stream as it is now
  *   renewed(row, secret) / refused(row, error)    a driver's new tokens; a sign-in the place no longer accepts
  *   recent(owner)                                 the last posts, for the panel
  */
@@ -41,14 +43,19 @@ function createLivePostStore({ db, box, clock = { now: () => Date.now() } }) {
             JOIN live_post_places p ON p.owner_subject = sd.owner_subject AND p.on_live = 1 AND p.state = 'connected'
             WHERE s.state = 'live' AND s.live_at >= p.on_at AND s.live_at > @since
             ON CONFLICT (session_id, place) DO NOTHING`),
-        ending: db.prepare(`UPDATE live_posts lp SET state = CASE WHEN lp.state = 'posted' THEN 'ending' ELSE 'skipped' END,
-                error = CASE WHEN lp.state = 'posted' THEN NULL ELSE 'The stream ended before it was posted.' END, tries = 0, next_at = @now, updated_at = @now
-            FROM ingest_sessions s WHERE s.id = lp.session_id AND s.state IN ('ended', 'failed') AND lp.state IN ('posted', 'waiting')`),
+        // A post, or a send whose answer never came (it may be up), is ended; one never sent is skipped.
+        ending: db.prepare(`UPDATE live_posts lp SET state = CASE WHEN lp.state = 'posted' OR lp.maybe_up = 1 THEN 'ending' ELSE 'skipped' END,
+                error = CASE WHEN lp.state = 'posted' OR lp.maybe_up = 1 THEN NULL ELSE 'The stream ended before it was posted.' END, tries = 0, next_at = @now, updated_at = @now
+            FROM ingest_sessions s WHERE s.id = lp.session_id AND s.state IN ('ended', 'failed')
+                AND (lp.state IN ('posted', 'waiting') OR (lp.state = 'failed' AND lp.maybe_up = 1))`),
         due: db.prepare(`SELECT lp.*, s.definition_id AS stream_id, s.live_at, s.ended_at, s.state AS session_state, s.media_info,
                 sd.title, sd.playback_visibility, sd.record_to, sd.mirror_to_live,
                 (SELECT er.label FROM external_refs er WHERE er.definition_id = sd.id AND er.service = 'live' AND er.type = 'managed_stream' LIMIT 1) AS link
             FROM live_posts lp JOIN ingest_sessions s ON s.id = lp.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
             WHERE lp.state IN ('waiting', 'ending') AND lp.next_at <= @now ORDER BY lp.next_at LIMIT 50`),
+        stream: db.prepare(`SELECT s.state AS session_state, sd.title, sd.playback_visibility, sd.record_to, sd.mirror_to_live,
+                (SELECT er.label FROM external_refs er WHERE er.definition_id = sd.id AND er.service = 'live' AND er.type = 'managed_stream' LIMIT 1) AS link
+            FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id WHERE s.id = ?`),
         take: db.prepare(`UPDATE live_posts SET next_at = @until, tries = tries + 1, updated_at = @now
             WHERE session_id = @session_id AND place = @place AND state = @state AND next_at <= @now`),
         recent: db.prepare(`SELECT session_id, place, state, remote_url, error, created_at, updated_at FROM live_posts WHERE owner_subject = ?
@@ -104,6 +111,8 @@ function createLivePostStore({ db, box, clock = { now: () => Date.now() } }) {
             await q.ending.run({ now: now() });
         },
         due: async () => await q.due.all({ now: now() }),
+        /** The stream of a session as it is now (asked again right before a post goes). */
+        stream: async (sessionId) => (await q.stream.get(sessionId)) || null,
         take: async (r) => (await q.take.run({ session_id: r.session_id, place: r.place, state: r.state, now: now(), until: now() + TAKE_MS })).changes > 0,
         async done(r, f) {
             const cols = Object.keys(f);

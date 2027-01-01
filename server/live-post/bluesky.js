@@ -139,7 +139,8 @@ function createBluesky({ config, fetchImpl, resolveTxt = dns.promises.resolveTxt
             try {
                 await dpop(secret.key, x('com.atproto.repo.createRecord'), { json: { repo: secret.did, collection: 'app.bsky.feed.post', rkey, record }, token: secret.access });
             } catch (err) {
-                if (!(err.status === 400 && /exist/i.test(err.detail || ''))) throw err; // a retry of a post that went out is that post
+                // A retry of a post that went out is that post; no answer or a 5xx: it may be up (`sent`).
+                if (!(err.status === 400 && /exist/i.test(err.detail || ''))) throw Object.assign(err, { sent: Boolean(err.retry) });
             }
             return { id: rkey, url: `https://bsky.app/profile/${secret.did}/post/${rkey}` };
         }),

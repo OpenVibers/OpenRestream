@@ -43,7 +43,11 @@ function checkProof(jwt, method, url, token) {
 
 /** Mastodon (social.example), the Bluesky world and our own Media's thumbnail, as one fetch. */
 function fakeWeb() {
-    const f = { calls: [], statuses: new Map(), records: new Map(), keys: new Set(), fail: {}, idem: new Map() };
+    // masto: who the next Mastodon sign-in is (its token names the account); lose: requests done but whose answer is
+    // lost (the connection drops after the server did it); onPicture: runs while our thumbnail is being fetched.
+    const f = { calls: [], statuses: new Map(), records: new Map(), keys: new Set(), fail: {}, lose: {}, idem: new Map(), owners: new Map(),
+        masto: 'masto_token', accounts: { masto_token: { id: '109', username: 'alex', display_name: 'Alex' }, masto_token_b: { id: '207', username: 'bo', display_name: 'Bo' } } };
+    const lost = () => { throw Object.assign(new Error('no answer in time'), { name: 'TimeoutError' }); };
     f.fetch = async (url, init = {}) => {
         const u = new URL(url);
         const method = init.method || 'GET';
@@ -55,20 +59,32 @@ function fakeWeb() {
         f.calls.push(call);
         const key = `${method} ${u.host}${u.pathname}`;
         if (f.fail[key] && f.fail[key]-- > 0) return json(500, { error: 'InternalServerError' });
-        if (u.host === 'media.example') return new Response(Buffer.from('JPEGBYTES'), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+        const answer = await f.answer(u, key, method, headers, form, body);
+        if (answer.ok && f.lose[key] && f.lose[key]-- > 0) lost();
+        return answer;
+    };
+    f.answer = async (u, key, method, headers, form, body) => {
+        const url = u.href;
+        if (u.host === 'media.example') {
+            if (f.onPicture) await f.onPicture();
+            return new Response(Buffer.from('JPEGBYTES'), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+        }
         if (u.host === 'social.example') {
             if (key.endsWith('/api/v1/apps')) return json(200, { client_id: `app_${f.calls.filter((c) => c.path === '/api/v1/apps').length}`, client_secret: 'app_secret' });
-            if (key.endsWith('/oauth/token')) return json(200, { access_token: 'masto_token', token_type: 'Bearer', scope: form.scope });
-            if (key.endsWith('/api/v1/accounts/verify_credentials')) return json(200, { id: '109', username: 'alex', display_name: 'Alex' });
+            if (key.endsWith('/oauth/token')) return json(200, { access_token: f.masto, token_type: 'Bearer', scope: form.scope });
             if (key.endsWith('/oauth/revoke')) return json(200, {});
-            if (headers.Authorization !== 'Bearer masto_token') return json(401, { error: 'The access token is invalid' });
+            const token = String(headers.Authorization || '').replace(/^Bearer /, '');
+            if (!f.accounts[token]) return json(401, { error: 'The access token is invalid' });
+            if (key.endsWith('/api/v1/accounts/verify_credentials')) return json(200, f.accounts[token]);
             if (key.endsWith('/api/v2/media')) return json(200, { id: 'media_1' });
             if (key.endsWith('/api/v1/statuses')) {
-                const k = headers['Idempotency-Key'];
-                if (!f.idem.has(k)) { f.idem.set(k, `s${f.idem.size + 1}`); f.statuses.set(f.idem.get(k), body); }
-                return json(200, { id: f.idem.get(k), url: `https://social.example/@alex/${f.idem.get(k)}` });
+                const k = `${token} ${headers['Idempotency-Key']}`;
+                if (!f.idem.has(k)) { f.idem.set(k, `s${f.idem.size + 1}`); f.statuses.set(f.idem.get(k), body); f.owners.set(f.idem.get(k), token); }
+                return json(200, { id: f.idem.get(k), url: `https://social.example/@${f.accounts[token].username}/${f.idem.get(k)}` });
             }
             const s = /^\/api\/v1\/statuses\/(\w+)$/.exec(u.pathname);
+            // Only its author changes a post: anybody else's is not found.
+            if (s && f.owners.get(s[1]) !== token) return json(404, { error: 'Record not found' });
             if (s && method === 'PUT') { f.statuses.set(s[1], body); return json(200, { id: s[1] }); }
             if (s && method === 'DELETE') { f.statuses.delete(s[1]); return json(200, {}); }
         }
@@ -429,6 +445,107 @@ t('Nostr: a bunker address, a live event signed by the person\'s own signer, sta
     assert.deepStrictEqual([p.state, p.message], ['failed', 'Your Nostr signer signed something else, so nothing was posted.']);
     const gone = await s.send('DELETE', '/api/v1/live-post/nostr');
     assert.strictEqual(gone.body.note, 'Also remove OpenVibe from your Nostr signer.');
+    await s.close();
+});
+
+t('an answer that never came: a post that went out anyway is ended at the end, never left up; one never tried is never sent', async () => {
+    const s = await setup();
+    await signIn(s, 'mastodon', 'server=social.example');
+    await signIn(s, 'bluesky', 'handle=alex.bsky.example');
+    await s.send('PUT', '/api/v1/live-post/mastodon', { on: true, at_end: 'delete' });
+    await s.send('PUT', '/api/v1/live-post/bluesky', { on: true, at_end: 'delete' });
+    s.clock.advance(1000);
+    const sid = await s.goLive(await s.stream());
+    // Both servers make the post, and the connection drops before their answer: we cannot know it went out.
+    s.fake.lose['POST social.example/api/v1/statuses'] = 1;
+    s.fake.lose['POST pds.example/xrpc/com.atproto.repo.createRecord'] = 1;
+    await s.tick();
+    assert.deepStrictEqual([s.fake.statuses.size, s.fake.records.size], [1, 1]);
+    assert.deepStrictEqual((await s.posts()).map((p) => p.state), ['waiting', 'waiting']);
+    // The stream ends before the next try.
+    await s.end(sid);
+    await s.tick();
+    assert.strictEqual(s.fake.statuses.size, 0, 'the Mastodon post that went out is taken away');
+    assert.strictEqual(s.fake.records.size, 0, 'and the Bluesky one');
+    assert.strictEqual(s.fake.idem.size, 1, 'never a second post');
+    assert.deepStrictEqual((await s.posts()).map((p) => p.state).sort(), ['removed', 'removed']);
+
+    // Nothing tried yet (waiting for its picture) when it ends: nothing is sent at all.
+    const before = s.fake.calls.length;
+    const bare = await s.goLive(await s.stream(), { thumb: null });
+    await s.tick();
+    await s.end(bare);
+    await s.tick();
+    assert.deepStrictEqual(s.fake.calls.slice(before).filter((c) => c.host !== 'media.example'), []);
+    assert.deepStrictEqual((await s.posts()).filter((p) => p.session_id === bare).map((p) => [p.state, p.message]),
+        [['skipped', 'The stream ended before it was posted.'], ['skipped', 'The stream ended before it was posted.']]);
+
+    // Past the hour Mastodon keeps an Idempotency-Key, asking again would make a second post: it stays, in plain words.
+    const late = await s.goLive(await s.stream());
+    s.fake.lose['POST social.example/api/v1/statuses'] = 1;
+    await s.tick();
+    s.clock.advance(56 * 60_000);
+    await s.end(late);
+    const made = s.fake.idem.size;
+    await s.tick();
+    assert.strictEqual(s.fake.idem.size, made, 'no second post');
+    assert.deepStrictEqual((await s.posts()).filter((p) => p.session_id === late && p.place === 'mastodon').map((p) => [p.state, p.message]),
+        [['end_failed', 'Mastodon never answered, so a post that went out stays as it is.']]);
+    await s.close();
+});
+
+t('another account connected while the post was up: the end is never done as that account', async () => {
+    const s = await setup();
+    await signIn(s, 'mastodon', 'server=social.example');
+    await s.send('PUT', '/api/v1/live-post/mastodon', { on: true, at_end: 'delete' });
+    s.clock.advance(1000);
+    const sid = await s.goLive(await s.stream());
+    await s.tick();
+    assert.strictEqual(s.fake.owners.get('s1'), 'masto_token');
+    s.fake.masto = 'masto_token_b';
+    await signIn(s, 'mastodon', 'server=social.example');
+    const before = s.fake.calls.length;
+    await s.end(sid);
+    await s.tick();
+    assert.deepStrictEqual(s.fake.calls.slice(before).map((c) => c.path), [], 'nothing asked as the other account');
+    assert.ok(s.fake.statuses.has('s1'));
+    const p = (await s.posts())[0];
+    assert.deepStrictEqual([p.state, p.message], ['end_failed', 'You connected another Mastodon account, so the post stays as it is.']);
+    const m = (await s.send('GET', '/api/v1/live-post')).body.places.find((x) => x.place === 'mastodon');
+    assert.deepStrictEqual([m.state, m.handle], ['connected', '@bo@social.example'], 'the new sign-in is not marked "connect again"');
+    await s.close();
+});
+
+t('a switch alone keeps the words; empty words are none', async () => {
+    const s = await setup();
+    await signIn(s, 'mastodon', 'server=social.example');
+    await s.send('PUT', '/api/v1/live-post/mastodon', { on: true, words: 'Come say hi', end_words: 'Thanks for watching' });
+    const off = await s.send('PUT', '/api/v1/live-post/mastodon', { on: false });
+    assert.deepStrictEqual([off.status, off.body.on, off.body.words, off.body.end_words], [200, false, 'Come say hi', 'Thanks for watching']);
+    const cleared = await s.send('PUT', '/api/v1/live-post/mastodon', { on: true, words: '', end_words: null });
+    assert.deepStrictEqual([cleared.body.on, cleared.body.words, cleared.body.end_words], [true, null, null]);
+    await s.close();
+});
+
+t('switched off, or made private, while the picture was fetched: nothing goes out', async () => {
+    const s = await setup();
+    await signIn(s, 'mastodon', 'server=social.example');
+    await s.send('PUT', '/api/v1/live-post/mastodon', { on: true });
+    s.clock.advance(1000);
+    const a = await s.goLive(await s.stream());
+    s.fake.onPicture = async () => { s.fake.onPicture = null; await s.send('PUT', '/api/v1/live-post/mastodon', { on: false }); };
+    await s.tick();
+    assert.strictEqual(s.fake.calls.filter((c) => c.host === 'social.example' && c.path !== '/oauth/token' && c.path !== '/api/v1/apps' && c.path !== '/api/v1/accounts/verify_credentials').length, 0);
+    assert.deepStrictEqual((await s.posts()).filter((p) => p.session_id === a).map((p) => [p.state, p.message]), [['skipped', 'You switched Mastodon off.']]);
+
+    await s.send('PUT', '/api/v1/live-post/mastodon', { on: true });
+    s.clock.advance(1000);
+    const st = await s.stream();
+    const b = await s.goLive(st);
+    s.fake.onPicture = async () => { s.fake.onPicture = null; await s.api.rt.store.definitions.update(st.definition.id, { playback_visibility: 'private' }); };
+    await s.tick();
+    assert.strictEqual(s.fake.statuses.size, 0);
+    assert.deepStrictEqual((await s.posts()).filter((p) => p.session_id === b).map((p) => [p.state, p.message]), [['skipped', 'Only public streams are posted.']]);
     await s.close();
 });
 

@@ -7,7 +7,8 @@
  *                                  or not, their words, what happens at the end (and which of edit, delete, keep that
  *                                  place can do), where to connect; and the last posts with their links or why not
  *   PUT    /api/v1/live-post/:place          openre.stream.write  { on, words, end_words, at_end }: words up to 250
- *                                  characters (empty: the stream's title); on counts from now, for the next go-live
+ *                                  characters (empty: the stream's title; left out: as they were, as at_end); on counts
+ *                                  from now, for the next go-live
  *   POST   /api/v1/live-post/nostr           openre.stream.write  { bunker: 'bunker://…' } from the person's Nostr signer
  *   DELETE /api/v1/live-post/:place          openre.stream.write  forget it here (and, best effort, at the place)
  */
@@ -49,10 +50,11 @@ function createLivePostRouter({ rt, auth, drivers }) {
 
     router.put('/live-post/:place', auth.guard('openre.stream.write'), handle(async (req, res, me) => {
         const b = req.body || {};
-        const words = wordsOf(b.words);
-        const endWords = wordsOf(b.end_words);
         const have = await store.livePost.get(me, req.params.place);
         if (!have) return fail(req, res, 409, 'openre.not_connected', 'connect this place first');
+        // Left out, words stay as they are (a switch alone keeps them); '' or null is none (the title).
+        const words = b.words === undefined ? have.words || '' : wordsOf(b.words);
+        const endWords = b.end_words === undefined ? have.end_words || '' : wordsOf(b.end_words);
         if (typeof b.on !== 'boolean') return fail(req, res, 400, 'openre.invalid_request', 'on: true or false');
         if (words === undefined || endWords === undefined) return fail(req, res, 400, 'openre.invalid_request', `words, end_words: up to ${WORDS_MAX} characters`);
         const atEnd = b.at_end === undefined ? have.at_end : b.at_end;

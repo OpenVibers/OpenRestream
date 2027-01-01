@@ -115,7 +115,7 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
         })));
         const run = (async () => {
             await opened;
-            if (!sockets.some((ws) => ws.readyState === 1)) throw plain('No Nostr relay could be reached.', { retry: true });
+            if (!sockets.some((ws) => ws.readyState === 1)) throw plain('No Nostr relay could be reached.', { retry: true, unreached: true });
             return await fn(send, (l) => listeners.add(l));
         })();
         const out = Promise.race([run, new Promise((_, reject) => { timer = setTimeout(() => reject(plain('Nostr did not answer in time.', { retry: true })), answerMs); })]);
@@ -182,7 +182,12 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
     return {
         parseBunker: (text) => parseBunker(text, opts),
         connect,
-        async live(conn, p) { await publish(conn, await sign(conn, liveEvent(p, 'live', p.text))); return { id: address(conn, p), url: null }; },
+        async live(conn, p) {
+            const ev = await sign(conn, liveEvent(p, 'live', p.text));
+            // A relay reached that did not say OK in time may have taken it (`sent`).
+            try { await publish(conn, ev); } catch (err) { throw Object.assign(err, { sent: !err.unreached }); }
+            return { id: address(conn, p), url: null };
+        },
         async ended(conn, p) { await publish(conn, await sign(conn, liveEvent(p, 'ended', p.end_text))); },
         async remove(conn, p) { await publish(conn, await sign(conn, { kind: 5, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['a', address(conn, p)], ['k', '30311']] })); },
     };

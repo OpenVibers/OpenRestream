@@ -91,8 +91,12 @@ function createMastodon({ config, apps, fetchImpl }) {
                 const m = await call(server, '/api/v2/media', { method: 'POST', token: secret.access, body, type: `multipart/form-data; boundary=${boundary}` });
                 if (m.id) media.push(String(m.id));
             }
-            const s = await call(server, '/api/v1/statuses', { method: 'POST', token: secret.access, json: { status: `${p.text}\n\n${p.link}`, media_ids: media, visibility: 'public', idempotency: `openre-${p.session_id}` } });
-            if (s.id == null) throw plain(`${new URL(server).host} did not take the post.`, { retry: true });
+            // `sent`: the post may be up though its answer never came (no answer, a 5xx, an answer without the post).
+            let s;
+            try { s = await call(server, '/api/v1/statuses', { method: 'POST', token: secret.access, json: { status: `${p.text}\n\n${p.link}`, media_ids: media, visibility: 'public', idempotency: `openre-${p.session_id}` } }); } catch (err) {
+                throw Object.assign(err, { sent: Boolean(err.retry) });
+            }
+            if (s.id == null) throw plain(`${new URL(server).host} did not take the post.`, { retry: true, sent: true });
             return { id: String(s.id), url: typeof s.url === 'string' ? s.url : null, media };
         },
         async edit(secret, server, id, p) {
