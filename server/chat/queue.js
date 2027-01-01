@@ -10,6 +10,7 @@
  *                                            (no coordinator took it in time: it never goes out) or 'no_answer'
  *                 feed(stream, after)        the relay's lines of one stream (the outbox rows it wrote), for the SSE
  *                 statusOf(stream)           each destination's chat as the coordinator last saw it
+ *                 writingOf(owner)           the platforms where the relay writes an owner's chat now (GET /api/v1/accounts)
  *   coordinator   pass(out)                  waiting rows to out.offer / out.deleted / out.say, oldest first
  *                 writeStatus(list)          the relay's counts, each tick
  */
@@ -21,6 +22,9 @@ const KEEP_MS = 10 * 60_000;
 // A cleared line the coordinator finds later than this (it was away, or the release beside it does not pass the queue)
 // is dropped unsent: a chat line minutes late answers nothing and reads as new. A deletion is passed whenever it comes.
 const LINE_MS = 60_000;
+// The coordinator writes each chat's status every tick; older than this, nobody writes that chat now.
+const FRESH_MS = 30_000;
+const PICTURE = /^https:\/\/[^\s"'<>]{1,490}$/;
 // Where a line can be born: OpenVibe, or a platform whose chat OpenVibe may read (catalogue.can).
 const BORN = new Set(['openvibe', ...catalogue.CATALOGUE.filter((p) => catalogue.can(p.id, 'chat_read')).map((p) => p.id)]);
 const CHAT_EVENTS = ['openre.chat.message', 'openre.chat.deleted', 'openre.chat.status'];
@@ -37,7 +41,10 @@ function clearedLine(l) {
     const w = l.writer || {};
     return {
         ...line, may_go_out: true,
-        writer: { id: str(String(w.id ?? ''), 100), name: str(w.name, 100) || 'someone', bot: w.bot === true },
+        // The writer's picture (openre.chat-lines-request writer.picture): a writer that takes one for each line (Discord)
+        // shows it; nobody else gets it, and it never becomes a link in the text as picture_url does.
+        writer: { id: str(String(w.id ?? ''), 100), name: str(w.name, 100) || 'someone', bot: w.bot === true,
+            picture: typeof w.picture === 'string' && PICTURE.test(w.picture) ? w.picture : null },
         emotes: (Array.isArray(l.emotes) ? l.emotes : []).slice(0, 100)
             .filter((e) => e && str(e.name, 100) && Number.isInteger(e.start) && Number.isInteger(e.end))
             .map((e) => ({ name: e.name.slice(0, 100), start: e.start, end: e.end })),
@@ -62,6 +69,8 @@ function createChatQueue({ db, clock = { now: () => Date.now() }, log = console,
         status: db.prepare(`INSERT INTO chat_status (destination_id, stream_id, status, updated_at) VALUES (?, ?, ?, ?)
             ON CONFLICT (destination_id) DO UPDATE SET stream_id = EXCLUDED.stream_id, status = EXCLUDED.status, updated_at = EXCLUDED.updated_at`),
         statusOf: db.prepare('SELECT destination_id, status, updated_at FROM chat_status WHERE stream_id = ?'),
+        ofOwner: db.prepare(`SELECT cs.status FROM chat_status cs JOIN stream_definitions sd ON sd.id = cs.stream_id
+            WHERE sd.owner_subject = ? AND cs.updated_at > ?`),
     };
 
     async function cleared(lines = [], deleted = []) {
@@ -141,7 +150,10 @@ function createChatQueue({ db, clock = { now: () => Date.now() }, log = console,
         },
         writeStatus: async (list) => { for (const s of list) await q.status.run(s.destination_id, s.stream_id, JSON.stringify(s), now()); },
         statusOf: async (streamId) => (await q.statusOf.all(streamId)).map((r) => ({ ...json(r.status), updated_at: Number(r.updated_at) })),
+        /** Fresh statuses only: each chat's `write` with lines written and no error now. */
+        writingOf: async (owner) => new Set((await q.ofOwner.all(owner, now() - FRESH_MS)).map((r) => json(r.status))
+            .filter((s) => s && s.write && s.write.state === 'ready' && s.write.written > 0).map((s) => s.platform)),
     };
 }
 
-module.exports = { createChatQueue, clearedLine, CHAT_EVENTS };
+module.exports = { createChatQueue, clearedLine, CHAT_EVENTS, FRESH_MS };

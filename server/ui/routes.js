@@ -33,6 +33,7 @@ const { testDestination } = require('../destination-test');
 const { holdOf, MINUTES: HOLD_MINUTES } = require('../hold');
 const { createChatQueue } = require('../chat/queue');
 const { CHAT_PLATFORMS, readsFor, WRITES } = require('../chat');
+const { connectLine } = require('../chat/relay-out');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -581,7 +582,9 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         const rows = list.map((x) => {
             const s = seen.get(x.id) || {};
             const [cls, word] = s.read ? STATE_WORDS[s.read.state] || ['pending', s.read.state]
-                : s.write ? (s.write.state === 'error' ? ['error', 'Not writing'] : ['ok', 'Writing']) : ['pending', 'Not connected'];
+                : s.write && s.write.state === 'error' ? ['error', 'Not writing']
+                    // Listed for OpenVibe's own lines alone: "Writing" once lines went there, not before.
+                    : s.write && (x.chat_write || s.write.written > 0) ? ['ok', 'Writing'] : ['pending', 'Not connected'];
             const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
             const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.' : 'Lines from other chats go here, as your account.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
@@ -589,8 +592,9 @@ ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(is
 ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
         });
         const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
+        const connect = config.chat.enabled && config.chat.relayOut ? connectLine([...seen.values()].filter((s) => s.write).map((s) => ({ platform: s.platform, connect: s.write.connect }))) : null;
         return `<div class="card ore-chat"><h2 class="ovk-titled" id="chat">${kit.icon('chat', { cls: 'ovk-heading-icon' })}Chat</h2>
-<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${rows.join('')}</div>`;
+<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${connect ? `<div class="flash bad" role="status">${esc(connect)}</div>` : ''}${rows.join('')}</div>`;
     }
 
     /** The stream page's OpenVibe Live line: where it shows, that it is off, or why switching it on failed. */

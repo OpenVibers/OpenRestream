@@ -1,7 +1,11 @@
 'use strict';
 /**
  * One chat everywhere (design "One system for every outside platform", step 5, RELAYOUT): a line OpenVibe.Chat cleared
- * goes to every OTHER platform of the same stream whose destination has chat_write on, once.
+ * goes to every OTHER platform of the same stream whose destination has chat_write on, once. A line said on OpenVibe also
+ * goes to each Twitch, Kick and YouTube destination with chat_write off (target.chat_write false): Chat sends such lines
+ * only while the streamer has one chat everywhere on, so that switch is not asked for a second time. A destination that
+ * names no channel writes in the owner's own connected account's (store.outputs.chatWriteTargets); two destinations on
+ * the same channel get a line once.
  *
  *   offer(line)   { id: '<born platform>:<its id>', stream_id, born_on: 'openvibe' | platform, text,
  *                   writer: { id, name, bot, picture }, emotes: [{ name, start, end }], reply_to_name, picture_url,
@@ -25,7 +29,9 @@
  * spare; when more waits than fits, the lines are gathered into one ("3 people: …") instead of lost, and
  * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
  * says "Not connected" and nothing is written; a sign-in the platform refused (401) is marked "connect again" at once
- * (`accounts.refused(account)`). Lines are never logged.
+ * (`accounts.refused(account)`). Without an account, `accounts.chatNeed(target)` says why (not_connected, no_right,
+ * connect_again, other_channel): it is the status's `connect`, and connectLine() makes one plain line of them for the
+ * stream page and the API. Lines are never logged.
  */
 const catalogue = require('../catalogue');
 
@@ -38,8 +44,30 @@ const NAME_MAX = 25;
 // What the reader keeps of a line (server/chat/relay.js TEXT_MAX, UTF-16 units): a longer copy would come back cut and
 // no longer be known as ours by its text.
 const READ_MAX = 500;
+// Where the owner's connected account is the room when the destination names none (store.outputs ROOM_OF_ACCOUNT).
+const ACCOUNT_ROOMS = new Set(['twitch', 'kick', 'youtube']);
+const channelKey = (t) => `${t.platform}:${String(t.room).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
 const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) || {}).name || p);
+const and = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0]);
+const NEED = {
+    not_connected: (p) => `Connect your ${p} account in Go live: OpenVibe writes your chat there as you.`,
+    no_right: (p) => `Connect ${p} again in Go live and allow chat: the account was connected without it.`,
+    connect_again: (p) => `${p} took the sign-in back: connect ${p} again in Go live.`,
+    other_channel: (p) => `The connected ${p} account is not the channel this destination names: connect that channel's account in Go live.`,
+};
+
+/**
+ * One plain line for the stream page and GET /api/v1/streams/:id from the write statuses ({ platform, connect }): which
+ * accounts to connect so that OpenVibe can write the chat there, or null when none is missing.
+ */
+function connectLine(statuses) {
+    const need = (statuses || []).filter((s) => s && NEED[s.connect]);
+    if (!need.length) return null;
+    const names = [...new Set(need.map((s) => placeName(s.platform)))];
+    if (need.every((s) => s.connect === 'other_channel')) return `Connect the ${and(names)} account${names.length > 1 ? 's' : ''} of the channel${names.length > 1 ? 's' : ''} your destinations name, in Go live, so OpenVibe can write your chat there.`;
+    return `Connect your ${and(names)} account${names.length > 1 ? 's' : ''} in Go live, with chat, so OpenVibe can write your chat there.`;
+}
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const clip = (s, n) => [...s].slice(0, n).join('');
 const writerName = (l) => (l.writer && typeof l.writer === 'object' ? l.writer.name : null);
@@ -111,12 +139,13 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
 
     function sync(targets) {
         const want = new Map();
-        for (const t of targets) if (writers[t.platform] && catalogue.can(t.platform, 'chat_write') && t.room) want.set(t.destination_id, t);
+        // A destination with no room stays listed (it writes nothing) so that its status can say which account to connect.
+        for (const t of targets) if (writers[t.platform] && catalogue.can(t.platform, 'chat_write') && (t.room || ACCOUNT_ROOMS.has(t.platform))) want.set(t.destination_id, t);
         for (const [id, d] of dests) if (!want.has(id) || want.get(id).room !== d.target.room) dests.delete(id);
         for (const [id, target] of want) {
             if (dests.has(id)) { dests.get(id).target = target; continue; }
             dests.set(id, { target, queue: [], sent: [], echoes: [], ids: new Map(), busy: false, timer: null,
-                error: null, lastError: null, written: 0, gathered: 0, dropped: 0 });
+                error: null, lastError: null, connect: null, written: 0, gathered: 0, dropped: 0 });
         }
     }
 
@@ -127,9 +156,16 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         seen.set(line.id, now());
         while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
         let n = 0;
+        const home = line.born_on === 'openvibe';
+        const channels = new Set();
         for (const d of dests.values()) {
             if (d.target.stream_id !== line.stream_id || d.target.platform === line.born_on) continue;
-            const home = line.born_on === 'openvibe';
+            // chat_write off: only what was said on OpenVibe (Chat's own switch said yes to it).
+            if (d.target.chat_write === false && !home) continue;
+            if (d.target.room) {
+                if (channels.has(channelKey(d.target))) continue;
+                channels.add(channelKey(d.target));
+            }
             const at = home ? d.queue.findIndex((l) => l.born_on !== 'openvibe') : -1;
             d.queue.splice(at < 0 ? d.queue.length : at, 0, line);
             if (d.queue.length > QUEUE_MAX) {
@@ -164,7 +200,10 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                 return;
             }
             if (!account) {
-                setError(d, `Not connected: sign in to ${placeName(d.target.platform)} from Go live to let OpenVibe write in that chat.`);
+                const why = accounts.chatNeed ? await Promise.resolve(accounts.chatNeed(d.target)).catch(() => null) : null;
+                d.connect = NEED[why] ? why : null;
+                setError(d, NEED[why] ? NEED[why](placeName(d.target.platform))
+                    : `Not connected: sign in to ${placeName(d.target.platform)} from Go live to let OpenVibe write in that chat.`);
                 d.dropped += d.queue.length;
                 d.queue.length = 0;
                 return;
@@ -216,6 +255,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                 continue;
             }
             d.error = null;
+            d.connect = null;
             d.written += lines.length;
             if (lines.length > 1) d.gathered += lines.length;
             if (!res || !res.id) continue;
@@ -239,7 +279,8 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
      * (Twitch), a name of its own where it takes `names`, nothing when its limit says no lines now.
      */
     async function say({ stream_id: streamId, text, as, to = null }) {
-        const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && (!to || to.includes(d.target.platform)));
+        // An app's line goes only where chat_write is on (a destination listed for OpenVibe's own lines alone takes none).
+        const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && d.target.chat_write !== false && (!to || to.includes(d.target.platform)));
         return await Promise.all(list.map((d) => sayOne(d, oneLine(text), as)));
     }
 
@@ -367,7 +408,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         flush: async () => { while (running.size) await Promise.all([...running]); },
         status: () => [...dests.values()].map((d) => ({
             destination_id: d.target.destination_id, stream_id: d.target.stream_id, platform: d.target.platform,
-            state: d.error ? 'error' : 'ready', error: d.error,
+            state: d.error ? 'error' : 'ready', error: d.error, connect: d.connect,
             last_error: d.lastError && { text: d.lastError.text, at: new Date(d.lastError.at).toISOString() },
             waiting: d.queue.length, written: d.written, gathered: d.gathered, dropped: d.dropped,
             ...(writers[d.target.platform].quota ? { quota: writers[d.target.platform].quota() } : {}),
@@ -375,4 +416,4 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     };
 }
 
-module.exports = { createRelayOut, render, gather, placeName };
+module.exports = { createRelayOut, render, gather, placeName, connectLine };
