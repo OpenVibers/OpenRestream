@@ -35,7 +35,7 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const definitions = createDefinitions({ db, config, events, clock });
     const workers = createWorkers({ db, config, clock });
     const sessions = createSessions({ db, config, events, clock, definitions, workers });
-    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
+    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions, fetchImpl });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
     return { definitions, workers, sessions, outputs, recordings };
 }

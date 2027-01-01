@@ -67,13 +67,15 @@ const DESTINATIONS = [
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
+// RobotStreamer, offered only while config.outputs.robotstreamer is on: a robot id where the others have a channel.
+const ROBOT = { id: 'robotstreamer', name: 'RobotStreamer', channel: 'robot id (needed)' };
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
 // custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
 const platformOf = (id) => {
     const p = catalogue.entry(id);
     if (!p) return null;
     const near = catalogue.nearestServer(p);
-    return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: (DESTINATIONS.find((x) => x.id === id) || {}).channel || null };
+    return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: ([...DESTINATIONS, ROBOT].find((x) => x.id === id) || {}).channel || null };
 };
 // The catalogue id a saved destination shows as: its platform, or for a custom one the entry its server belongs to.
 const shownId = (d) => (catalogue.entryOfDestination(d) || { id: d.platform }).id;
@@ -94,7 +96,9 @@ const othersServer = (id, url) => catalogue.CATALOGUE.some((p) => p.id !== id &&
  * name, id and other spellings, folded as catalogue.fold does), the key's page follows the choice, and "Server near"
  * offers the platform's servers, the nearest chosen, writing the one picked into the server field.
  */
-function platformPicker(cur) {
+function platformPicker(cur, outputs = {}) {
+    // The offered places, and the one a saved destination already is even where its setting is now off.
+    const offered = catalogue.CATALOGUE.filter((p) => !p.setting || outputs[p.setting] || p.id === cur);
     const tile = (p) => {
         const m = catalogueMark(p);
         const near = catalogue.nearestServer(p);
@@ -102,14 +106,14 @@ function platformPicker(cur) {
         return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
     };
     const chosen = catalogue.entry(cur) || catalogue.entry('custom');
-    const first = catalogue.CATALOGUE.filter((p) => p.tier === 1 && !p.adult);
+    const first = offered.filter((p) => p.tier === 1 && !p.adult);
     const fold = (title, list, cls = '') => `<details class="ore-group${cls}"${list.some((p) => p.id === cur) ? ' open' : ''}><summary>${esc(title)} <span class="muted">${list.length}</span></summary><div class="ore-options ore-tiles">${list.map(tile).join('')}</div></details>`;
     const groups = catalogue.GROUPS.map((g) => {
-        const list = catalogue.CATALOGUE.filter((p) => p.group === g.group && !first.includes(p));
+        const list = offered.filter((p) => p.group === g.group && !first.includes(p));
         return list.length ? fold(g.title, list, g.group === 'adult' ? ' ore-adult' : '') : '';
     }).join('');
     return `<fieldset class="ore-choice ore-picker"><legend>Platform</legend>
-<label for="dest-find">Find a platform (${catalogue.placeCount()} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
+<label for="dest-find">Find a platform (${catalogue.placeCount(outputs)} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
 <p class="muted" id="dest-find-none" aria-live="polite"></p>
 <div class="ore-options ore-tiles">${first.map(tile).join('')}</div>${groups}
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
@@ -519,7 +523,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">${x.platform === ROBOT.id ? (x.checked_at ? `connected since ${esc(iso(Date.parse(x.checked_at)))} · ` : 'not connected · ') : ''}key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -558,8 +562,8 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     function destinationFields(x) {
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
-        const picker = platformPicker(cur);
-        const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
+        const picker = platformPicker(cur, config.outputs);
+        const channelLabels = [...DESTINATIONS, ...(config.outputs.robotstreamer || cur === ROBOT.id ? [ROBOT] : [])].filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
         // timeout) is judged against what the owner saw, not against what the first save already wrote.

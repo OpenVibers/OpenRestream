@@ -34,6 +34,9 @@ AES-256-GCM, never returned in full), outputs with health/progress/bounded logs 
 circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
 `openre.key.rotated`.
+RobotStreamer robots are destinations too (`server/robotstreamer.js`, `OPENRE_ROBOTSTREAMER`, off by default): a robot
+id and its RobotStreamer token, checked once and sealed as every key. No chat, ever: nothing of RobotStreamer's chat,
+names, viewers or buttons is read, sent or stored (`test/robotstreamer-destination.test.js`).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); chat, money,
