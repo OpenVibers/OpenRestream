@@ -24,7 +24,7 @@
  * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
  * says "Not connected" and nothing is written. Lines are never logged.
  */
-const { PLATFORMS } = require('../platforms');
+const catalogue = require('../catalogue');
 
 const ECHO_MS = 60_000;
 const COPY_MS = 10 * 60_000;
@@ -36,7 +36,7 @@ const NAME_MAX = 25;
 // no longer be known as ours by its text.
 const READ_MAX = 500;
 
-const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (PLATFORMS.find((x) => x.id === p) || {}).name || p);
+const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) || {}).name || p);
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const clip = (s, n) => [...s].slice(0, n).join('');
 const writerName = (l) => (l.writer && typeof l.writer === 'object' ? l.writer.name : null);
@@ -54,7 +54,13 @@ function render(line, links) {
     return text;
 }
 
-const named = (line, links) => `${clip(oneLine(writerName(line)), NAME_MAX) || 'someone'} (${placeName(line.born_on)}): ${render(line, links)}`;
+// `plain` (Twitch: its simulcast rules want no other service named or linked in a chat there): the name alone, and a link
+// in the text becomes "[link]".
+const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|tv|gg|io|live|chat|stream|video|me|co|app|dev|be|link|ly)\b(?:\/\S*)?/gi;
+const named = (line, { links, plain }) => {
+    const text = render(line, links && !plain);
+    return `${clip(oneLine(writerName(line)), NAME_MAX) || 'someone'}${plain ? '' : ` (${placeName(line.born_on)})`}: ${plain ? text.replace(LINK, '[link]') : text}`;
+};
 /** At most `max` UTF-16 units (never more code points either), a pair never split, "…" when cut. */
 function cut(s, max) {
     if (s.length <= max) return s;
@@ -66,11 +72,11 @@ function cut(s, max) {
 /** As many waiting lines as fit in one platform line: { text, used }. */
 function gather(queue, writer) {
     const max = Math.min(writer.max, READ_MAX);
-    if (queue.length === 1) return { text: cut(named(queue[0], writer.links), max), used: 1 };
+    if (queue.length === 1) return { text: cut(named(queue[0], writer), max), used: 1 };
     let used = 0;
     let body = '';
     for (const l of queue) {
-        const next = body ? `${body} · ${named(l, writer.links)}` : named(l, writer.links);
+        const next = body ? `${body} · ${named(l, writer)}` : named(l, writer);
         const people = new Set(queue.slice(0, used + 1).map(writerName)).size;
         if (used && `${people} people: ${next}`.length > max) break;
         body = next;
@@ -97,7 +103,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
 
     function sync(targets) {
         const want = new Map();
-        for (const t of targets) if (writers[t.platform] && t.platform !== 'robotstreamer' && t.room) want.set(t.destination_id, t);
+        for (const t of targets) if (writers[t.platform] && catalogue.can(t.platform, 'chat_write') && t.room) want.set(t.destination_id, t);
         for (const [id, d] of dests) if (!want.has(id) || want.get(id).room !== d.target.room) dests.delete(id);
         for (const [id, target] of want) {
             if (dests.has(id)) { dests.get(id).target = target; continue; }

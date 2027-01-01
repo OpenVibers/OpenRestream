@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Writing in an outside chat (server/chat/relay-out.js), one writer a platform, as the streamer's connected account:
- *   { max, links, limits(account) -> { lines, perMs }, write(target, text, account) -> { id }, remove(target, id, account) }
+ *   { max, links, plain (no other place named, no links), limits(account) -> { lines, perMs }, write(target, text, account) -> { id }, remove(target, id, account) }
  * An account is { token, user_id, login, broadcaster_id, moderator, can_delete }; the token never leaves the call.
  *
  * Twitch (Helix Send Chat Message, scope user:write:chat): 20 lines in 30 s, 100 as a moderator of the channel; we keep
@@ -36,6 +36,7 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
     const twitch = {
         max: 500,
         links: false,
+        plain: true,
         limits: (a) => ({ lines: a.moderator ? 75 : 15, perMs: 30_000 }),
         async write(target, text, a) {
             const j = await call('Twitch', `${base.twitch}/helix/chat/messages`, {

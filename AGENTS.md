@@ -13,6 +13,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
   is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
   and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
+  The public page "Everywhere you can stream" (`server/ui/places.js`, `/platforms` and `/platforms/<id>`) counts the
+  places with `catalogue.placeCount()` (never a number by hand), searches as the picker does, and is in the sitemap
+  (18+ pages are noindex and left out).
+- **One list of platforms:** each catalogue entry's `can` (video, chat_read, chat_write, log, controls, link) is the one
+  answer on every OpenVibe site to "may we do this there"; ask `catalogue.can(id, ability)`, never a list of your own.
+  `GET /api/v1/platforms` (`server/platforms.js`, public, ETag, a day of caching, `?can=video`) answers the whole
+  catalogue; `node scripts/platforms-json.js <file>` writes the same list for openvibe-sdk.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. Nothing plays it yet.
