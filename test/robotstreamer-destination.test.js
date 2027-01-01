@@ -51,12 +51,13 @@ async function fakeRobotStreamer() {
 
 const formOf = (text, defId) => { const add = text.slice(text.indexOf(`action="/streams/${defId}/destinations"`)); return add.slice(0, add.indexOf('</form>')); };
 
-t('off by default: not in the list, not in the picker, refused by the store, RobotStreamer never asked', async () => {
+t('off by default: in the list as not offered here, not in the picker, refused by the store, RobotStreamer never asked', async () => {
     const rs = await fakeRobotStreamer();
     const api = await bootApi({ env: { OPENRE_ROBOTSTREAMER_API: rs.origin } });
     try {
         const list = await request(api.base, 'GET', '/api/v1/platforms');
-        assert.ok(!list.body.platforms.some((p) => p.id === 'robotstreamer'), 'not in the public list');
+        const entry = list.body.platforms.find((p) => p.id === 'robotstreamer');
+        assert.deepStrictEqual([entry.offered, entry.can.video, entry.can.chat_read, entry.can.chat_write, entry.can.log], [false, true, false, false, false], 'the one list names it, not offered here, never chat');
         const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
         const page = await request(api.base, 'GET', `/streams/${def.id}`, { cookie });
         assert.ok(!/value="robotstreamer"/.test(formOf(page.text, def.id)) && !/RobotStreamer/.test(page.text), 'not named on the page');
