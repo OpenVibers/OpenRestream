@@ -51,6 +51,11 @@ the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `us
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
+`PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
+`channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;
+our one map of categories is `server/channel/categories.json` (`GET /api/v1/categories?q=`). A category is matched at the
+platform by its exact name only; otherwise that platform answers `unsure` with its own choices and keeps its category.
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

@@ -48,7 +48,8 @@
     "restore-drill read-only mode",
     "per-actor limits (openvibe-sdk/limits)",
     "Twitch chat read for destinations with chat_read on, as openre.chat.* events (OPENRE_CHAT_RELAY, off by default)",
-    "one chat everywhere core: cleared lines written to Twitch and Kick for destinations with chat_write on, echoes marked, limits with gathering (OPENRE_CHAT_RELAY_OUT, off by default)"
+    "one chat everywhere core: cleared lines written to Twitch and Kick for destinations with chat_write on, echoes marked, limits with gathering (OPENRE_CHAT_RELAY_OUT, off by default)",
+    "one title everywhere: one title, category (our one map) and tags sent to the connected Twitch and Kick (OPENRE_CHANNEL_INFO, off by default)"
   ],
   "updated": "2027-01-01"
 }

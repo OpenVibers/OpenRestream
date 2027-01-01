@@ -255,6 +255,10 @@ function load(env = process.env) {
             twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
             kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
         },
+        // One title everywhere (server/channel/info.js): the title, category and tags set once in Live's Go live panel
+        // go to the streamer's connected Twitch and Kick. Off until Live's switch calls it and Live's own Keep title is
+        // off for the same channels (one writer a channel); needs OPENRE_ACCOUNTS.
+        channelInfo: { enabled: bool(env.OPENRE_CHANNEL_INFO, false) },
 
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
