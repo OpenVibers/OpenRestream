@@ -30,14 +30,23 @@ const STREAMER = person('182224938', 'streamer_a', 'Streamer A');
 const comment = (id, message, from, created = 1798761600) => ({ id, message, from_user: from, created });
 
 /** TwitCasting on loopback: current_live while `s.live`, comments newest first (after slice_id, which ignores offset, as
- * the doc says; else from offset), at most 50; errors as the doc says. `spent` replies say none are left (all, unset). */
+ * the doc says; else from offset), at most 50; errors as the doc says. `spent` replies say none are left (all, unset).
+ * `once` refuses the first request whose address has `once.url` with `once.refuse`, and runs `once.then` before the next. */
 async function fakeTwitCasting(s = {}) {
-    const state = { live: true, comments: [], refuse: null, reset: null, spent: Infinity, ...s };
+    const state = { live: true, comments: [], refuse: null, reset: null, spent: Infinity, once: null, ...s };
+    let next = null;
     const asked = [];
     const server = http.createServer((req, res) => {
         asked.push({ url: req.url, auth: req.headers.authorization, version: req.headers['x-api-version'], at: Date.now() });
         const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json', 'X-RateLimit-Limit': '60',
             'X-RateLimit-Remaining': state.reset && state.spent-- > 0 ? '0' : '59', 'X-RateLimit-Reset': String(state.reset || 0) }).end(JSON.stringify(body));
+        if (next) { next(); next = null; }
+        if (state.once && req.url.includes(state.once.url)) {
+            const { refuse, then } = state.once;
+            state.once = null;
+            next = then || null;
+            return json(refuse[0], { error: { code: refuse[1], message: 'made up' } });
+        }
         if (state.refuse) return json(state.refuse[0], { error: { code: state.refuse[1], message: 'made up' } });
         const u = new URL(req.url, 'http://x');
         if (u.pathname === '/users/streamer_a/current_live' || u.pathname === '/users/streamer_b/current_live') {
@@ -58,7 +67,7 @@ async function fakeTwitCasting(s = {}) {
 }
 const U = (c) => c.repeat(26);
 const target = (room) => ({ session_id: `ses_${U('1')}`, stream_id: `std_${U('2')}`, destination_id: `dst_${U('3')}`, platform: 'twitcasting', room });
-const fast = (tc, extra = {}) => createTwitCastingDriver({ ...KEYS, api: tc.api, gapMs: 1, pollMs: 20, checkMs: 150, ...extra });
+const fast = (tc, extra = {}) => createTwitCastingDriver({ ...KEYS, api: tc.api, gapMs: 1, pollMs: 20, checkMs: 150, limitedMs: 50, ...extra });
 
 t('a user id is what twitcasting.tv/<id> says; a comment is the usual line', () => {
     assert.strictEqual(userRef(' https://twitcasting.tv/streamer_a/ '), 'streamer_a');
@@ -80,7 +89,7 @@ t('TwitCasting chat is offered only with the client id and secret; a destination
     assert.deepStrictEqual(readsFor(on), ['twitcasting']);
     assert.deepStrictEqual(readsFor(load({ TWITCASTING_CLIENT_ID: 'x', TWITCASTING_CLIENT_SECRET: 'y' })), ['twitch'], 'off by default');
     assert.deepStrictEqual(Object.keys(driversFor(['twitcasting'], silent)), [], 'no driver without them');
-    assert.strictEqual(driversFor(['twitcasting'], silent, null, on).twitcasting.platform, 'twitcasting');
+    assert.strictEqual(driversFor(['twitcasting'], silent, null, null, on).twitcasting.platform, 'twitcasting');
     assert.throws(() => createTwitCastingDriver({}), /TWITCASTING_CLIENT_ID/);
     const rt = await runtime();
     const { definition } = await rt.store.definitions.create({ owner_subject: OWNER });
@@ -192,6 +201,32 @@ t('burst-51: a burst larger than a page is said whole, once, in order', async ()
     h.close();
     assert.deepStrictEqual(seen, ids(101, 201));
     assert.ok(tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?offset=50&limit=50`), 'older page by offset');
+    await tc.close();
+});
+
+t('backfill-retry: a "too often" in the middle of a burst asks that page again; nothing is lost or said twice', async () => {
+    // 101–151 come at once; the older page (offset=50) is refused once with 403 code 2000 and no reset named; 152 comes
+    // with the next request. The reader waits, asks offset=50 again with its cursor (100) and the 50 it had, and says
+    // 101–151, then 152, without reconnecting.
+    const early = person('5', 'early', 'Early');
+    const tc = await fakeTwitCasting({ comments: [comment('100', 'before', early)] });
+    const events = [];
+    const relay = createChatRelay({ config: load({ OPENRE_CHAT_RECONNECT_BASE_MS: '50' }), events: { enqueue: async (e) => { events.push(e); } },
+        drivers: { twitcasting: fast(tc) }, log: silent });
+    relay.sync([target('streamer_a')]);
+    await waitFor(() => relay.status()[0].state === 'connected', { what: 'connected' });
+    tc.state.once = { url: `/movies/${MOVIE}/comments?offset=50&`, refuse: [403, 2000], then: () => tc.state.comments.push(comment('152', 'line 152', early)) };
+    for (let i = 101; i <= 151; i += 1) tc.state.comments.push(comment(String(i), `line ${i}`, early));
+    await waitFor(() => tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?slice_id=152&limit=50`), { what: 'read up to 152' });
+    relay.stopAll();
+    await relay.flush();
+    const seen = events.filter((e) => e.event_type === 'openre.chat.message').map((e) => e.subject.id);
+    assert.deepStrictEqual(seen, Array.from({ length: 52 }, (_, i) => `twitcasting:${101 + i}`), '101–152 once, in order');
+    assert.ok(!events.some((e) => e.event_type === 'openre.chat.status' && e.payload.state === 'reconnecting'), 'the same connection went on');
+    const at = tc.asked.map((x, i) => [x, i]).filter(([x]) => x.url === `/movies/${MOVIE}/comments?offset=50&limit=50`);
+    assert.strictEqual(at.length, 2, 'the refused page was asked again');
+    assert.ok(at[1][0].at - at[0][0].at >= 45, `asked again after the pause, not at once (+${at[1][0].at - at[0][0].at} ms)`);
+    assert.strictEqual(tc.asked[at[0][1] + 1].url, `/movies/${MOVIE}/comments?offset=50&limit=50`, 'the same page next, not a new start');
     await tc.close();
 });
 

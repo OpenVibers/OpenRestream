@@ -13,11 +13,14 @@
  *      A full page may leave older comments out, and offset is ignored with slice_id: then the pages after it are read
  *      with offset=50, 100, … (no slice_id) until one reaches the newest we had, and all of them are said oldest first
  *      before the cursor moves. At most backfillPages such pages a poll (1000 comments); past that the oldest are lost.
+ *      A page refused as "too often" (code 2000) is asked again after the pause, keeping the cursor and the pages
+ *      already read (at most RETRIES times a page), so a refusal in the middle of a poll loses no comment.
  *   3. Every checkMs the live is asked again: the streamer's current viewers, and a live that ended or a new one
  *      ends this connection, so the relay finds the next.
  * The limit is 60 requests / 60 sec for the application, counted over every room: requests go one at a time through
  * one gate, each after the last one's answer and gapMs after the last one went, and wait for X-RateLimit-Reset when
- * X-RateLimit-Remaining says none are left. A password (protected) live, a refused client id or a switched-off app
+ * X-RateLimit-Remaining says none are left; a "too often" refusal holds the gate until its X-RateLimit-Reset, or limitedMs
+ * when it names none. A password (protected) live, a refused client id or a switched-off app
  * stop the reader for the session. TwitCasting's comments carry no badges, emotes or replies, and nothing says a
  * comment was deleted: those stay empty and are not acted on.
  * No line and no secret is logged.
@@ -26,6 +29,7 @@ const TC_API = 'https://apiv2.twitcasting.tv';
 const ID = /^(?:[a-z]{1,3}:)?[A-Za-z0-9_]{1,50}$/;
 const WAIT_MAX = 120000;
 const PAGE = 50; // Get Comments' most a request
+const RETRIES = 5; // a comments page refused as "too often", asked again at most this many times before the reader reconnects
 const idOf = (v) => ((typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v) ? String(v) : null);
 const num = (v) => (/^\d{1,20}$/.test(String(v)) ? BigInt(v) : null);
 
@@ -56,12 +60,12 @@ function refusal(status, code) {
     if (status === 401 || code === 1000) return Object.assign(new Error('TwitCasting did not take this server\'s client id and secret.'), { final: true });
     if (code === 2001) return Object.assign(new Error('TwitCasting has switched off this server\'s app.'), { final: true });
     if (code === 2002) return Object.assign(new Error('This TwitCasting live has a password, so its chat is not read.'), { final: true });
-    if (code === 2000) return new Error('TwitCasting says we asked too often; trying again after a pause.');
+    if (code === 2000) return Object.assign(new Error('TwitCasting says we asked too often; trying again after a pause.'), { limited: true });
     return new Error(`TwitCasting did not answer (it answered ${status}).`);
 }
 
 function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThis.fetch, api = TC_API, now = () => Date.now(),
-    gapMs = 1000, pollMs = 4000, checkMs = 60000, answerMs = 15000, backfillPages = 20 } = {}) {
+    gapMs = 1000, pollMs = 4000, checkMs = 60000, answerMs = 15000, backfillPages = 20, limitedMs = 60000 } = {}) {
     if (!clientId || !clientSecret) throw new Error('TwitCasting chat needs TWITCASTING_CLIENT_ID and TWITCASTING_CLIENT_SECRET');
     const headers = { Accept: 'application/json', 'X-Api-Version': '2.0',
         Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` };
@@ -103,7 +107,10 @@ function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThi
         if (left !== null && Number(left) <= 0 && reset > 0) gate = Math.max(gate, Math.min(reset * 1000, now() + WAIT_MAX));
         if (res.ok && body && typeof body === 'object') return body;
         if (res.status === 404 && /\/current_live$/.test(path)) throw new Error('Nobody is live on this TwitCasting channel now.');
-        throw refusal(res.status, body && body.error && body.error.code);
+        const err = refusal(res.status, body && body.error && body.error.code);
+        // Asked too often: no room asks again before the reset it names (else a whole window), as the limit is the app's.
+        if (err.limited) gate = Math.max(gate, reset > 0 ? Math.min(reset * 1000, now() + WAIT_MAX) : now() + Math.min(limitedMs, WAIT_MAX));
+        throw err;
     }
 
     function connect(room, on) {
@@ -125,9 +132,17 @@ function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThi
         };
         (async () => {
             const { movie, owner } = await liveOf();
+            // A page refused as "too often" is asked again once the gate opens (send held it to the reset), with the
+            // cursor and what this poll already read kept: reconnecting would start again at the newest and lose them.
             const comments = async (q) => {
-                const b = await call(`/movies/${movie}/comments?${q}`, held);
-                return (Array.isArray(b.comments) ? b.comments : []).filter((c) => c && num(c.id) !== null);
+                for (let tries = 0; ; tries += 1) {
+                    try {
+                        const b = await call(`/movies/${movie}/comments?${q}`, held);
+                        return (Array.isArray(b.comments) ? b.comments : []).filter((c) => c && num(c.id) !== null);
+                    } catch (err) {
+                        if (!(err && err.limited) || tries >= RETRIES) throw err;
+                    }
+                }
             };
             let after = (await comments('limit=1')).reduce((m, c) => (m === null || num(c.id) > m ? num(c.id) : m), null);
             if (held.done) return;

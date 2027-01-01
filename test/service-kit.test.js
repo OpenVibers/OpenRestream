@@ -26,10 +26,10 @@ t('server/index.js imports gracefulStop from openvibe-sdk/service and owns no si
 
 t('the one stop names openre-api, passes the server and the store steps, and uses drainMs 8000 / deadlineMs 10000', () => {
     const at = source.indexOf('gracefulStop({');
-    const call = source.slice(at, at + 500);
+    const call = source.slice(at, at + 560);
     assert.match(call, /name: 'openre-api'/);
     assert.match(call, /server: h\.server/);
-    assert.match(call, /stop: \[\(\) => h\.keys\.stop\(\), async \(\) => \{ if \(telemetryRetention\) await telemetryRetention\.stop\(\); await telemetry\.stop\(\); \}\]/, 'the keys poller stops first, then request telemetry flushes while the database is open');
+    assert.match(call, /stop: \[\(\) => h\.keys\.stop\(\), \(\) => accountEvents && accountEvents\.stop\(\), async \(\) => \{ if \(telemetryRetention\) await telemetryRetention\.stop\(\); await telemetry\.stop\(\); \}\]/, 'the keys poller stops first, then the account events subscription, then request telemetry flushes while the database is open');
     assert.match(call, /close: \[\(\) => h\.app\.locals\.valkey && h\.app\.locals\.valkey\.close\(\)\]/);
     assert.match(call, /handles: \[\(\) => h\.rt\.db\.close\(\)\]/, 'the database closes after Valkey and its failure exits 1');
     assert.match(call, /drainMs: 8000/);

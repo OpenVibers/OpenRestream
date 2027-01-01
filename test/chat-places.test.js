@@ -57,8 +57,7 @@ t('off with one chat everywhere; a place keeps its secret sealed, shows a hint o
     assert.deepStrictEqual([wrong.status, wrong.text.includes('secret-words')], [400, false]);
     assert.match((await add({ platform: 'telegram', secret: BOT })).body.detail, /chat id/);
     const tg = await add({ platform: 'telegram', secret: BOT, room: '@alexchat', on: true });
-    assert.deepStrictEqual([tg.status, tg.body.place.hint, tg.body.place.writes, tg.text.includes(BOT.slice(0, 20))], [201, 'tok9', false, false]);
-    assert.match(tg.body.place.message, /does not write in Telegram chats yet/);
+    assert.deepStrictEqual([tg.status, tg.body.place.hint, tg.body.place.writes, tg.body.place.message, tg.text.includes(BOT.slice(0, 20))], [201, 'tok9', true, null, false]);
     const moved = await request(api.base, 'PATCH', `/api/v1/chat-places/${place.id}`, { ...me, body: { platform: 'telegram' } });
     assert.strictEqual(moved.status, 400);
 
@@ -151,7 +150,7 @@ t('the coordinator writes the one chat into a Discord place that is on, as the p
     const { definition, key } = await rt.store.definitions.create({ owner_subject: OWNER });
     const place = await rt.store.chatPlaces.add(definition.id, { platform: 'discord', secret: HOOK, on: true });
     const off = await rt.store.chatPlaces.add(definition.id, { platform: 'discord', secret: HOOK.replace('123456789012', '123456789013') });
-    const tg = await rt.store.chatPlaces.add(definition.id, { platform: 'telegram', secret: BOT, room: '@alexchat', on: true });
+    const tg = await rt.store.chatPlaces.add(definition.id, { platform: 'telegram', secret: BOT, room: '@alexchat' });
     await coordinator.tick();
     assert.deepStrictEqual(chat.out.status(), [], 'nothing before the stream is live');
 
@@ -160,7 +159,7 @@ t('the coordinator writes the one chat into a Discord place that is on, as the p
     const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
     await rt.store.sessions.transition(a.session.id, 'live');
     await coordinator.tick();
-    // Off, or Telegram (not written until OpenVibe reads it too): not a target.
+    // Off: not a target (a Telegram place that is on: test/chat-telegram.test.js).
     assert.deepStrictEqual(chat.out.status().map((s) => s.destination_id), [place.id]);
     assert.ok(off.id && tg.id);
 

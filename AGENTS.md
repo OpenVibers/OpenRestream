@@ -57,14 +57,17 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker (its pause starts over on a new key or address, or when turned on again); recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube, Owncast, PeerTube, GoodGame and TwitCasting read, each only when
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube, Owncast, PeerTube, GoodGame, Rumble and TwitCasting read, each only when
 `OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,
 every connection through openvibe-shared/egress, one anonymous chat user "OpenVibe" a server; PeerTube: `peertube.js`, peertube-plugin-livechat's
 chat as an anon over XMPP WebSocket, `channel_ref` the live's public https watch address `…/w/<id>`, the socket only on that server;
 every request to a server a person typed goes through `server/own-server.js`; GoodGame: `goodgame.js`, its open chat protocol v2 as a guest,
-`channel_ref` the channel name of goodgame.ru/<name>, its chat id from API v4 `/api/4/streams/<name>`, kept for the process; TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
+`channel_ref` the channel name of goodgame.ru/<name>, its chat id from API v4 `/api/4/streams/<name>`, kept for the process;
+Rumble: `rumble.js`, `chat.recent_messages` of the Live Stream API address the streamer pasted (`chat_url`, sealed like the key,
+`has_chat_url`, never in an event: the room is `live-stream-api`), polled every 5 s through openvibe-shared/egress, rumble.com only; lines
+have no id there, so each is a hash of its livestream, writer, time and text; TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
-through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's viewer counts go to the relay's status;
+through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`; a page refused as too often (2000) is asked again after the reset, cursor and pages read kept), Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
@@ -84,10 +87,15 @@ stream, at most 5, in the destinations' route style and checks; the secret seale
 as `has_secret` + `hint` (last 4); `POST /api/v1/chat-places/:id/test` sends "OpenVibe is connected to this chat." and says
 what the platform said (Telegram: whether the bot's privacy mode hides the group's lines, and what to press in BotFather).
 A place that is on is a writing target of its stream's live session beside the destinations (`mayWrite`: Discord is not in
-the catalogue, so it writes; Telegram waits for the catalogue's `chat_write`, which needs its reader first); a webhook or
+the catalogue, so it writes; Telegram as the catalogue's `chat_write` says, true); a Telegram place is read too
+(`server/chat/telegram.js`, no other switch): getUpdates long polling as the place's bot, one poller a bot token for all its
+places, in the coordinator only while it holds the lease; only the place's chat (id or @name), messages and channel posts,
+text or a caption, `reply_to`; line ids `<chat id>:<message id>`; what Telegram kept from before the poller started is
+dropped; privacy mode on, a 409 (another program polls the bot, or a webhook is set) and a refused token are said in plain
+words as the place's `read` in `GET …/chat-places` (from `chat_status`); a webhook or
 token the platform refuses (401/404) marks the place `connect_again` (`place_gone`, not in `chat_connect`) until a new one
 is pasted or its test works. Discord and Telegram calls go only through `server/own-server.js` `ownRequest`
-(`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast and Discord places are written to.
+(`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast, Discord and Telegram places are written to.
 Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
 owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
@@ -216,6 +224,20 @@ start, when its device is gone or it broke there, over a limit, or for a pin; ne
 `MOVE_WAIT_MS`; moves are `MOVE_STAGGER_MS` apart; a home line sends only to catalogue servers. `GET
 /api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
 what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
+
+**Your data, and deleting it** (`server/account-data.js`, openvibe-sdk/account-data, migration 0028): OpenVibe.Events
+delivers Network's `network.account.export_requested` and `network.account.deleted` to `POST /internal/events` (loopback,
+signed under `OPENRE_EVENTS_SECRET`; unset, it answers 503 and nothing subscribes; with it the API subscribes at boot).
+The export is one file a kind of row: the person's streams and everything under them (keys by hint, destinations, chat
+places, sessions, outputs and logs, recordings' rows, polls, reruns), their own votes, connected accounts, own machines,
+live post places and posts, control requests and their own chat lines still kept; never a secret, only `has_key`,
+`has_secret`, `has_sign_in`; never another person's row. The deletion switches their streams off and revokes the keys,
+asks every open session to end and answers 503 until none is open (Events delivers it again), then stops their machines,
+takes the Twitch, Kick and YouTube sign-ins and the Mastodon and Bluesky places back at the platform (best effort), and
+erases every row in one transaction; rows of other people's streams keep the row without their name. `COVERAGE` says how
+each table is owned: `test/account-data.test.js` fails on a table or a person column it does not name, so a new table
+needs its line there and in the export and the erase. Network asks only once OpenRestream holds the grants
+`network.account.export.contribute` and `network.account.deletion.confirm` (OpenVibe.Network's client registry).
 
 ## Secrets and security
 

@@ -235,6 +235,9 @@ function load(env = process.env) {
             // missing: rows still commit with every change and wait for the relay.
             publish: env.EVENTS_PUBLISH !== 'off',
             intervalMs: int(env.EVENTS_RELAY_INTERVAL_MS, 1000),
+            // Account export and deletion (server/account-data.js): Events signs what it delivers to /internal/events
+            // with this secret (a comma list while it rotates). Unset: the route answers 503 and nothing subscribes.
+            secrets: list(env.OPENRE_EVENTS_SECRET, []),
         },
 
         // ── Chat of outside platforms (server/chat/relay.js) ────
@@ -249,7 +252,7 @@ function load(env = process.env) {
             // Lines per destination per minute sent on; the rest are counted as held back (a raid must not flood
             // the outbox).
             maxLinesPerMinute: int(env.OPENRE_CHAT_MAX_LINES_PER_MINUTE, 600),
-            // The platforms read (twitch, kick, youtube, owncast, peertube, goodgame, twitcasting). Kick and YouTube only once Live stops reading them itself.
+            // The platforms read (twitch, kick, youtube, owncast, peertube, goodgame, rumble, twitcasting). Kick and YouTube only once Live stops reading them itself.
             platforms: list(env.OPENRE_CHAT_PLATFORMS, ['twitch']).map((p) => p.toLowerCase()),
             // TwitCasting's chat is read as this server's app (server/chat/twitcasting.js): without both, it is not offered.
             twitcasting: { clientId: env.TWITCASTING_CLIENT_ID || '', clientSecret: env.TWITCASTING_CLIENT_SECRET || '' },

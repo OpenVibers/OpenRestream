@@ -1,10 +1,14 @@
 'use strict';
 /**
  * The chat relay with its drivers, one a platform (server/chat/relay.js): Twitch, Kick, YouTube, Owncast, PeerTube, GoodGame and
- * TwitCasting read, each only when OPENRE_CHAT_PLATFORMS names it (TwitCasting also only with its client id and secret, NEEDS) (Twitch alone by default: Live reads Kick and YouTube until it is switched off there);
+ * Rumble and TwitCasting read (Rumble at the Live Stream API address sealed on the destination, outputs.chatUrlOf; TwitCasting
+ * only with its client id and secret, NEEDS), each only when OPENRE_CHAT_PLATFORMS names it (Twitch alone by default: Live
+ * reads Kick and YouTube until it is switched off there);
  * Twitch, Kick, Discord, YouTube, Telegram and Owncast write (server/chat/writers.js); Owncast with the access token
  * pasted on the destination (ownTokens), the others as the owner's connected account. With OPENRE_ACCOUNTS on, YouTube is read
  * with the official liveChat API as the owner's connected account (accounts.forReading), else from its public page.
+ * A Telegram chat place is read too (server/chat/telegram.js, as the place's own bot) whenever one chat everywhere is on
+ * (OPENRE_CHAT_RELAY_OUT): the place switched on is its switch, not OPENRE_CHAT_PLATFORMS.
  */
 const { createChatRelay } = require('./relay');
 const { createRelayOut } = require('./relay-out');
@@ -14,6 +18,8 @@ const { createYouTubeDriver } = require('./youtube');
 const { createOwncastDriver } = require('./owncast');
 const { createPeerTubeDriver } = require('./peertube');
 const { createGoodGameDriver } = require('./goodgame');
+const { createTelegramDriver } = require('./telegram');
+const { createRumbleDriver } = require('./rumble');
 const { createTwitCastingDriver } = require('./twitcasting');
 const { createWriters } = require('./writers');
 const { egressFetch } = require('./places');
@@ -28,7 +34,8 @@ const catalogue = require('../catalogue');
 const DRIVERS = { twitch: () => createTwitchDriver(), kick: (log) => createKickDriver({ log }),
     youtube: (log, accounts) => createYouTubeDriver({ log, token: accounts && accounts.forReading ? (target) => accounts.forReading(target) : null }),
     owncast: () => createOwncastDriver(), peertube: () => createPeerTubeDriver(), goodgame: () => createGoodGameDriver(),
-    twitcasting: (log, accounts, config) => createTwitCastingDriver(config.chat.twitcasting) };
+    rumble: (log, accounts, outputs) => createRumbleDriver({ urlOf: async (t) => (outputs ? outputs.chatUrlOf(t.destination_id) : null) }),
+    twitcasting: (log, accounts, outputs, config) => createTwitCastingDriver(config.chat.twitcasting) };
 // What a platform's driver needs from this server's config before it can read at all; without it the Read switch is
 // not offered and no driver is made.
 const NEEDS = { twitcasting: (config) => Boolean(config && config.chat.twitcasting && config.chat.twitcasting.clientId && config.chat.twitcasting.clientSecret) };
@@ -36,17 +43,18 @@ const ready = (p, config) => !NEEDS[p] || NEEDS[p](config);
 
 // The platforms of a destination that have a chat (what catalogue.can says OpenVibe may read or write there), and those
 // with a writer OpenVibe may use. Which are read depends on OPENRE_CHAT_PLATFORMS: readsFor(config).
-const CHAT_PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'owncast', 'peertube', 'goodgame', 'twitcasting'].filter((p) => catalogue.can(p, 'chat_read') || catalogue.can(p, 'chat_write')));
+const CHAT_PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'owncast', 'peertube', 'goodgame', 'rumble', 'twitcasting'].filter((p) => catalogue.can(p, 'chat_read') || catalogue.can(p, 'chat_write')));
 // Written with a token kept on the destination itself (store.outputs.chatTokenOf), not a connected account.
 const TOKEN_PLATFORMS = new Set(['owncast']);
-const WRITES = Object.freeze(Object.keys(createWriters()).filter((p) => catalogue.can(p, 'chat_write')));
+// Telegram is written as a chat place (server/chat/places.js), never as a destination's chat.
+const WRITES = Object.freeze(Object.keys(createWriters()).filter((p) => p !== 'telegram' && catalogue.can(p, 'chat_write')));
 
 /**
  * The drivers of the platforms OPENRE_CHAT_PLATFORMS names and `config` has what they need for (NEEDS); an unknown name
  * gets none, and the relay still reads only what catalogue.can(platform, 'chat_read') allows.
  */
-function driversFor(platforms, log, accounts = null, config = null) {
-    return Object.fromEntries(Object.keys(DRIVERS).filter((p) => platforms.includes(p) && ready(p, config)).map((p) => [p, DRIVERS[p](log, accounts, config)]));
+function driversFor(platforms, log, accounts = null, outputs = null, config = null) {
+    return Object.fromEntries(Object.keys(DRIVERS).filter((p) => platforms.includes(p) && ready(p, config)).map((p) => [p, DRIVERS[p](log, accounts, outputs, config)]));
 }
 
 /** The chat platforms this server reads: a driver, named in OPENRE_CHAT_PLATFORMS, what it needs here, and allowed by catalogue.can. */
@@ -75,13 +83,19 @@ function ownTokens(accounts, outputs, places = null) {
 /** Discord and Telegram are written only through openvibe-shared/egress (server/own-server.js ownRequest). */
 const placeWriters = (request) => { const w = createWriters({ fetchImpl: egressFetch(request) }); return { discord: w.discord, telegram: w.telegram }; };
 
+/** Telegram places are read as their own bot (places.accountOf); a token Telegram refused marks the place "connect again". */
+const placeReader = (places, request, clock) => createTelegramDriver({ request, clock, account: (t) => places.accountOf(t.destination_id),
+    refused: (a) => (a && a.place ? places.gone(a.place, true, a.sealed) : null) });
+
 function createChat({ rt, drivers = null, request = undefined,
     writers = { ...createWriters({ clock: rt.clock, youtubeUnits: rt.config.chat.youtubeUnits }), ...placeWriters(request) },
     accounts = rt.store && rt.store.accounts, log = console }) {
     const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts: ownTokens(accounts, rt.store && rt.store.outputs, rt.store && rt.store.chatPlaces), clock: rt.clock, log }) : null;
     // Everybody plays (OPENRE_POLLS): votes in the chats count in the stream's running poll.
     const votes = rt.config.polls.enabled ? createPollCounter({ polls: rt.store.polls, log }) : null;
-    const relay = createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock, drivers: drivers || driversFor(rt.config.chat.platforms, log, rt.config.accounts && rt.config.accounts.enabled ? accounts : null, rt.config), out, votes, log });
+    const places = out && rt.store && rt.store.chatPlaces ? { telegram: placeReader(rt.store.chatPlaces, request, rt.clock) } : {};
+    const relay = createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock,
+        drivers: drivers || { ...driversFor(rt.config.chat.platforms, log, rt.config.accounts && rt.config.accounts.enabled ? accounts : null, rt.store && rt.store.outputs, rt.config), ...places }, out, votes, log });
     // The way in from the API (server/chat/queue.js): the coordinator passes what waits there to `out`.
     relay.queue = createChatQueue({ db: rt.db, clock: rt.clock, log });
     return relay;
