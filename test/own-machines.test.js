@@ -370,4 +370,30 @@ t('a machine fetches the one feed of the session it carries, and it ends with th
     }
 });
 
+t('the heartbeat gives each place its shape from its quality, and the platform\'s usual server when it names none', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    try {
+        const { coordinator, dests } = await ownLive(api, 4);
+        const set = (id, sql, ...args) => rt.db.prepare(`UPDATE destinations SET ${sql} WHERE id = ?`).run(...args, id);
+        // Twitch saved without a server, low, upright with its crop to the left; YouTube on auto (high) with its own
+        // bitrate and rate; a custom place as it is (medium); Kick without a server (its address is on its key page).
+        await set(dests[0], "platform = 'twitch', server_url = '', quality_preset = 'low', shape = 'upright', crop_x = 30");
+        await set(dests[1], "platform = 'youtube', quality_preset = 'auto', custom_video_bitrate = 5000, custom_fps = 60");
+        await set(dests[3], "platform = 'kick', server_url = '', quality_preset = 'source'");
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const hb = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token });
+        assert.strictEqual(hb.status, 200, hb.text);
+        const by = Object.fromEntries(hb.body.outputs.map((o) => [o.destination.id, o.destination]));
+        assert.strictEqual(by[dests[0]].server_url, 'rtmps://live.twitch.tv/app', 'Twitch\'s own nearest-server name');
+        assert.deepStrictEqual(by[dests[0]].shape, { picture: 'upright', crop_x: 30, width: 720, height: 1280, fps: 30, video_kbps: 1500, audio_kbps: 96, encoder_preset: 'ultrafast', keyframe_frames: 60 });
+        assert.strictEqual(by[dests[1]].server_url, 'rtmp://127.0.0.1:19350/app', 'a saved server stays');
+        assert.deepStrictEqual(by[dests[1]].shape, { picture: 'as_is', crop_x: null, width: 1280, height: 720, fps: 60, video_kbps: 5000, audio_kbps: 160, encoder_preset: 'superfast', keyframe_frames: 60 });
+        assert.deepStrictEqual(by[dests[2]].shape, { picture: 'as_is', crop_x: null, width: 1280, height: 720, fps: 30, video_kbps: 2500, audio_kbps: 128, encoder_preset: 'ultrafast', keyframe_frames: 60 });
+        assert.strictEqual(by[dests[3]].server_url, null, 'no usual server: the machine says so, it never guesses');
+        assert.deepStrictEqual(by[dests[3]].shape, { picture: 'as_is', crop_x: null, width: null, height: null, fps: null, video_kbps: 8000, audio_kbps: 192, encoder_preset: 'fast', keyframe_frames: 60 });
+    } finally { await api.close(); }
+});
+
 t.run();

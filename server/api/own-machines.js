@@ -7,10 +7,13 @@
  *
  *   POST /api/v1/own-machine/register                   { seal_key, name?, release? } → { machine, heartbeat_ms, lease_ms }
  *   POST /api/v1/own-machine/:id/heartbeat              → { machine, outputs: [{ id, epoch, desired, destination, sealed, feed }] }
+ *        destination.shape = { picture, crop_x, width, height, fps, video_kbps, audio_kbps, encoder_preset, keyframe_frames }
+ *        (ffmpeg-args shapeOf: what our server encodes for that place); an empty server_url is the platform's usual one
  *   GET  /api/v1/own-machine/:id/sessions/:session/feed the one feed of a live session this machine carries (video/x-flv)
  *   POST /api/v1/own-machine/:id/outputs/:output/report { epoch, state?, last_error?, progress? } → { applied }
  *   POST /api/v1/own-machine/:id/stop                   the machine says stop: its outputs go back (new epoch)
  *   GET  /api/v1/own-machines                           the person's machines and what each carries (openre.output.read)
+ *   POST /api/v1/own-workers/upload-test                Link's upload test: any bytes, at most 64 MB → 204, nothing kept
  *
  * An output runs in one place at a time: the coordinator gives it a new holder (and a new epoch) only after the old
  * one said stop or its lease ran out, and a report of an older epoch changes nothing.
@@ -21,10 +24,17 @@ const { http: problems, capabilities } = require('openvibe-contracts');
 const { StoreError, cleanText } = require('../store/definitions');
 const { OWN_KIND } = require('../store/workers');
 const { seal, usableSealKey } = require('../own-seal');
+const { shapeOf } = require('../../workers/restream/ffmpeg-args');
+const catalogue = require('../catalogue');
 
 const REPORT_STATES = Object.freeze(['starting', 'live', 'error', 'failed', 'stopped']);
 const PROGRESS_KEYS = Object.freeze(['fps', 'kbps', 'frames', 'dropped', 'speed']);
 const SESSION_ID = /^ses_[0-9A-HJKMNP-TV-Z]{26}$/;
+// The upload test (OpenVibe.Link docs/restream.md, "Measuring, and the panel"): Link sends at most 64 MB for 8 s.
+// Nobody signs in for it, so this process reads only a few at once and none for longer than UPLOAD_TEST_MS.
+const UPLOAD_TEST_MAX = 64 * 1024 * 1024;
+const UPLOAD_TESTS_AT_ONCE = 4;
+const UPLOAD_TEST_MS = 30000;
 
 /**
  * The feeds open now, counted per machine: one pull a session (a newer pull of the same session ends the older, so a
@@ -75,6 +85,10 @@ function createOwnMachinesRouter({ rt, auth }) {
         const r = capabilities.check(c.claims, 'openre.output.write');
         return r.allowed ? next() : fail(req, res, 403, r.code, r.reason);
     }
+    let uploadTests = 0;
+    // A place saved without a server is sent to its platform's usual one: the catalogue's own nearest-server name, else
+    // its first. Never by this host's OPENRE_INGEST_AREA: the machine may be anywhere.
+    const usualServer = (d) => { const s = catalogue.nearestServer(catalogue.entry(d.platform), ''); return s ? s.url : null; };
     const machine = (w) => ({
         id: w.id, kind: w.kind, name: w.host || null, state: w.state, release: w.release || null,
         started_at: iso(w.started_at), heartbeat_at: iso(w.heartbeat_at), carries: w.carries == null ? undefined : Number(w.carries),
@@ -89,6 +103,39 @@ function createOwnMachinesRouter({ rt, auth }) {
         }
         return w;
     }
+
+    // The person pressed "Test my upload" in Link's panel: the bytes are counted on Link's side against the time until
+    // this answer, so it comes once the whole body is read. Nothing of it is kept, logged or stored.
+    router.post('/own-workers/upload-test', switchedOn, (req, res) => {
+        const refuse = (status, code, detail) => {
+            res.set('Connection', 'close');
+            if (status === 503) res.set('Retry-After', '30');
+            // Stop reading, and let go of the connection a moment after the answer, so a sender still writing reads it.
+            req.pause();
+            res.on('finish', () => setTimeout(() => req.destroy(), 1000).unref());
+            fail(req, res, status, code, detail);
+        };
+        if (Number(req.get('content-length')) > UPLOAD_TEST_MAX) return refuse(413, 'openre.upload_test_too_big', 'an upload test sends at most 64 MB');
+        if (uploadTests >= UPLOAD_TESTS_AT_ONCE) return refuse(503, 'openre.upload_test_busy', 'other upload tests run now; try again in a minute');
+        uploadTests += 1;
+        let bytes = 0;
+        let done = false;
+        const end = (answer) => {
+            if (done) return;
+            done = true;
+            uploadTests -= 1;
+            clearTimeout(timer);
+            if (answer && !res.headersSent && !res.destroyed) answer();
+        };
+        const timer = setTimeout(() => end(() => refuse(408, 'openre.upload_test_slow', 'an upload test takes a few seconds; this one took too long')), UPLOAD_TEST_MS);
+        req.on('data', (chunk) => {
+            bytes += chunk.length;
+            if (bytes > UPLOAD_TEST_MAX) end(() => refuse(413, 'openre.upload_test_too_big', 'an upload test sends at most 64 MB'));
+        });
+        req.on('end', () => end(() => res.status(204).set('Cache-Control', 'no-store').end()));
+        req.on('error', () => end());
+        req.on('close', () => end());
+    });
 
     router.post('/own-machine/register', switchedOn, machineOnly, handle(async (req, res) => {
         const b = req.body || {};
@@ -136,9 +183,9 @@ function createOwnMachinesRouter({ rt, auth }) {
                 id: o.id, epoch: o.delivery_epoch, session_id: o.session_id, state: o.state,
                 desired: o.desired === 'run' && o.session_state === 'live' ? 'run' : 'stop',
                 destination: {
-                    id: d.id, platform: d.platform, name: d.name, server_url: d.server_url, srt_latency_ms: d.srt_latency_ms,
+                    id: d.id, platform: d.platform, name: d.name, server_url: d.server_url || usualServer(d), srt_latency_ms: d.srt_latency_ms,
                     quality_preset: d.quality_preset, custom_video_bitrate: d.custom_video_bitrate, custom_audio_bitrate: d.custom_audio_bitrate,
-                    custom_fps: d.custom_fps, custom_encoder_preset: d.custom_encoder_preset,
+                    custom_fps: d.custom_fps, custom_encoder_preset: d.custom_encoder_preset, shape: shapeOf(d),
                 },
                 sealed,
                 feed: `/api/v1/own-machine/${w.id}/sessions/${o.session_id}/feed`,
