@@ -65,13 +65,16 @@ every request to a server a person typed goes through `server/own-server.js`; Go
 `channel_ref` the channel name of goodgame.ru/<name>, its chat id from API v4 `/api/4/streams/<name>`, kept for the process;
 Rumble: `rumble.js`, `chat.recent_messages` of the Live Stream API address the streamer pasted (`chat_url`, sealed like the key,
 `has_chat_url`, never in an event: the room is `live-stream-api`), polled every 5 s through openvibe-shared/egress, rumble.com only; lines
-have no id there, so each is a hash of its livestream, writer, time and text;
+have no id there, so each is a hash of its livestream, writer, time and text; `chat.recent_rants` (paid) are lines too, their text
+starting "Rant $5: " and a first badge `{ id: 'rant', version: '<cents>' }` (the events have no amount field yet), and `watching_now`
+of the live ones is the relay's viewer count; a `custom` destination on a rumble.com server or named "Rumble" (saved before 0027)
+is asked on its page and the stream page to pick Rumble again; the form's "Remove the saved address" clears `chat_url`;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
 that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away; one naming more than 100 lines goes out
 as several `openre.chat.deleted` of at most 100) by the line's own author; not written: live-post's NIP-46 right is `sign_event:30311,sign_event:5` only;
 TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
-through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's viewer counts go to the relay's status;
+through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared

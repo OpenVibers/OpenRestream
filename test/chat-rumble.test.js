@@ -14,7 +14,7 @@ const { load } = require('../server/config');
 const catalogue = require('../server/catalogue');
 const { createChatRelay } = require('../server/chat/relay');
 const { driversFor, readsFor, CHAT_PLATFORMS } = require('../server/chat');
-const { createRumbleDriver, rumbleUrl, linesOf } = require('../server/chat/rumble');
+const { createRumbleDriver, rumbleUrl, linesOf, viewersOf } = require('../server/chat/rumble');
 
 const t = suite('chat-rumble');
 const ajv = addFormats(new Ajv({ strict: false }));
@@ -28,11 +28,12 @@ const NOW = 1798761600; // 2027-01-01T00:00:00Z
 const at = (s) => new Date((NOW + s) * 1000).toISOString().replace('.000Z', '+00:00');
 const U = (c) => c.repeat(26);
 const said = (username, s, text, badges = []) => ({ username, badges, text, created_on: at(s) });
+const rant = (username, s, text, cents) => ({ ...said(username, s, text, ['premium']), expires_on: at(s + 120), amount_cents: cents, amount_dollars: cents / 100 });
 
 /** Rumble's Live Stream API on loopback: answers `chat` (recent_messages) for the key in `keys`, 401 for any other. */
 async function fakeRumble() {
     const asked = [];
-    const state = { keys: new Set(['first_secret_key']), chat: [], now: NOW };
+    const state = { keys: new Set(['first_secret_key']), chat: [], rants: [], watching: 4, live: true, now: NOW };
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, 'http://x');
         asked.push(u.searchParams.get('key'));
@@ -40,8 +41,8 @@ async function fakeRumble() {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
             now: state.now, type: 'user', user_id: 'X1', channel_id: null, since: null, max_num_results: 50,
             followers: { num_followers: 2, recent_followers: [] },
-            livestreams: [{ id: 'v1abc', title: 'a stream', is_live: true, watching_now: 4,
-                chat: { latest_message: state.chat[state.chat.length - 1] || null, recent_messages: state.chat, recent_rants: [] } }],
+            livestreams: state.live ? [{ id: 'v1abc', title: 'a stream', is_live: true, watching_now: state.watching,
+                chat: { latest_message: state.chat[state.chat.length - 1] || null, recent_messages: state.chat, recent_rants: state.rants } }] : [],
         }));
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -65,6 +66,25 @@ t('an address is Rumble\'s own https one; lines are told apart by livestream, wr
     assert.strictEqual(lines[2].id, `${lines[1].id}.1`, 'the same words in the same second are a second line');
     assert.strictEqual(linesOf(body)[0].id, lines[0].id, 'the same line has the same id every poll');
     assert.notStrictEqual(linesOf({ livestreams: [{ id: 'v2', chat: body.livestreams[0].chat }] })[0].id, lines[0].id, 'another livestream, another line');
+});
+
+t('a rant is a line marked with its amount, once, apart from plain lines; the viewers are what the live ones watch', () => {
+    // The shape of the help article's recent_rants: amount_cents and amount_dollars, the rant also in recent_messages.
+    const body = { livestreams: [{ id: 'v1', is_live: true, watching_now: 19, chat: {
+        recent_messages: [said('A_Viewer', 1, 'hi'), said('B_Viewer', 2, 'Rant Message', ['premium'])],
+        recent_rants: [rant('B_Viewer', 2, 'Rant Message', 500), rant('C_Viewer', 3, 'a bit more', 550), { ...rant('D_Viewer', 4, '', 0), amount_dollars: 2 }, rant('E_Viewer', 5, 'none said', 0)] } }] };
+    const lines = linesOf(body);
+    assert.deepStrictEqual(lines.map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hi'], ['B_Viewer', 'Rant $5: Rant Message'], ['C_Viewer', 'Rant $5.50: a bit more'],
+        ['D_Viewer', 'Rant $2'], ['E_Viewer', 'Rant: none said']], 'the rant is not a plain line too; dollars when cents are not given; no amount, no number');
+    assert.deepStrictEqual(lines[1].writer.badges, [{ id: 'rant', version: '500' }, { id: 'premium', version: null }]);
+    assert.deepStrictEqual(lines[4].writer.badges[0], { id: 'rant', version: null });
+    assert.match(lines[1].id, /^r[A-Za-z0-9_-]{23}$/);
+    assert.notStrictEqual(lines[1].id, linesOf({ livestreams: [{ id: 'v1', chat: { recent_messages: [said('B_Viewer', 2, 'Rant Message', ['premium'])] } }] })[0].id, 'a rant is not the plain line\'s id');
+    assert.strictEqual(linesOf(body)[1].id, lines[1].id, 'the same rant has the same id every poll');
+    assert.deepStrictEqual(viewersOf(body.livestreams), { count: 19, live: true });
+    assert.deepStrictEqual(viewersOf([{ is_live: true, watching_now: 3 }, { is_live: true, watching_now: 2 }, { is_live: false, watching_now: 9 }]), { count: 5, live: true }, 'every live one, summed');
+    assert.deepStrictEqual(viewersOf([]), { count: 0, live: false }, 'nothing live: 0');
+    assert.strictEqual(viewersOf([{ is_live: true }]), null, 'not said: not known');
 });
 
 t('the address is sealed on a Rumble destination, never shown, kept on an edit, only for Rumble, and the room says only that one is saved', async () => {
@@ -114,12 +134,18 @@ t('a Rumble chat is polled: recent lines once each, old ones not, an address ref
     relay.sync([{ session_id: `ses_${U('1')}`, stream_id: `std_${U('2')}`, destination_id: `dst_${U('3')}`, platform: 'rumble', room: 'live-stream-api' }]);
     await waitFor(() => lines().length === 1, { what: 'the recent line' });
     assert.strictEqual(relay.status()[0].state, 'connected');
+    assert.deepStrictEqual([relay.status()[0].viewers.count, relay.status()[0].viewers.live], [4, true], 'watching_now is the viewer count');
+    rumble.state.watching = 7;
+    rumble.state.rants.push(rant('R_Viewer', 1, 'paid words', 1000));
+    await waitFor(() => lines().length === 2 && relay.status()[0].viewers.count === 7, { what: 'the rant and the new count' });
+    assert.deepStrictEqual([lines()[1].text, lines()[1].writer.badges[0]], ['Rant $10: paid words', { id: 'rant', version: '1000' }]);
+    rumble.state.rants = [];
     rumble.state.chat.push(said('B_Viewer', 1, 'twice'), said('B_Viewer', 1, 'twice'));
     rumble.state.now = NOW + 2;
-    await waitFor(() => lines().length === 3, { what: 'the new lines' });
+    await waitFor(() => lines().length === 4, { what: 'the new lines' });
     const polls = rumble.asked.length;
     await waitFor(() => rumble.asked.length >= polls + 3, { what: 'more polls' });
-    assert.deepStrictEqual(lines().map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hello'], ['B_Viewer', 'twice'], ['B_Viewer', 'twice']], 'each once, old ones never');
+    assert.deepStrictEqual(lines().map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hello'], ['R_Viewer', 'Rant $10: paid words'], ['B_Viewer', 'twice'], ['B_Viewer', 'twice']], 'each once, old ones never');
     const [a] = lines();
     assert.deepStrictEqual([a.room, a.platform, a.writer.badges, a.born_at, a.emotes, a.reply_to], ['live-stream-api', 'rumble', [{ id: 'premium', version: null }], '2026-12-31T23:59:55.000Z', [], null]);
     for (const l of lines()) assert.ok(schemaOf['openre.chat.message'](l), JSON.stringify(schemaOf['openre.chat.message'].errors));
@@ -127,11 +153,15 @@ t('a Rumble chat is polled: recent lines once each, old ones not, an address ref
     rumble.state.keys = new Set(['second_secret_key']);
     await waitFor(() => relay.status()[0].state === 'reconnecting', { what: 'refused' });
     assert.match(relay.status()[0].error, /no longer takes this Live Stream API address/);
+    assert.strictEqual(relay.status()[0].viewers, null, 'closed: no count');
     rumble.state.chat.push(said('C_Viewer', 3, 'after the new one'));
     saved = rumble.url('second_secret_key');
-    await waitFor(() => lines().length === 4, { what: 'the line after the new address' });
+    await waitFor(() => lines().length === 5, { what: 'the line after the new address' });
     assert.strictEqual(relay.status()[0].state, 'connected');
-    assert.deepStrictEqual(lines().map((l) => l.text), ['hello', 'twice', 'twice', 'after the new one'], 'a reconnect sends nothing twice');
+    assert.deepStrictEqual(lines().map((l) => l.text), ['hello', 'Rant $10: paid words', 'twice', 'twice', 'after the new one'], 'a reconnect sends nothing twice');
+    rumble.state.live = false;
+    await waitFor(() => relay.status()[0].viewers && relay.status()[0].viewers.live === false, { what: 'the stream ended there' });
+    assert.strictEqual(relay.status()[0].viewers.count, 0);
     relay.stopAll();
     await relay.flush();
     for (const e of events.filter((x) => x.event_type === 'openre.chat.status')) assert.ok(schemaOf['openre.chat.status'](e.payload), JSON.stringify(schemaOf['openre.chat.status'].errors));

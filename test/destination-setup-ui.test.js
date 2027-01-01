@@ -279,6 +279,47 @@ t('switching your own server to a platform drops a server on a transport that pl
     } finally { await api.close(); }
 });
 
+// Rumble was saved as custom before it had a platform of its own (0027), and the catalogue lists no Rumble server to know
+// such a destination by: it is asked to pick Rumble again, keeps its server when it does, and can then take the Live
+// Stream API address, which the form can also remove again.
+t('an old custom Rumble is asked to pick Rumble again; the saved Live Stream API address can be removed on the form', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const old = await api.rt.store.outputs.createDestination(def.id, { platform: 'custom', name: 'Rumble', server_url: 'rtmp://rtmp.rumble.com/live', stream_key: 'rumble_old_5555' });
+        const other = await api.rt.store.outputs.createDestination(def.id, { platform: 'custom', name: 'Mine', server_url: 'rtmp://ingest.example.com/app', stream_key: 'c_other_6666' });
+        const ASK = /Is this Rumble\?<\/strong> It was saved before Rumble had its own place here\. Pick Rumble below and save/;
+        assert.match((await request(api.base, 'GET', `/destinations/${old.id}`, { cookie })).text, ASK);
+        assert.doesNotMatch((await request(api.base, 'GET', `/destinations/${other.id}`, { cookie })).text, ASK, 'your own server is not asked');
+        const stream = (await request(api.base, 'GET', `/streams/${def.id}`, { cookie })).text;
+        assert.strictEqual(stream.split('Saved before Rumble had its own place here: edit it and pick Rumble').length - 1, 1, 'the stream page says it once, on that row');
+
+        const post = (form) => request(api.base, 'POST', `/destinations/${old.id}`, { cookie, form: { name: 'Rumble', stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', srt_latency_ms: '', _csrf: csrf, ...form } });
+        const shown = { from_platform: 'custom', from_server: 'rtmp://rtmp.rumble.com/live', from_channel: '', server_url: 'rtmp://rtmp.rumble.com/live', channel_ref: '' };
+        assert.strictEqual((await post({ ...shown, platform: 'rumble' })).status, 303);
+        const moved = await api.rt.store.outputs.getDestination(old.id);
+        assert.deepStrictEqual([moved.platform, moved.server_url, moved.stream_key_hint, moved.has_chat_url], ['rumble', 'rtmp://rtmp.rumble.com/live', '****5555', false]);
+        const page = (await request(api.base, 'GET', `/destinations/${old.id}`, { cookie })).text;
+        assert.doesNotMatch(page, ASK, 'asked no more');
+        assert.doesNotMatch(page, /name="chat_url_remove"/, 'nothing saved, nothing to remove');
+
+        const again = { from_platform: 'rumble', from_server: 'rtmp://rtmp.rumble.com/live', from_channel: '', server_url: 'rtmp://rtmp.rumble.com/live', channel_ref: '', platform: 'rumble' };
+        const SECRET = 'https://rumble.com/-livestream-api/get-data?key=form_secret_key';
+        assert.strictEqual((await post({ ...again, chat_url: SECRET })).status, 303);
+        assert.strictEqual((await api.rt.store.outputs.getDestination(old.id)).has_chat_url, true);
+        const saved = (await request(api.base, 'GET', `/destinations/${old.id}`, { cookie })).text;
+        assert.match(saved, /<label class="ore-option"><input type="checkbox" name="chat_url_remove" value="1"><span><strong>Remove the saved address<\/strong>/);
+        assert.ok(!saved.includes('form_secret_key'), 'the address is never shown');
+        assert.strictEqual((await post({ ...again, chat_url: '' })).status, 303);
+        assert.strictEqual((await api.rt.store.outputs.getDestination(old.id)).has_chat_url, true, 'empty keeps it');
+        assert.strictEqual((await post({ ...again, chat_url: SECRET, chat_url_remove: '1' })).status, 303);
+        assert.strictEqual(await api.rt.store.outputs.chatUrlOf(old.id), SECRET, 'a new address pasted in the same save wins');
+        assert.strictEqual((await post({ ...again, chat_url: '', chat_url_remove: '1' })).status, 303);
+        assert.strictEqual((await api.rt.store.outputs.getDestination(old.id)).has_chat_url, false, 'removed');
+        assert.strictEqual(await api.rt.store.outputs.chatUrlOf(old.id), null);
+    } finally { await api.close(); }
+});
+
 // Review of a71e5175 (3): every field in the destination form has a label tied to it.
 t('every destination field has an associated label', async () => {
     const api = await bootApi();
