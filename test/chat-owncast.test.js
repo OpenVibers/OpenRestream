@@ -70,7 +70,7 @@ t('the address is the server\'s own public https page, or nothing', () => {
 
 t('an Owncast destination keeps its web address, and its chat is read only when asked and allowed', async () => {
     assert.strictEqual(catalogue.can('owncast', 'chat_read'), true);
-    assert.strictEqual(catalogue.can('owncast', 'chat_write'), false, 'reading only: nothing is written into Owncast yet');
+    assert.strictEqual(catalogue.can('owncast', 'chat_write'), true, 'written with the access token pasted on the destination (test/owncast-answers.test.js)');
     assert.deepStrictEqual(Object.keys(driversFor(['twitch'], silent)), ['twitch'], 'off by default');
     assert.strictEqual(driversFor(['owncast'], silent).owncast.platform, 'owncast');
     const rt = await runtime();

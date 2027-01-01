@@ -50,9 +50,11 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker (its pause starts over on a new key or address, or when turned on again); recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube and Owncast read, each only when
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube, Owncast and PeerTube read, each only when
 `OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,
-every connection through openvibe-shared/egress, one anonymous chat user "OpenVibe" a server), Twitch alone by default; Kick's viewer counts go to the relay's status;
+every connection through openvibe-shared/egress, one anonymous chat user "OpenVibe" a server; PeerTube: `peertube.js`, peertube-plugin-livechat's
+chat as an anon over XMPP WebSocket, `channel_ref` the live's public https watch address `…/w/<id>`, the socket only on that server;
+every request to a server a person typed goes through `server/own-server.js`), Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
@@ -64,8 +66,9 @@ coming back are marked `echo` (by the platform's id, else our account + exact te
 (`writers.js`): Twitch and Kick; Discord by a channel webhook, each line as the person ("alex · Twitch", their picture, no
 pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota from midnight Pacific
 (`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
-end); Telegram as the streamer's bot. Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
-one list) and connected accounts have no YouTube sign-in yet, so today only Twitch and Kick are written to.
+end); Telegram as the streamer's bot; Owncast by `POST /api/integrations/chat/send` with the access token pasted on the destination
+(`chat_token`, sealed like the key, `has_chat_token`; our copy comes back known by its text from a bot). Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
+one list) and connected accounts have no YouTube sign-in yet, so today Twitch, Kick and Owncast are written to.
 Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
 owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),

@@ -13,8 +13,12 @@ const { validateDestinationUrl } = require('../destination-url');
 const { StoreError, cleanText, parseJson } = require('./definitions');
 const { createOutputDeliveries } = require('./output-deliveries');
 const { ownAddress } = require('../chat/owncast');
+const { watchAddress } = require('../chat/peertube');
+const { OWNCAST_TOKEN } = require('../chat/writers');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'custom']);
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'custom']);
+// What a server a person typed the address of keeps as its channel_ref, in the form it is saved (null: not one).
+const OWN_REF = { owncast: ownAddress, peertube: watchAddress };
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
 const { SHAPES } = require('../../workers/restream/ffmpeg-args');
@@ -33,6 +37,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     const delivery = createOutputDeliveries({ db, config, clock });
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
+        chatTokenOf: db.prepare("SELECT chat_token_enc FROM destinations WHERE id = ? AND platform = 'owncast'"),
         destsOf: db.prepare('SELECT * FROM destinations WHERE definition_id = ? ORDER BY created_at'),
         countOf: db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?'),
         deleteDest: db.prepare('DELETE FROM destinations WHERE id = ?'),
@@ -119,6 +124,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             stream_key_from: d.stream_key_enc ? (d.key_source === 'account' ? 'account' : 'typed') : null,
             stream_key_note: d.key_note || null,
             has_srt_passphrase: Boolean(d.srt_passphrase_enc),
+            // Owncast: an access token to write in its chat is kept (sealed, never shown).
+            has_chat_token: Boolean(d.chat_token_enc),
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
             auto_start: Boolean(d.auto_start),
@@ -163,12 +170,13 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         // it the count is honestly unknown (viewers:null), never guessed from the RTMP key or the name.
         if ('channel_ref' in input) {
             const platform = f.platform || basePlatform;
-            const raw = cleanText(input.channel_ref, platform === 'owncast' ? 200 : 64, '');
+            const own = OWN_REF[platform];
+            const raw = cleanText(input.channel_ref, own ? 200 : 64, '');
             if (!raw) f.channel_ref = null;
-            // Owncast: the server's web address, for its chat (server/chat/owncast.js). Longer than 200, as typed or as
-            // saved (a name in other letters grows as punycode), is refused, not cut: a cut address could name somebody
-            // else's server, and the chat events carry it as their room (200 at most).
-            else if (platform === 'owncast' && String(input.channel_ref).trim().length <= 200 && (ownAddress(raw) || '').length <= 200 && ownAddress(raw)) f.channel_ref = ownAddress(raw);
+            // Owncast: the server's web address; PeerTube: the live's watch address (server/chat/owncast.js, peertube.js).
+            // Longer than 200, as typed or as saved (a name in other letters grows as punycode), is refused, not cut: a
+            // cut address could name somebody else's server, and the chat events carry it as their room (200 at most).
+            else if (own && String(input.channel_ref).trim().length <= 200 && (own(raw) || '').length <= 200 && own(raw)) f.channel_ref = own(raw);
             else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
@@ -177,6 +185,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
                 : platform === 'kick' ? 'channel_ref for kick is the channel slug, or empty'
                 : platform === 'owncast' ? 'channel_ref for owncast is the web address of your Owncast server (https://, a public server), or empty'
+                : platform === 'peertube' ? 'channel_ref for peertube is the watch address of your live (https://your-server/w/…, a public server), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {
             // A platform change without a new channel: the old platform's channel names nobody on the new one (a Twitch
@@ -197,6 +206,13 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             // A typed key always wins over one from the account; an emptied one lets the account give it again.
             Object.assign(f, { key_source: null, key_session: null, key_note: null, key_tried_at: null });
         }
+        // Owncast's access token for writing in its chat, sealed as the key is; another platform keeps none.
+        if (input.chat_token !== undefined && input.chat_token !== '__keep__') {
+            const token = input.chat_token == null ? '' : String(input.chat_token).trim();
+            if (token && (f.platform || basePlatform) !== 'owncast') throw new StoreError(400, 'openre.invalid_field', 'chat_token is only for owncast destinations');
+            if (token && !OWNCAST_TOKEN.test(token)) throw new StoreError(400, 'openre.invalid_field', 'chat_token is the access token from Owncast\'s admin (Integrations, Access tokens)');
+            f.chat_token_enc = token ? box.seal(token) : null;
+        } else if (f.platform && basePlatform === 'owncast' && f.platform !== 'owncast') f.chat_token_enc = null;
         if (input.srt_passphrase !== undefined && input.srt_passphrase !== '__keep__') {
             const p = input.srt_passphrase == null ? '' : String(input.srt_passphrase);
             if (p && (p.length < 10 || p.length > 79)) throw new StoreError(400, 'openre.invalid_srt_passphrase', 'SRT passphrase must be 10–79 characters');
@@ -520,6 +536,11 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         destinationRow: async (id) => await q.getDest.get(id),
         destinations: async (definitionId) => (await q.destsOf.all(definitionId)).map(publicDest),
         chatTargets: async () => await q.chatTargets.all(),
+        // What server/chat/writers.js writes in Owncast's chat as: the destination's own token, or null. Never logged.
+        chatTokenOf: async (id) => {
+            const r = await q.chatTokenOf.get(id);
+            return r && r.chat_token_enc ? { token: box.open(r.chat_token_enc), user_id: '', login: '', own: true, bot_echo: true, moderator: false, can_delete: false } : null;
+        },
         chatWriteTargets: async () => (await q.chatWriteTargets.all()).map((r) => ({ ...r, chat_write: Boolean(r.chat_write) })),
         createDestination,
         updateDestination,

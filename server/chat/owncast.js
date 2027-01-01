@@ -13,11 +13,9 @@
  * stay. Owncast has no pictures, colours or replies in chat: they stay null. No line is logged.
  */
 const dns = require('dns');
-const http = require('http');
-const https = require('https');
-const net = require('net');
 const WebSocket = require('ws');
-const { createSafeLookup, isPublicAddress, isInternalName } = require('openvibe-shared/egress');
+const { createSafeLookup, isPublicAddress } = require('openvibe-shared/egress');
+const { publicHttps, ownRequest } = require('../own-server');
 
 const NAME = 'OpenVibe';
 const TOKENS_MAX = 5000;
@@ -26,12 +24,8 @@ const str = (v) => (typeof v === 'string' && v ? v : null);
 
 /** "https://Owncast.Example.org/" → "https://owncast.example.org"; null for anything else (http, a path, a login, a private host). */
 function ownAddress(raw, { isAllowed = isPublicAddress } = {}) {
-    let u;
-    try { u = new URL(String(raw || '').trim()); } catch { return null; }
-    if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) return null;
-    const host = u.hostname.replace(/^\[|\]$/g, '');
-    if (net.isIP(host) ? !isAllowed(host) : isInternalName(host)) return null;
-    return u.origin;
+    const u = publicHttps(raw, { isAllowed });
+    return u && !u.search && !u.hash && (u.pathname === '/' || u.pathname === '') ? u.origin : null;
 }
 
 const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
@@ -100,25 +94,16 @@ function createOwncastDriver({ lookup = dns.lookup, isAllowed = isPublicAddress,
     const tokens = new Map(); // room -> our chat user's token on that server
     const web = (room) => (tls ? room : room.replace(/^https:/, 'http:'));
 
-    function register(room) {
-        return new Promise((resolve, reject) => {
-            const body = JSON.stringify({ displayName: NAME });
-            const req = (tls ? https : http).request(`${web(room)}/api/chat/register`, { method: 'POST', lookup: safe, timeout: answerMs,
-                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
-                let got = '';
-                res.setEncoding('utf8');
-                res.on('data', (c) => { got += c; if (got.length > 16384) res.destroy(); });
-                res.on('end', () => {
-                    let j = null;
-                    try { j = JSON.parse(got); } catch { /* not Owncast */ }
-                    if (res.statusCode === 200 && j && str(j.accessToken)) return resolve(j.accessToken);
-                    reject(new Error(res.statusCode === 200 ? 'This server did not answer as Owncast does.' : `Owncast did not let us into its chat (it answered ${res.statusCode}).`));
-                });
-            });
-            req.on('timeout', () => req.destroy(new Error('Owncast did not answer in time.')));
-            req.on('error', reject);
-            req.end(body);
-        });
+    async function register(room) {
+        let res;
+        try {
+            res = await ownRequest(`${room}/api/chat/register`, { method: 'POST', body: { displayName: NAME }, lookup, isAllowed, tls, timeoutMs: answerMs, max: 16384 });
+        } catch (err) {
+            throw err && err.code === 'ETIMEDOUT' ? new Error('Owncast did not answer in time.') : err;
+        }
+        const j = res.json;
+        if (res.status === 200 && j && str(j.accessToken)) return j.accessToken;
+        throw new Error(res.status === 200 ? 'This server did not answer as Owncast does.' : `Owncast did not let us into its chat (it answered ${res.status}).`);
     }
 
     function connect(room, on) {
@@ -193,4 +178,4 @@ function createOwncastDriver({ lookup = dns.lookup, isAllowed = isPublicAddress,
     return { platform: 'owncast', connect };
 }
 
-module.exports = { createOwncastDriver, ownAddress, parseBody, lineOf };
+module.exports = { createOwncastDriver, ownAddress, parseBody, lineOf, decode };

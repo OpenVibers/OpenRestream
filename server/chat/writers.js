@@ -27,10 +27,16 @@
  * Telegram (Bot API sendMessage; account { token } of the streamer's own bot, room = the chat id or @channel): a bot
  * has no name for each line, so "alex (Twitch): hello"; silent, no preview. Telegram takes about 20 lines a minute in
  * a group: we write 15.
+ * Owncast (the streamer's own server, room = its web address; account { token } is the access token they made in its
+ * admin, sealed on the destination like its stream key): POST /api/integrations/chat/send, through the same address check
+ * as its reading (server/own-server.js). Owncast answers no id and the line comes back from the token's bot user, so our
+ * copy is known by its text from a bot (account.bot_echo). Owncast publishes no chat limit: 15 in 30 s, as Kick.
  * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one. A sign-in the
  * platform no longer takes (401) is `signInGone`: the relay marks that account "connect again" at once.
  */
 const TIMEOUT_MS = 5000;
+const { ownRequest } = require('../own-server');
+const { ownAddress } = require('./owncast');
 const tooFast = (place) => Object.assign(new Error(`${place} says we wrote too fast. We write less for a while.`), { rateLimited: true });
 
 const https = (u) => (typeof u === 'string' && /^https:\/\/[^\s"<>]+$/.test(u) && u.length <= 500 ? u : null);
@@ -212,7 +218,38 @@ function createTelegram(call, base) {
     };
 }
 
-function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls = {}, clock = { now: () => Date.now() }, youtubeUnits = 3000 } = {}) {
+// ── Owncast ─────────────────────────────────────────────────
+const OWNCAST_TOKEN = /^[A-Za-z0-9_=+/.-]{10,200}$/;
+const OWNCAST_TOKEN_GONE = 'Owncast does not take the access token any more. Make a new one in Owncast\'s admin (Integrations, Access tokens, allowed to send chat messages) and paste it on the destination.';
+
+/** `own`: { lookup, isAllowed, tls } for the tests' fake server; the real address check otherwise. */
+function createOwncast(own) {
+    return {
+        max: 500,
+        links: true,
+        limits: () => ({ lines: 15, perMs: 30_000 }),
+        async write(target, text, a) {
+            const room = ownAddress(target.room, own);
+            if (!room) throw new Error('This Owncast address is not a public https server, so nothing is written there.');
+            if (!OWNCAST_TOKEN.test(String((a && a.token) || ''))) throw Object.assign(new Error(OWNCAST_TOKEN_GONE), { signInGone: true });
+            let res;
+            try {
+                res = await ownRequest(`${room}/api/integrations/chat/send`, { ...own, method: 'POST', headers: { Authorization: `Bearer ${a.token}` }, body: { body: text }, timeoutMs: TIMEOUT_MS, max: 16384 });
+            } catch (err) {
+                throw new Error(err && err.code === 'EGRESS_DENIED' ? 'This Owncast address is not a public server, so nothing is written there.'
+                    : `Could not reach Owncast (${err && err.code === 'ETIMEDOUT' ? 'no answer in time' : 'no connection'}).`);
+            }
+            if (res.status === 401 || res.status === 403) throw Object.assign(new Error(OWNCAST_TOKEN_GONE), { signInGone: true });
+            if (res.status === 429) throw tooFast('Owncast');
+            if (res.status !== 200 || !res.json || res.json.success === false) throw new Error(`Owncast did not post the line (it answered ${res.status}).`);
+            return { id: null };
+        },
+        // The integration API cannot hide a line by the id it never gave: a copy stays.
+        async remove() { return false; },
+    };
+}
+
+function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls = {}, clock = { now: () => Date.now() }, youtubeUnits = 3000, own = {} } = {}) {
     const base = { twitch: 'https://api.twitch.tv', kick: 'https://api.kick.com', youtube: 'https://www.googleapis.com', telegram: 'https://api.telegram.org', ...urls };
 
     /** `explain(status, body)` may name a platform's own refusal in plain words first (an Error, or null). */
@@ -295,7 +332,8 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
     const discord = createDiscord(call);
     const youtube = createYouTube({ call, json, base: base.youtube, clock, units: youtubeUnits });
     const telegram = createTelegram(call, base.telegram);
-    return { twitch, kick, discord, youtube, telegram };
+    const owncast = createOwncast(own);
+    return { twitch, kick, discord, youtube, telegram, owncast };
 }
 
-module.exports = { createWriters, pacificDay };
+module.exports = { createWriters, pacificDay, OWNCAST_TOKEN };

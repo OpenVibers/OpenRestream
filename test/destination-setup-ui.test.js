@@ -291,7 +291,7 @@ t('every destination field has an associated label', async () => {
         for (const html of [add.slice(0, add.indexOf('</form>')), edit]) {
             assert.match(html, /<label for="dest-channel">Channel \(optional, for viewer counts and chat\)<\/label><input type="text" id="dest-channel" name="channel_ref"[^>]*aria-describedby="dest-channel-hint"/);
             assert.match(html, /<p class="muted" id="dest-channel-hint">/);
-            for (const name of ['name', 'stream_key', 'server_url', 'channel_ref', 'quality_preset', 'srt_latency_ms', 'srt_passphrase']) {
+            for (const name of ['name', 'stream_key', 'server_url', 'channel_ref', 'chat_token', 'quality_preset', 'srt_latency_ms', 'srt_passphrase']) {
                 const id = (new RegExp(`<(?:input|select)[^>]*\\bid="([^"]+)"[^>]*\\bname="${name}"`).exec(html) || [])[1];
                 assert.ok(id, `${name} has an id`);
                 assert.strictEqual(html.split(`<label for="${id}">`).length - 1, 1, `${name} has one label`);
