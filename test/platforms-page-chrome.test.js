@@ -26,6 +26,14 @@ const typed = (p, text) => p.evaluate(`(() => { const q = document.querySelector
                     assert.ok(fit.over <= 0, `${at} ${url}: no sideways scroll (${fit.over} px over)`);
                     assert.deepStrictEqual(fit.small, [], `${at} ${url}: every target is 44 px`);
                 }
+                // Opened with a search in the address: what was found, and another word searches every place, not only those.
+                await p.goto(`${api.base}/platforms?q=goodgame.ru&ov-try=${theme}`);
+                assert.deepStrictEqual(await p.evaluate(visible), ['/platforms/goodgame'], `${at}: found by the address`);
+                await typed(p, 'twitch');
+                await h.eventually(async () => assert.ok((await p.evaluate(visible)).includes('/platforms/twitch'), `${at}: another word finds its place`), { timeout: 6000 });
+                await typed(p, '');
+                assert.ok((await p.evaluate(visible)).length > 80, `${at}: cleared, the whole list`);
+
                 await p.goto(`${api.base}/platforms?ov-try=${theme}`);
                 assert.ok(!(await p.evaluate(visible)).includes('/platforms/chaturbate'), `${at}: 18+ places are closed`);
                 await typed(p, 'goodgame.ru');
