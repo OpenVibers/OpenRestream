@@ -42,8 +42,7 @@ function createChat({ rt, drivers = null, writers = createWriters({ clock: rt.cl
     const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts, clock: rt.clock, log }) : null;
     // Everybody plays (OPENRE_POLLS): votes in the chats count in the stream's running poll.
     const votes = rt.config.polls.enabled ? createPollCounter({ polls: rt.store.polls, log }) : null;
-    return createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock, drivers: drivers || driversFor(rt.config.chat.platforms, log, rt.config.accounts && rt.config.accounts.enabled ? accounts : null), out, votes, log });
-    const relay = createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock, drivers: drivers || driversFor(rt.config.chat.platforms, log), out, votes, log });
+    const relay = createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock, drivers: drivers || driversFor(rt.config.chat.platforms, log, rt.config.accounts && rt.config.accounts.enabled ? accounts : null), out, votes, log });
     // The way in from the API (server/chat/queue.js): the coordinator passes what waits there to `out`.
     relay.queue = createChatQueue({ db: rt.db, clock: rt.clock, log });
     return relay;

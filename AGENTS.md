@@ -81,6 +81,14 @@ sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE 
 as `accounts.forDestination` (the owner's own channel only), and a writer's 401 marks that sign-in "connect again" at once
 (`accounts.refused`); the YouTube reader uses `accounts.forReading` (official liveChat API, else the public page);
 `scripts/accounts-from-live.js` brings Live's over, YouTube too (dry run, counts only).
+The stream key comes by itself (`server/accounts/stream-keys.js`, `OPENRE_ACCOUNT_KEYS`, off by default, needs
+`OPENRE_ACCOUNTS`): at go-live a Twitch, Kick or YouTube destination with no key typed gets the owner's connected
+account's (`video` right, `accounts.forStreamKey`; Twitch Helix streams/key, Kick its own channel, YouTube
+`liveStreams.list`, and with `youtube.force-ssl` a stream made where there is none plus a broadcast bound to it that
+starts and stops by itself, private/unlisted/public as the stream's playback). The coordinator starts it and waits for
+none of it; `outputs.keyFromAccount` seals it like a typed key (`stream_key_from: account`), never over a typed one,
+fetched again each go-live; what the connection does not allow is `stream_key_note` on the destination, in plain words,
+tried again after 5 minutes. `canSend` counts such a place until it said why not at this go-live.
 One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
 `PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
 `channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;

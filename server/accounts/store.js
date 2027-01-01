@@ -19,7 +19,12 @@
  *   forChannel(owner, platform)             server/channel/info.js: { account } to set the owner's own channel's
  *                                           title, category and tags, or { why: not_connected | no_right |
  *                                           connect_again | unavailable }
- *   bring(owner, platform, fields)          scripts/accounts-from-live.js: never over an account connected here
+ *   forStreamKey(target)                    server/accounts/stream-keys.js at go-live: { account } with the video right,
+ *                                           of the destination's own channel (or any, when it names none), or { why:
+ *                                           not_connected | no_right | connect_again | other_channel | unavailable };
+ *                                           a 401 with it goes to refused(account) too
+ *   keyReady(owner, target)                 the same check without a token or a renewal (store.outputs.canSend)
+ *   bring(owner, platform, fields)        scripts/accounts-from-live.js: never over an account connected here
  *
  * Renewing: one at a time an account in this process; the new tokens are written only while the generation is the
  * one read, so a person who connected again meanwhile keeps their new sign-in. When the platform refuses the renewal
@@ -168,6 +173,36 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         return { why: !later || later.state !== 'connected' ? 'connect_again' : may(later) ? 'unavailable' : 'no_right' };
     }
 
+    /** The account is the destination's own channel, or the destination names none (the key is then the account's). */
+    const keyFits = (r, target) => !target.room || ownChannel(r, target);
+    const mayKey = (r) => r && r.state === 'connected' && purposesOf(r.platform, r.scopes).includes('video');
+
+    async function forStreamKey(target) {
+        const d = target && PROVIDERS[target.platform] ? await definitions.row(target.stream_id) : null;
+        const r = d ? await q.get.get(d.owner_subject, target.platform) : null;
+        if (!r) return { why: 'not_connected' };
+        if (r.state !== 'connected') return { why: 'connect_again' };
+        if (!mayKey(r)) return { why: 'no_right' };
+        if (!keyFits(r, target)) return { why: 'other_channel' };
+        const t = await token(d.owner_subject, target.platform);
+        // Checked again on the row the token came from: a connect in between may have been another account.
+        if (t && mayKey(t.row) && keyFits(t.row, target)) {
+            // YouTube's force-ssl (the chat right) also makes streams and broadcasts; readonly only reads the key.
+            const account = { token: t.token, account_id: t.row.account_id, login: t.row.login,
+                can_manage: t.row.platform === 'youtube' && purposesOf(t.row.platform, t.row.scopes).includes('chat') };
+            handedOut.set(account, t.row);
+            return { account };
+        }
+        const later = await q.get.get(d.owner_subject, target.platform);
+        return { why: !later || later.state !== 'connected' ? 'connect_again' : !mayKey(later) ? 'no_right' : !keyFits(later, target) ? 'other_channel' : 'unavailable' };
+    }
+
+    /** Whether forStreamKey could give this destination a key now, without renewing anything (store.outputs.canSend). */
+    async function keyReady(owner, target) {
+        const r = PROVIDERS[target.platform] ? await q.get.get(owner, target.platform) : null;
+        return Boolean(mayKey(r) && keyFits(r, target));
+    }
+
     async function remove(owner, platform) {
         // The row deleted is the one revoked, even when a connect came just before.
         const r = await q.remove.get(owner, platform);
@@ -185,7 +220,7 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
     }
 
     return {
-        connect, token, forDestination, forReading, refused, forModeration, forChannel, remove, bring,
+        connect, token, forDestination, forReading, refused, forModeration, forChannel, forStreamKey, keyReady, remove, bring,
         list: async (owner) => (await q.list.all(owner)).map(view),
         get: async (owner, platform) => { const r = await q.get.get(owner, platform); return r ? view(r) : null; },
     };

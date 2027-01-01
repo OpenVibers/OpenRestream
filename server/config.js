@@ -273,6 +273,10 @@ function load(env = process.env) {
             twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
             kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
             youtube: { clientId: env.GOOGLE_CLIENT_ID || '', clientSecret: env.GOOGLE_CLIENT_SECRET || '' },
+            // The stream key comes by itself (server/accounts/stream-keys.js): at go-live a Twitch, Kick or YouTube
+            // destination with no key typed gets the connected account's. Off until Live's platform-oauth.js stops
+            // making YouTube broadcasts for the same channels (one maker a channel).
+            keys: bool(env.OPENRE_ACCOUNT_KEYS, false),
         },
         // One title everywhere (server/channel/info.js): the title, category and tags set once in Live's Go live panel
         // go to the streamer's connected Twitch and Kick. Off until Live's switch calls it and Live's own Keep title is
