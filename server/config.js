@@ -295,6 +295,16 @@ function load(env = process.env) {
             countdownMs: int(env.OPENRE_RAID_COUNTDOWN_MS, 30000),
         },
 
+        // ── One post when you go live (server/live-post) ───────
+        // Off until Live's Go live panel has its switch: then a person connects Mastodon, Bluesky or Nostr and switches
+        // each on, and their public streams are posted there once at go-live. Nostr's live events also go to these relays
+        // (beside the signer's own); Bluesky's did:plc directory.
+        livePost: {
+            enabled: bool(env.OPENRE_LIVE_POST, false),
+            nostrRelays: list(env.OPENRE_LIVE_POST_NOSTR_RELAYS, []),
+            plcUrl: trim(env.OPENRE_LIVE_POST_PLC_URL || 'https://plc.directory'),
+        },
+
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
             url: trim(env.MEDIA_URL || 'http://127.0.0.1:4100'),

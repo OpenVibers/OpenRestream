@@ -16,6 +16,7 @@ const { createAlwaysOn } = require('./always-on');
 const { createAccounts } = require('../accounts/store');
 const { createProviders } = require('../accounts/providers');
 const { createPolls } = require('../polls');
+const { createLivePostStore } = require('../live-post/store');
 
 /**
  * The handle every store gets: its transactions are SERIALIZABLE. Several OpenRestream processes change the same rows (a
@@ -47,7 +48,9 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const alwaysOn = createAlwaysOn({ db, clock });
     // Everybody plays (server/polls.js): one question counted from every chat.
     const polls = createPolls({ db, events, clock });
-    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls };
+    // One post when you go live (server/live-post): the person's places and each stream's post.
+    const livePost = createLivePostStore({ db, box, clock });
+    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls, livePost };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {

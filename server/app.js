@@ -14,7 +14,7 @@ const pkg = require('../package.json');
 const SESSION_FLV_RE = /^(ses_[0-9A-HJKMNP-TV-Z]{26})\.flv$/;
 const PROTOCOL_WORKERS = Object.freeze({ rtmp: 'rtmp-ingest', jsmpeg: 'jsmpeg', webrtc: 'webrtc' });
 
-function createApp({ rt, auth, keys, log = console, fetchImpl }) {
+function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers }) {
     const { config, store, events, db } = rt;
     const app = express();
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
@@ -189,6 +189,10 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
         const raids = require('./raid').createRaids({ rt, writers: require('./chat/writers').createWriters({ fetchImpl, clock: rt.clock, youtubeUnits: config.chat.youtubeUnits }), accounts: store.accounts, log });
         app.use('/api/v1', require('./api/raid').createRaidRouter({ rt, auth, raids }));
     }
+    // One post when you go live (server/live-post): off until OPENRE_LIVE_POST is on. Its requests go to the person's
+    // own servers, so never through fetchImpl: through openvibe-shared/egress (server/live-post/web.js).
+    const livePost = config.livePost.enabled ? livePostDrivers || require('./live-post').createDrivers({ config, store }) : null;
+    if (livePost) app.use('/api/v1', require('./api/live-post').createLivePostRouter({ rt, auth, drivers: livePost }));
     // Everybody plays (server/polls.js): off until OPENRE_POLLS is on.
     app.use('/api/v1', require('./api/polls').createPollsRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
@@ -218,6 +222,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
         const { createProviders } = require('./accounts/providers');
         app.use('/accounts', require('./accounts/routes').createAccountRoutes({ config, auth, accounts: store.accounts, providers: createProviders({ config, fetchImpl }) }));
     }
+    if (livePost) app.use('/live-post', require('./live-post/routes').createLivePostRoutes({ config, auth, box: rt.box, store, drivers: livePost }));
     // Crawl and machine-readability artifacts (robots.txt, sitemap.xml, llms.txt): openvibe-shared/seo.
     app.use('/', createDiscoveryRoutes({ config, releaseLastmod: release.full().released_at === release.full().booted_at ? undefined : release.full().released_at }));
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the two

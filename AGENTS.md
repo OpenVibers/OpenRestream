@@ -80,6 +80,20 @@ each other chat as the owner's account (a link only where the writer takes links
 lives in the API process: a restart forgets it and nobody is moved.
 A stop or an end whose event cannot go out (outbox down) still does its part once (Twitch's raid taken back, the lines
 written); the event stays on the raid and goes again every 5 s (six times) or with the next `DELETE`, never redoing the rest.
+One post when you go live (`server/live-post/`, `server/api/live-post.js`, migration 0022, `OPENRE_LIVE_POST`, off by default):
+a person connects their Mastodon (any server: our app registered once a server in `live_post_apps`, OAuth with PKCE,
+`profile write:statuses write:media`), Bluesky (atproto OAuth: handle → DID → PDS → sign-in server, PAR + PKCE, DPoP-bound
+tokens with a key of ours a sign-in, create/delete posts and image blobs only; client metadata at
+`/live-post/bluesky/client-metadata.json`) or Nostr (a NIP-46 `bunker://` address, `POST /api/v1/live-post/nostr`: we hold only
+our own client key, the person's signer signs; NIP-44 v2), at `/live-post/<mastodon|bluesky>/connect?next=`; each place is off
+until `PUT /api/v1/live-post/:place { on, words, end_words, at_end }` (words up to 250 characters, else the title; left out, they stay). The
+coordinator posts each public stream with a Live page (the link) that went live after the switch, once a session and place
+(`live_posts`, row first; retries are the same post: Mastodon's Idempotency-Key, Bluesky's record key from the session,
+Nostr's kind 30311 `d` tag), picture from the first thumbnail (waits 60 s; the switch, the account and the stream are asked
+again after it, right before the post goes), and at the end edits it (Mastodon; Nostr `status ended`), deletes it or keeps it
+(Bluesky shows no edits), only as the account it went out as (another connected meanwhile: it stays, in plain words). A send
+whose answer never came (`maybe_up`) is ended too, found by those same keys (Mastodon within its key's hour). Every request to a person's server goes through
+openvibe-shared/egress (`server/live-post/web.js`, relays too); secrets sealed; words and tokens never logged.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch, Kick and YouTube, connected once with
