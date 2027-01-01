@@ -32,7 +32,9 @@ t('every entry is complete', () => {
         assert.ok(Array.isArray(p.aka) && p.aka.every((a) => typeof a === 'string' && a.trim()), `${at} aka`);
         assert.ok(['connect', 'key', 'own'].includes(p.kind), `${at} kind`);
         assert.ok([1, 2, 3].includes(p.tier), `${at} tier`);
-        assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x)), `${at} protocols we can send`);
+        // A place reached by its own sender (kind connect: RobotStreamer over WebRTC) waits for a setting until it is tried.
+        assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x) || (p.kind === 'connect' && x === 'webrtc')), `${at} protocols we can send`);
+        assert.strictEqual(p.kind === 'connect', typeof p.setting === 'string', `${at} a connect place names the setting it waits for`);
         assert.ok(https(p.key_page), `${at} key page is an https link`);
         assert.ok(https(p.docs), `${at} docs is an https link`);
         const l = p.limits;
@@ -98,7 +100,8 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmp://ny.castr.io/static' }).id, 'castr');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmps://live.twitch.tv/app' }), null, 'a custom one on Twitch\'s server stays custom');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'youtube', server_url: 'rtmp://a.rtmp.youtube.com/live2' }).id, 'youtube');
-    assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 1, 'counted from the data');
+    assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 2, 'counted from the data, without what waits for a setting');
+    assert.strictEqual(catalogue.placeCount({ robotstreamer: true }), catalogue.CATALOGUE.length - 1);
     // Reruns only where the catalogue says so; elsewhere off, with the reason.
     const reruns = (platform, server_url) => catalogue.rerunsOf({ platform, server_url });
     assert.strictEqual(reruns('youtube', 'rtmp://a.rtmp.youtube.com/live2').allowed, true);
@@ -125,7 +128,10 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
         assert.strictEqual(page.status, 200);
         const add = page.text.slice(page.text.indexOf(`action="/streams/${def.id}/destinations"`));
         const form = add.slice(0, add.indexOf('</form>'));
-        for (const p of catalogue.CATALOGUE) assert.match(form, new RegExp(`<input type="radio" name="platform" value="${p.id}"`), p.id);
+        for (const p of catalogue.CATALOGUE) {
+            const tile = new RegExp(`<input type="radio" name="platform" value="${p.id}"`);
+            if (p.setting) assert.doesNotMatch(form, tile, `${p.id} waits for its setting`); else assert.match(form, tile, p.id);
+        }
         assert.match(form, new RegExp(`Find a platform \\(${catalogue.placeCount()} places\\)`));
         assert.match(form, /<details class="ore-group ore-adult"><summary>18\+/, 'the 18+ group is closed');
         const adult = form.slice(form.indexOf('ore-group ore-adult'));

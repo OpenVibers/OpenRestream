@@ -20,6 +20,9 @@ const VISIBILITIES = Object.freeze(['public', 'unlisted', 'private']);
 // record_to: where a stream goes instead of out. 'videos' records each session privately to the owner's OpenVibe.Video
 // (plan 2026-10-22 §3 D1): a VOD, private, no restream output, never on OpenVibe Live. null: a normal stream.
 const RECORD_TO = Object.freeze(['videos']);
+// where: who carries the outputs. 'server': OpenRestream's restream workers (OPENRE_MAX_DESTINATIONS places). 'own': the
+// owner's own machines on OpenVibe.Link (worker kind restream-own), with no number of places from us.
+const WHERE = Object.freeze(['server', 'own']);
 const REF_SERVICE_RE = /^[a-z][a-z0-9-]{1,39}$/;
 const REF_TYPE_RE = /^[a-z][a-z0-9_]{1,39}$/;
 // Owner-level reference types may be shared by several definitions of the same person.
@@ -142,6 +145,11 @@ function createDefinitions({ db, config, events, clock }) {
             }
             out.mirror_to_live = 0;
         }
+        if (input.where !== undefined) {
+            if (!WHERE.includes(input.where)) throw new StoreError(400, 'openre.invalid_field', `where must be one of ${WHERE.join(', ')}`);
+            if (input.where === 'own' && base.run_where !== 'own' && !config.outputs.ownMachines) throw new StoreError(409, 'openre.own_machines_off', 'restreaming from your own machine is not switched on yet');
+            out.run_where = input.where;
+        }
         if (input.state !== undefined) {
             if (!['active', 'disabled'].includes(input.state)) throw new StoreError(400, 'openre.invalid_field', 'state must be active or disabled');
             out.state = input.state;
@@ -186,8 +194,15 @@ function createDefinitions({ db, config, events, clock }) {
         const fields = normalize(input, current);
         const keys = Object.keys(fields);
         if (!keys.length) return current;
-        await db.prepare(`UPDATE stream_definitions SET ${keys.map(k => `${k} = @${k}`).join(', ')}, revision = revision + 1, updated_at = @now WHERE id = @id`)
-            .run({ ...fields, id, now: now() });
+        await db.tx(async () => {
+            // Back to our server: it carries at most OPENRE_MAX_DESTINATIONS places, so a longer list stays where it is.
+            if (fields.run_where === 'server' && current.run_where !== 'server') {
+                const { n } = await db.prepare('SELECT COUNT(*) AS n FROM destinations WHERE definition_id = ?').get(id);
+                if (n > config.outputs.maxPerStream) throw new StoreError(409, 'openre.too_many_destinations', `OpenVibe's server carries at most ${config.outputs.maxPerStream} places; this stream has ${n}`);
+            }
+            await db.prepare(`UPDATE stream_definitions SET ${keys.map(k => `${k} = @${k}`).join(', ')}, revision = revision + 1, updated_at = @now WHERE id = @id`)
+                .run({ ...fields, id, now: now() });
+        });
         return await row(id);
     }
 

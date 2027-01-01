@@ -12,14 +12,20 @@ const { TYPES } = require('../events');
 const { validateDestinationUrl } = require('../destination-url');
 const { StoreError, cleanText, parseJson } = require('./definitions');
 const { createOutputDeliveries } = require('./output-deliveries');
+const { createRobotStreamer, RobotStreamerRefusal, robotPage, ROBOT_ID_RE } = require('../robotstreamer');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
+// 'robotstreamer': a robot (channel_ref = its id, the stream key = its RobotStreamer token), offered only with
+// config.outputs.robotstreamer on; nothing goes out to it until its sender lands (ensureAutoOutputs, startDestination).
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom', 'robotstreamer']);
+const RS = 'robotstreamer';
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
 
-function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
+function createOutputs({ db, config, events, clock, box, definitions, sessions, fetchImpl }) {
     const now = () => clock.now();
+    const robotstreamer = createRobotStreamer({ config, fetchImpl, now });
     const delivery = createOutputDeliveries({ db, config, clock });
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
@@ -33,8 +39,22 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
             VALUES (?, ?, ?, 'run', 'pending', ?, ?)`),
         pendingUnassigned: db.prepare(`SELECT o.* FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
-            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' ORDER BY o.created_at`),
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'server' ORDER BY o.created_at`),
+        // Outputs of streams that run on their owner's own machine wait for one of that person's machines.
+        pendingOwn: db.prepare(`SELECT o.id, sd.owner_subject FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'own' ORDER BY o.created_at`),
+        // What one machine carries: its open outputs, and only those of streams its own person owns.
+        ownFor: db.prepare(`SELECT o.*, s.state AS session_state FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.worker_id = ? AND sd.owner_subject = ? AND o.state IN ${OPEN} ORDER BY o.created_at`),
         assign: db.prepare("UPDATE outputs SET worker_id = ?, worker_generation = ?, updated_at = ? WHERE id = ? AND worker_id IS NULL AND state = 'pending'"),
+        // To a person's machine: in the same statement, the machine is still ready and its person owns the stream.
+        assignOwn: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, updated_at = @now
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND EXISTS (
+                SELECT 1 FROM workers w JOIN ingest_sessions s ON s.id = outputs.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
+                WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')`),
         forWorker: db.prepare(`SELECT * FROM outputs WHERE worker_id = ? AND state IN ${OPEN}`),
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
@@ -47,6 +67,14 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         pruneLogs: db.prepare(`DELETE FROM output_logs WHERE id IN (SELECT id FROM output_logs WHERE destination_id = ? AND
             (output_id IS NOT DISTINCT FROM ? OR output_id = ?) ORDER BY id DESC LIMIT ALL OFFSET ?)`),
         logsOfOutput: db.prepare('SELECT level, message, at FROM output_logs WHERE output_id = ? ORDER BY id DESC LIMIT ?'),
+        // What the chat relay reads: each enabled destination with a channel and chat_read on, of a live session.
+        chatTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
+            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
+            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
+        // Where one chat everywhere writes: each enabled destination with a channel and chat_write on, of a live session.
+        chatWriteTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
+            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
+            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_write = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
         logsOfDest: db.prepare('SELECT output_id, level, message, at FROM output_logs WHERE destination_id = ? ORDER BY id DESC LIMIT ?'),
     };
 
@@ -61,24 +89,30 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             channel_ref: d.channel_ref || null,
             name: d.name,
             server_url: d.server_url,
-            transport: /^srt:\/\//i.test(d.server_url) ? 'srt' : 'rtmp',
+            transport: d.platform === RS ? 'webrtc' : /^srt:\/\//i.test(d.server_url) ? 'srt' : 'rtmp',
             has_stream_key: Boolean(d.stream_key_enc),
             stream_key_hint: d.key_hint ? `****${d.key_hint}` : null,
             has_srt_passphrase: Boolean(d.srt_passphrase_enc),
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
             auto_start: Boolean(d.auto_start),
+            chat_read: Boolean(d.chat_read),
+            chat_write: Boolean(d.chat_write),
             quality_preset: d.quality_preset,
             custom_video_bitrate: d.custom_video_bitrate,
             custom_audio_bitrate: d.custom_audio_bitrate,
             custom_fps: d.custom_fps,
             custom_encoder_preset: d.custom_encoder_preset,
+            shape: d.shape || 'as_is',
+            crop_x: d.crop_x == null ? null : Number(d.crop_x),
             hold_reason: d.hold_reason,
             consecutive_failures: d.consecutive_failures,
             cooldown_until: d.cooldown_until ? new Date(d.cooldown_until).toISOString() : null,
             cooldown_ms: cooldownMs(d),
             last_error: d.last_error,
             last_failed_at: d.last_failed_at ? new Date(d.last_failed_at).toISOString() : null,
+            // When the platform last accepted this destination's id and key (RobotStreamer only; null: not checked).
+            checked_at: d.checked_at ? new Date(Number(d.checked_at)).toISOString() : null,
             created_at: new Date(d.created_at).toISOString(),
             updated_at: new Date(d.updated_at).toISOString(),
         };
@@ -99,8 +133,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         const f = {};
         if (creating || input.platform !== undefined) {
             if (!PLATFORMS.includes(input.platform)) throw new StoreError(400, 'openre.invalid_platform', `platform must be one of ${PLATFORMS.join(', ')}`);
+            if (input.platform === RS && !config.outputs.robotstreamer && input.platform !== basePlatform) {
+                throw new StoreError(400, 'openre.invalid_platform', 'RobotStreamer is not offered here yet');
+            }
             f.platform = input.platform;
         }
+        const rs = (f.platform || basePlatform) === RS;
         // The platform channel this destination feeds, for its live viewer count (12-16). Optional: without
         // it the count is honestly unknown (viewers:null), never guessed from the RTMP key or the name.
         if ('channel_ref' in input) {
@@ -110,6 +148,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             else if (platform === 'twitch' && /^[a-z0-9_]{1,25}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
+            else if (rs && ROBOT_ID_RE.test(raw)) f.channel_ref = raw;
+            else if (rs) throw new StoreError(400, 'openre.invalid_channel_ref', 'The robot id is the number at the end of your robot page\'s address.');
             else throw new StoreError(400, 'openre.invalid_channel_ref',
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
@@ -120,8 +160,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             // login read as a Kick slug would count someone else's viewers), so it is cleared.
             f.channel_ref = null;
         }
+        if (rs && ('channel_ref' in f ? !f.channel_ref : creating || f.platform)) {
+            throw new StoreError(400, 'openre.invalid_channel_ref', 'RobotStreamer needs the robot id from your robot page.');
+        }
         if (input.name !== undefined) f.name = cleanText(input.name, 80, '') || null;
-        if (creating || input.server_url !== undefined) {
+        // A robot's address is its page, for the owner to see; what is sent there is the worker's, never ffmpeg's URL.
+        if (rs) { if (f.channel_ref) f.server_url = robotPage(f.channel_ref); } else if (creating || input.server_url !== undefined) {
             const v = validateDestinationUrl(input.server_url, { allowPrivate: config.outputs.allowPrivateHosts });
             if (!v.ok) throw new StoreError(400, 'openre.invalid_destination_url', v.error);
             f.server_url = v.value;
@@ -140,6 +184,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (input.srt_latency_ms !== undefined) f.srt_latency_ms = intIn(input.srt_latency_ms, 20, 8000);
         if (input.enabled !== undefined) f.enabled = input.enabled ? 1 : 0;
         if (input.auto_start !== undefined) f.auto_start = input.auto_start ? 1 : 0;
+        // Reading the channel's chat is the owner's choice, off until they switch it on (server/chat/relay.js).
+        if (input.chat_read !== undefined) f.chat_read = input.chat_read === true || input.chat_read === 'on' || input.chat_read === 1 ? 1 : 0;
+        // Writing other platforms' lines into it too (one chat everywhere), also off until the owner says so.
+        if (input.chat_write !== undefined) f.chat_write = input.chat_write === true || input.chat_write === 'on' || input.chat_write === 1 ? 1 : 0;
         if (input.quality_preset !== undefined) {
             if (!QUALITY_PRESETS.includes(input.quality_preset)) throw new StoreError(400, 'openre.invalid_field', `quality_preset must be one of ${QUALITY_PRESETS.join(', ')}`);
             f.quality_preset = input.quality_preset;
@@ -148,26 +196,73 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (input.custom_audio_bitrate !== undefined) f.custom_audio_bitrate = intIn(input.custom_audio_bitrate, 32, 512);
         if (input.custom_fps !== undefined) f.custom_fps = intIn(input.custom_fps, 15, 120);
         if (input.custom_encoder_preset !== undefined) f.custom_encoder_preset = ENCODER_PRESETS.includes(input.custom_encoder_preset) ? input.custom_encoder_preset : null;
+        if (input.shape !== undefined) {
+            if (!SHAPES.includes(input.shape)) throw new StoreError(400, 'openre.invalid_field', `shape must be one of ${SHAPES.join(', ')}`);
+            f.shape = input.shape;
+        }
+        if (input.crop_x !== undefined) {
+            f.crop_x = intIn(input.crop_x, 0, 100);
+            if (f.crop_x === null && input.crop_x !== null && input.crop_x !== '') throw new StoreError(400, 'openre.invalid_field', 'crop_x is where the crop sits, 0 (left) to 100 (right), or empty for the middle');
+        }
         return f;
     }
 
+    /**
+     * RobotStreamer: the robot id and token are checked once, when either is new (or the destination becomes one);
+     * a refusal saves nothing and says why in plain words. A robot saved without a token is a draft, never checked.
+     */
+    async function checkRobot(f, input, d = null, owner = null) {
+        // A switch into or out of RobotStreamer takes a new key: the stored one is the other platform's, and a Twitch key
+        // must not be posted to RobotStreamer on save, nor a RobotStreamer token (an account's) handed to an RTMP server.
+        if (d && f.platform && f.platform !== d.platform && (f.platform === RS || d.platform === RS) && d.stream_key_enc && !('stream_key_enc' in f)) {
+            throw new StoreError(400, 'openre.stream_key_needed', f.platform === RS
+                ? 'Paste your RobotStreamer token: the key of the other platform is not sent to RobotStreamer.'
+                : 'Paste this platform\'s stream key: your RobotStreamer token is not sent anywhere else.');
+        }
+        if ((f.platform || (d && d.platform)) !== RS) { if (d && d.checked_at) f.checked_at = null; return; }
+        const robotId = f.channel_ref || (d && d.channel_ref);
+        const token = 'stream_key_enc' in f ? (f.stream_key_enc ? String(input.stream_key).trim() : null) : d && box.open(d.stream_key_enc);
+        if (!token) { f.checked_at = null; return; }
+        if (d && d.platform === RS && d.checked_at && !('stream_key_enc' in f) && robotId === d.channel_ref) return;
+        if (!owner && d) owner = ((await definitions.get(d.definition_id)) || {}).owner_subject;
+        try { await robotstreamer.check({ robotId, token, owner }); } catch (err) {
+            if (err instanceof RobotStreamerRefusal) throw new StoreError(err.status, err.status === 503 ? 'openre.robotstreamer_unavailable' : 'openre.robotstreamer_refused', err.message);
+            throw err;
+        }
+        Object.assign(f, { checked_at: now(), last_error: null });
+    }
+
     async function createDestination(definitionId, input, { hold_reason = null } = {}) {
-        const def = await definitions.get(definitionId);
-        if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
-        if ((await q.countOf.get(definitionId)).n >= config.outputs.maxPerStream) throw new StoreError(409, 'openre.too_many_destinations', `at most ${config.outputs.maxPerStream} destinations per stream`);
+        const open = async () => {
+            const def = await definitions.get(definitionId);
+            if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
+            const max = def.run_where === 'own' ? config.outputs.maxPerOwnStream : config.outputs.maxPerStream;
+            if ((await q.countOf.get(definitionId)).n >= max) throw new StoreError(409, 'openre.too_many_destinations', `at most ${max} destinations per stream`);
+            return def;
+        };
+        // Refused before RobotStreamer is asked (no token leaves for a save that cannot land), and again after it answered.
+        const { owner_subject: owner } = await open();
         const f = destFields(input, { creating: true });
+        await checkRobot(f, input, null, owner);
         const id = newId('destination', now());
-        const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
-        if (hold_reason) row.enabled = 0;
-        const cols = Object.keys(row);
-        await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
-        return publicDest(await q.getDest.get(id));
+        // The count and the stream's where in the same SERIALIZABLE transaction as the insert: a switch back to our
+        // server (at most maxPerStream places) and a new place at the same moment cannot both land. The stream may also
+        // have been deleted while RobotStreamer was asked.
+        return await db.tx(async () => {
+            await open();
+            const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
+            if (hold_reason) row.enabled = 0;
+            const cols = Object.keys(row);
+            await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
+            return publicDest(await q.getDest.get(id));
+        });
     }
 
     async function updateDestination(id, input) {
         const d = await q.getDest.get(id);
         if (!d) throw new StoreError(404, 'openre.destination_not_found', 'no such destination');
         const f = destFields(input, { creating: false, platform: d.platform });
+        await checkRobot(f, input, d);
         // Re-enabling a held destination is an explicit owner decision: the hold is lifted only
         // when its URL now passes the rules (destFields validated any new server_url).
         if (f.enabled === 1 && d.hold_reason) {
@@ -178,7 +273,13 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (!Object.keys(f).length) return publicDest(d);
         f.updated_at = now();
         const cols = Object.keys(f);
-        await db.prepare(`UPDATE destinations SET ${cols.map(c => `${c} = @${c}`).join(', ')} WHERE id = @id`).run({ ...f, id });
+        // A robot's id and token were checked as one pair while RobotStreamer was asked: the save lands only on the row
+        // that was read, so another save in between cannot leave a pair nobody checked.
+        const robot = (f.platform || d.platform) === RS;
+        const same = robot ? ' AND platform = @was_platform AND channel_ref IS NOT DISTINCT FROM @was_ref AND stream_key_enc IS NOT DISTINCT FROM @was_key' : '';
+        const done = await db.prepare(`UPDATE destinations SET ${cols.map(c => `${c} = @${c}`).join(', ')} WHERE id = @id${same}`)
+            .run({ ...f, id, ...(robot ? { was_platform: d.platform, was_ref: d.channel_ref, was_key: d.stream_key_enc } : {}) });
+        if (robot && !done.changes) throw new StoreError(409, 'openre.destination_changed', 'This destination was changed meanwhile. Open it again and save.');
         return publicDest(await q.getDest.get(id));
     }
 
@@ -249,9 +350,21 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             JOIN stream_definitions sd ON sd.id = s.definition_id
             LEFT JOIN outputs o ON o.session_id = s.id AND o.destination_id = d.id
             WHERE s.state = 'live' AND sd.record_to IS NULL AND d.enabled = 1 AND d.auto_start = 1 AND d.hold_reason IS NULL
-              AND d.stream_key_enc IS NOT NULL AND (d.cooldown_until IS NULL OR d.cooldown_until <= ?) AND o.id IS NULL`).all(now());
+              AND d.stream_key_enc IS NOT NULL AND d.platform <> '${RS}' AND (d.cooldown_until IS NULL OR d.cooldown_until <= ?) AND o.id IS NULL`).all(now());
         for (const r of rows) await q.insertOut.run(newId('output', now()), r.session_id, r.destination_id, now(), now());
         return rows.length;
+    }
+
+    /**
+     * Whether a session of this stream has anywhere to go: the stream is not record-only and one destination is on, not
+     * held, with a stream key, which is what the coordinator's auto-start and the owner's manual start both need (a
+     * failure cooldown and auto-start off still leave the Start button). Live's feed is taken and kept only while
+     * this holds (the API's POST /live-feeds and the WebRTC worker's heartbeat).
+     */
+    async function canSend(definitionId) {
+        return Boolean(await db.prepare(`SELECT 1 AS ok FROM destinations d JOIN stream_definitions sd ON sd.id = d.definition_id
+            WHERE d.definition_id = ? AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.stream_key_enc IS NOT NULL
+            LIMIT 1`).get(definitionId));
     }
 
     /**
@@ -264,6 +377,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (d.hold_reason) throw new StoreError(409, 'openre.destination_held', `held: ${d.hold_reason}`);
         if (!d.enabled) throw new StoreError(409, 'openre.destination_disabled', 'enable the destination first');
         if (!d.stream_key_enc) throw new StoreError(409, 'openre.destination_no_key', 'the destination has no stream key');
+        if (d.platform === RS) throw new StoreError(409, 'openre.not_sending_yet', 'The robot is connected. Sending to RobotStreamer is not switched on yet.');
         const owner = await db.prepare('SELECT record_to FROM stream_definitions WHERE id = ?').get(d.definition_id);
         if (owner && owner.record_to) throw new StoreError(409, 'openre.record_only', 'this stream records only to your videos: nothing goes out');
         const session = (await sessions.list({ definition_id: d.definition_id, state: 'live', limit: 1 }))[0];
@@ -301,7 +415,23 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         return n;
     }
 
-    /** State changes reported by the restream worker, with the events they imply. */
+    /**
+     * Coordinator: a pending output of a stream with where: own goes to one of its owner's ready machines (the one
+     * carrying least), never to anybody else's and never to our server. Without a machine it waits for one.
+     */
+    async function assignOwn(readyOf) {
+        let n = 0;
+        const machines = new Map();
+        for (const o of await q.pendingOwn.all()) {
+            if (!machines.has(o.owner_subject)) machines.set(o.owner_subject, await readyOf(o.owner_subject));
+            const w = machines.get(o.owner_subject).sort((a, b) => a.carries - b.carries)[0];
+            if (!w || !(await q.assignOwn.run({ w: w.id, g: w.generation, now: now(), id: o.id })).changes) continue;
+            w.carries++;
+            n++;
+        }
+        return n;
+    }
+
     /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
      * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
@@ -361,6 +491,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         getDestination: async (id) => (isId('destination', id) ? publicDest(await q.getDest.get(id)) : null),
         destinationRow: async (id) => await q.getDest.get(id),
         destinations: async (definitionId) => (await q.destsOf.all(definitionId)).map(publicDest),
+        chatTargets: async () => await q.chatTargets.all(),
+        chatWriteTargets: async () => await q.chatWriteTargets.all(),
         createDestination,
         updateDestination,
         deleteDestination,
@@ -371,9 +503,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         outputRow: async (id) => await q.getOut.get(id),
         outputsOfSession: async (sessionId) => (await q.outsOfSession.all(sessionId)).map(publicOutput),
         ensureAutoOutputs,
+        canSend,
         startDestination,
         stopDestination,
         assignPending,
+        assignOwn,
+        ownFor: async (workerId, owner) => await q.ownFor.all(workerId, owner),
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,

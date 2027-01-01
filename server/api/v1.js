@@ -11,6 +11,9 @@
  *   GET    /api/v1/streams/:id/keys             openre.stream.read     key metadata (never a key)
  *   POST   /api/v1/streams/:id/keys/rotate      openre.key.rotate      { grace_seconds, end_sessions } → new key, shown once
  *   GET    /api/v1/streams/:id/destinations     openre.output.read
+ *   GET    /api/v1/streams/:id/route            openre.output.read     which device carries each place and why, in plain
+ *                                  words (server/routing/plan.js); ?device=&kbps=&places= also answers what would change
+ *                                  with that device's limits (a dry run with the same function; nothing moves)
  *   POST   /api/v1/streams/:id/destinations     openre.output.write
  *   PATCH  /api/v1/destinations/:id             openre.output.write    stream_key / srt_passphrase are write-only
  *   DELETE /api/v1/destinations/:id             openre.output.write
@@ -36,6 +39,16 @@
  *                                                                      to this host's ports { audio_port?, video_port? }
  *                                                                      → { tap: { id, sdp } } (12-05: Live's AI listener)
  *   DELETE /api/v1/sessions/:id/taps/:tap       openre.session.read    services: close a tap
+ *   POST   /api/v1/live-feeds                   openre.stream.write    svc:live + X-OV-Subject (OPENRE_LIVE_FEED=on):
+ *                                  a running Live stream { live_slot_id, live_stream_id, codecs: { video?, audio? } }
+ *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
+ *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
+ *                                  destination is on. Ended like any session: POST /sessions/:id/end
+ *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch and Kick: connected,
+ *                                                                      connect_again (with why, in plain words) or
+ *                                                                      not_connected, each with its connect_url
+ *   DELETE /api/v1/accounts/:platform           openre.stream.write    disconnect (OPENRE_ACCOUNTS; a service names
+ *                                                                      the person in X-OV-Subject)
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -43,6 +56,8 @@ const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
 const alwaysOn = require('../always-on');
+const { plan: routePlan, say } = require('../routing/plan');
+const { worldOf } = require('../routing/world');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -75,6 +90,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
             playback_visibility: d.playback_visibility,
             mirror_to_live: d.mirror_to_live,
             record_to: d.record_to || null,
+            where: d.run_where || 'server',
             state: d.state,
             revision: d.revision,
             external_refs: d.external_refs,
@@ -205,7 +221,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         let updated = await store.definitions.update(d.id, {
             title: b.title, description: b.description, protocols: b.protocols, recording_mode: b.recording_mode,
             recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, mirror_to_live: linkNow ? undefined : b.mirror_to_live, state: b.state,
-            record_to: b.record_to,
+            record_to: b.record_to, where: b.where,
         });
         let live = null;
         if (linkNow) { live = await liveLink.link(await store.definitions.get(d.id)); updated = await store.definitions.get(d.id); }
@@ -248,6 +264,42 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.get('/streams/:id/destinations', guard('openre.output.read'), handle(async (req, res) => {
         const d = await loadDefinition(req, res, req.params.id);
         if (d) res.json({ destinations: await store.outputs.destinations(d.id) });
+    }));
+
+    router.get('/streams/:id/route', guard('openre.output.read'), handle(async (req, res) => {
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        const world = await worldOf(rt, d);
+        const shown = (p, w) => p.places.map((x) => {
+            const pl = w.places.find((y) => y.id === x.id);
+            const dev = w.devices.find((y) => y.id === x.device);
+            return { ...x, name: pl.name, platform: pl.platform, kbps: pl.kbps, device: dev ? { id: dev.id, name: dev.name } : null, words: say(x, w) };
+        });
+        const now = routePlan(world);
+        const q = req.query || {};
+        let whatIf = null;
+        if (q.device !== undefined) {
+            const target = world.devices.find((x) => x.id === q.device);
+            if (!target) return fail(req, res, 400, 'openre.invalid_field', 'device is one of this stream\'s devices');
+            const limits = { ...target.limits };
+            for (const k of ['kbps', 'places']) {
+                if (q[k] === undefined) continue;
+                const n = Number(q[k]);
+                if (!Number.isSafeInteger(n) || n < 0 || n > 10_000_000) return fail(req, res, 400, 'openre.invalid_field', `${k} is a whole number`);
+                limits[k] = n;
+            }
+            // The same world with other limits, planned from what runs now: only the places that would change.
+            const other = { ...world, devices: world.devices.map((x) => (x.id === target.id ? { ...x, limits } : x)), current: { ...world.current } };
+            for (const x of now.places) if (x.device) other.current[x.id] = { ...(world.current[x.id] || {}), device: x.device };
+            const next = shown(routePlan(other), other);
+            const before = new Map(now.places.map((x) => [x.id, x.device]));
+            whatIf = { device: target.id, limits, places: next.filter((x) => (x.device && x.device.id) !== before.get(x.id)) };
+        }
+        res.set('Cache-Control', 'no-store').json({
+            stream_id: d.id, where: d.run_where || 'server', at: iso(now.at), places: shown(now, world),
+            devices: world.devices.map((x) => ({ id: x.id, name: x.name, kind: x.kind, up: x.up, ...now.devices.find((y) => y.id === x.id) })),
+            relays: now.relays, what_if: whatIf,
+        });
     }));
 
     router.post('/streams/:id/destinations', guard('openre.output.write'), handle(async (req, res) => {
@@ -467,6 +519,86 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const base = await workerEgress(s);
         if (base) await egressCall(`${base}/rtp/${s.id}/${req.params.tap}`, 'DELETE').catch(() => null);
         res.status(204).end();
+    }));
+
+    // ── Live's one feed (ORFEED): Live hands a running stream over once, as plain RTP from its media plane, to the
+    // newest WebRTC worker here (workers/webrtc/live-feed.js); it is then an ordinary session with outputs and health.
+    const liveId = (v) => typeof v === 'string' && /^[1-9][0-9]{0,19}$/.test(v);
+    const rtpParameters = (p) => p && typeof p === 'object' && Array.isArray(p.codecs) && p.codecs.length >= 1 && p.codecs.length <= 4
+        && Array.isArray(p.encodings) && p.encodings.length >= 1 && p.encodings.length <= 4;
+    router.post('/live-feeds', guard('openre.stream.write'), handle(async (req, res) => {
+        if (!config.liveFeed.enabled) return fail(req, res, 404, 'openre.live_feed_off', 'Live\'s feed is not taken here yet');
+        const c = req.caller;
+        if (c.kind !== 'service' || c.sub !== 'svc:live' || c.claims.actor_type !== 'service' || c.claims.on_behalf_of || !c.subject) {
+            return fail(req, res, 403, 'capability.denied', 'the direct Live service and an owner subject are required');
+        }
+        const b = req.body || {};
+        if (!liveId(b.live_slot_id) || !liveId(b.live_stream_id)) return fail(req, res, 400, 'openre.invalid_request', 'live_slot_id and live_stream_id: Live ids, as strings');
+        const codecs = b.codecs && typeof b.codecs === 'object' ? b.codecs : {};
+        const kinds = ['video', 'audio'].filter(k => codecs[k]);
+        if (!kinds.length || !kinds.every(k => rtpParameters(codecs[k]))) {
+            return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with');
+        }
+        const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
+        // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
+        if (!d || d.state !== 'active' || d.owner_subject !== c.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no active stream here for this Live slot and owner');
+        // The coordinator's rule (store.outputs.canSend): a destination with no stream key or a record-only stream sends
+        // nothing, so it is no destination on.
+        if (!(await store.outputs.canSend(d.id))) {
+            return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
+        }
+        const w = await store.workers.newestReady('webrtc');
+        const port = w && w.endpoints && w.endpoints.egressPort;
+        if (!port) return fail(req, res, 503, 'openre.worker_unavailable', 'no WebRTC worker is ready');
+        const pick = (p) => ({ mid: p.mid, codecs: p.codecs, headerExtensions: p.headerExtensions || [], encodings: p.encodings, rtcp: p.rtcp });
+        let r;
+        try {
+            r = await fetch(`http://127.0.0.1:${port}/feed`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
+                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id, codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }),
+            });
+        } catch (err) {
+            // Gone or slow: Live asks again, and a worker that did admit it answers the same session then.
+            return fail(req, res, 503, 'openre.worker_unavailable', `the WebRTC worker did not answer (${err.name === 'TimeoutError' ? 'timeout' : err.message})`);
+        }
+        const body = await r.json().catch(() => null);
+        if (r.status === 200 || r.status === 201) {
+            if (!body || typeof body.session_id !== 'string') return fail(req, res, 502, 'openre.worker_error', 'the worker answered without a session');
+            return res.status(r.status).json({ feed: body });
+        }
+        const why = (body && body.error) || `the worker answered ${r.status}`;
+        if (r.status === 400) return fail(req, res, 400, 'openre.invalid_request', why);
+        if (r.status === 409 && why === 'feed_no_destination') return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
+        if (r.status === 409 && why === 'feed_ended') return fail(req, res, 409, 'openre.feed_ended', 'the feed\'s session ended while it was made');
+        if (r.status === 409) return fail(req, res, 409, 'openre.stream_busy', `the stream already has a session (${why})`);
+        if (r.status === 404 && why === 'stream_disabled') return fail(req, res, 404, 'openre.stream_not_found', 'the stream is not active');
+        // Any other 404 is a worker that takes no feed: a release from before it (API and workers deploy apart), or one
+        // whose OPENRE_LIVE_FEED is off.
+        if (r.status === 404 || r.status === 503) return fail(req, res, 503, 'openre.worker_unavailable', r.status === 404 ? 'the WebRTC worker takes no Live feed' : why);
+        return fail(req, res, 502, 'openre.worker_error', why);
+    }));
+
+    // Connected accounts (server/accounts): for the person only, never a token.
+    const accountsFor = (req, res) => {
+        if (!config.accounts.enabled) { fail(req, res, 404, 'openre.not_found', 'connected accounts are off (OPENRE_ACCOUNTS)'); return null; }
+        if (!req.caller.subject) { fail(req, res, 403, 'subject.missing', 'name the person (X-OV-Subject: usr_…)'); return null; }
+        return req.caller.subject;
+    };
+    router.get('/accounts', guard('openre.stream.read'), handle(async (req, res) => {
+        const owner = accountsFor(req, res);
+        if (!owner) return undefined;
+        const mine = await store.accounts.list(owner);
+        return res.json({ accounts: ['twitch', 'kick'].map((platform) => ({
+            platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
+            ...(mine.find((a) => a.platform === platform) || {}),
+            connect_url: `${config.baseUrl}/accounts/${platform}/connect`,
+        })) });
+    }));
+    router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {
+        const owner = accountsFor(req, res);
+        if (!owner) return undefined;
+        if (!['twitch', 'kick'].includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
+        return res.json({ platform: req.params.platform, removed: await store.accounts.remove(owner, req.params.platform) });
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {

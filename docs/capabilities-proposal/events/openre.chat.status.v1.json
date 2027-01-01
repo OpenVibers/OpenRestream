@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openvibe.network/contracts/events/payloads/openre.chat.status.v1.json",
+  "title": "OpenreChatStatusPayload",
+  "description": "openre.chat.status v1 (OpenRestream server/chat/relay.js). A destination's chat connected, is reconnecting (with the reason in plain words) or stopped (the session ended, chat_read was switched off or the relay moved). Envelope: subject { type: destination, id }, visibility internal, priority important when reconnecting, else low.",
+  "type": "object",
+  "required": [
+    "session_id",
+    "stream_id",
+    "destination_id",
+    "platform",
+    "room",
+    "state",
+    "error"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^ses_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^std_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "destination_id": {
+      "type": "string",
+      "pattern": "^dst_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "platform": {
+      "enum": [
+        "twitch",
+        "kick",
+        "youtube"
+      ],
+      "description": "The platform the line was born on. RobotStreamer never has a chat driver."
+    },
+    "room": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id."
+    },
+    "state": {
+      "enum": [
+        "connected",
+        "reconnecting",
+        "stopped"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 300
+    }
+  }
+}

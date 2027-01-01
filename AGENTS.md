@@ -20,7 +20,7 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
   relay), `rtmp-ingest.js`, `restream-worker.js`, `jsmpeg.js`, `webrtc.js` (WHIP + mediasoup SFU),
-  `thumbnails.js`, `restream/`.
+  `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default).
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
@@ -36,11 +36,24 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`.
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch reads today;
+`openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
+destination's chat is read only with its `chat_read` on; lines are never logged; RobotStreamer never gets a chat driver);
+one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
+goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
+coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
+the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
+sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
+sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
+as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+RobotStreamer robots are destinations too (`server/robotstreamer.js`, `OPENRE_ROBOTSTREAMER`, off by default): a robot
+id and its RobotStreamer token, checked once and sealed as every key. No chat, ever: nothing of RobotStreamer's chat,
+names, viewers or buttons is read, sent or stored (`test/robotstreamer-destination.test.js`).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
-bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); chat, money,
-identity (Network).
+bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating
+chat (OpenVibe.Chat, which also says what may go out); money, identity (Network).
 
 ## Processes and consistency model
 
@@ -65,6 +78,26 @@ streams. Browsers/owners use the Network user JWT (`ov_token` cookie from `/auth
 service principals and typed tokens such as realtime tickets/FedCM assertions are refused) and act on
 their own streams; Network role `admin` is staff. UI forms carry a CSRF token derived from the session
 cookie; cookies are SameSite=Lax.
+
+**A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
+machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
+`on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
+with `where: own` has its outputs given only to that person's ready machines (the least loaded first), never to our
+server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
+`where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
+(`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
+its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
+earlier run the same way. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
+
+**The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
+room, limits and measurements; places in the person's order; pins; what runs now; the time) → for each place a device,
+the source it takes (the feed, or a version another device makes, sent once over our server), a spare for the first
+place, and the reason as a code with numbers (`say()` puts it in one sentence). Steady first: a place moves only at the
+start, when its device is gone or it broke there, over a limit, or for a pin; never straight back within
+`MOVE_WAIT_MS`; moves are `MOVE_STAGGER_MS` apart; a home line sends only to catalogue servers. `GET
+/api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
+what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
 
 ## Secrets and security
 

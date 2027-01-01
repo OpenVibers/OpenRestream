@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openvibe.network/contracts/events/payloads/openre.chat.message.v1.json",
+  "title": "OpenreChatMessagePayload",
+  "description": "openre.chat.message v1 (OpenRestream server/chat/relay.js). One line of a Twitch, Kick or YouTube chat, read for a destination whose owner switched chat_read on. Envelope: subject { type: chat_line, id: '<platform>:<platform line id>' }, visibility internal, priority low, actor service:openre. OpenVibe.Chat shows, logs and moderates it and answers what may go out; a line is never written back to the platform it was born on.",
+  "type": "object",
+  "required": [
+    "session_id",
+    "stream_id",
+    "destination_id",
+    "platform",
+    "room",
+    "id",
+    "text",
+    "writer",
+    "emotes",
+    "reply_to",
+    "born_at",
+    "echo"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^ses_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^std_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "destination_id": {
+      "type": "string",
+      "pattern": "^dst_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "platform": {
+      "enum": [
+        "twitch",
+        "kick",
+        "youtube"
+      ],
+      "description": "The platform the line was born on. RobotStreamer never has a chat driver."
+    },
+    "room": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "The id the platform gave the line."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "writer": {
+      "type": "object",
+      "required": [
+        "id",
+        "login",
+        "name",
+        "color",
+        "picture",
+        "owner",
+        "badges"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "login": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 20
+        },
+        "picture": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 500
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "The platform says the writer owns the room (Twitch broadcaster badge, YouTube chat owner)."
+        },
+        "badges": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 40
+              }
+            }
+          }
+        }
+      }
+    },
+    "emotes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "start",
+          "end"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "description": "Places in text, counted in code points, end inclusive."
+    },
+    "reply_to": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 100,
+      "description": "The platform id of the line this one answers."
+    },
+    "born_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "echo": {
+      "type": "boolean",
+      "description": "true when OpenRestream wrote this line itself (it is never sent out again)."
+    }
+  }
+}

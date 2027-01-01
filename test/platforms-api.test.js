@@ -21,7 +21,8 @@ const { PLATFORMS: STORE_PLATFORMS } = require('../server/store/outputs');
         const body = res.body;
         assert.ok(body && Array.isArray(body.platforms), 'answer is { platforms: [...] }');
         assert.deepStrictEqual(body.platforms.map((p) => p.id), ['twitch', 'youtube', 'kick', 'custom']);
-        assert.deepStrictEqual(new Set(body.platforms.map((p) => p.id)), new Set(STORE_PLATFORMS), 'matches the store platforms');
+        // RobotStreamer is listed only with OPENRE_ROBOTSTREAMER on (test/robotstreamer-destination.test.js).
+        assert.deepStrictEqual(new Set(body.platforms.map((p) => p.id)), new Set(STORE_PLATFORMS.filter((p) => p !== 'robotstreamer')), 'matches the store platforms');
         for (const p of body.platforms) {
             assert.strictEqual(typeof p.id, 'string');
             assert.strictEqual(typeof p.name, 'string');

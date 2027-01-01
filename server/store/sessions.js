@@ -34,6 +34,8 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         // The live frame the owning worker uploaded to Media (decision 4): merged, like viewers, so
         // the width/height a protocol reported survive.
         thumbnail: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{thumbnail_url}', to_jsonb(?::text), true)::text WHERE id = ? AND state IN ${OPEN}`),
+        // The stream that never drops: when the source went away (ms) or null once it is back; merged like viewers.
+        sourceLost: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{source_lost_at}', COALESCE(to_jsonb(?::bigint), 'null'::jsonb), true)::text WHERE id = ? AND state = 'live'`),
         requestEnd: db.prepare(`UPDATE ingest_sessions SET desired_state = 'end', end_requested_by = ?, updated_at = ? WHERE id = ? AND state IN ${OPEN}`),
         endRequests: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND desired_state = 'end' AND state IN ${OPEN}`),
         ofWorker: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND state IN ${OPEN}`),
@@ -104,8 +106,9 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
      * One open session per definition: a second publisher with a valid key is refused while the
      * first is alive, exactly like Live's in-process ingest. A leftover open session whose lease
      * has expired (its worker died) is failed first, so a crashed worker never locks a stream out.
+     * source: 'live_feed' for Live's one feed (kept in media_info, which viewers and thumbnails merge into).
      */
-    async function admit({ definition, key, protocol, worker }) {
+    async function admit({ definition, key, protocol, worker, source = null }) {
         return await db.tx(async () => {
             for (const open of await q.openForDefinition.all(definition.id)) {
                 const leaseOk = open.lease_expires_at && open.lease_expires_at > now();
@@ -118,6 +121,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
                 worker_id: worker.id, worker_kind: worker.kind, worker_generation: worker.generation,
                 lease: now() + config.workers.leaseMs, now: now(),
             });
+            if (source) await q.mediaInfo.run(JSON.stringify({ source }), id);
             await q.transitionRow.run(id, null, 'starting', 'publish_accepted', `worker:${worker.id}`, now());
             return { session: shape(await q.get.get(id)) };
         });
@@ -272,6 +276,19 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
             const session = shape(await q.get.get(id));
             const definition = await definitions.row(session.definition_id);
             await events.enqueue(await envelopeFor(TYPES.sessionUpdated, session, definition, { thumbnail_url: url || null }));
+            return true;
+        }),
+        /**
+         * The source of a live session stopped without a proper end (lost) or is back: recorded in media_info
+         * (source_lost_at) and told as openre.session.updated { source: 'lost' | 'live' }, so Live can say "reconnecting".
+         */
+        setSourceLost: async (id, lost) => await db.tx(async () => {
+            if (!(await q.sourceLost.run(lost ? now() : null, id)).changes) return false;
+            const session = shape(await q.get.get(id));
+            const definition = await definitions.row(session.definition_id);
+            await events.enqueue(await envelopeFor(TYPES.sessionUpdated, session, definition, {
+                thumbnail_url: session.thumbnail_url || null, source: lost ? 'lost' : 'live', source_lost_at: iso(session.media_info && session.media_info.source_lost_at),
+            }));
             return true;
         }),
         transitions: async (id) => await q.transitions.all(id),

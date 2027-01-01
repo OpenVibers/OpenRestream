@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Always on: a stream's rerun plan (one row a stream, migrations/0010), the recordings it may choose from and how busy
+ * Always on: a stream's rerun plan (one row a stream, migrations/0016), the recordings it may choose from and how busy
  * the server is. The plan is checked by server/always-on.js before it is written here.
  */
 function createAlwaysOn({ db, clock }) {

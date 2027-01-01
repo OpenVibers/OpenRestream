@@ -36,6 +36,7 @@ const { createSignaling } = require('./webrtc/signaling');
 const { createThumbnailer } = require('./thumbnails');
 const { rtpInputArgs } = require('./restream/ffmpeg-args');
 const { createMediaClient } = require('../server/media-client');
+const { createLiveFeeds } = require('./webrtc/live-feed');
 
 const WHIP_KEY_RE = /^\/whip\/([^/]+)\/?$/;
 const WHIP_SESSION_RE = /^\/whip\/session\/([0-9a-f]{16,})\/?$/;
@@ -95,11 +96,11 @@ function readBody(req, limit = MAX_BODY) {
     });
 }
 
-function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), spawnImpl, fetchImpl = globalThis.fetch }) {
+function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), spawnImpl, fetchImpl = globalThis.fetch, sfuImpl }) {
     const { store, config } = rt;
     const w = config.webrtc;
 
-    const sfu = createSfu({ config, log });
+    const sfu = sfuImpl || createSfu({ config, log });
     const media = createMediaClient({ config, fetchImpl });
     const thumbnails = createThumbnailer({ config, log, ...(spawnImpl ? { spawnImpl } : {}), media });
 
@@ -122,16 +123,25 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         if (sessions.size >= w.maxPublishersPerWorker) return { error: 'worker full' };
         const r = await store.definitions.resolveIngestKey(key, 'webrtc');
         if (r.error) return { error: r.error };
-        const a = await store.sessions.admit({ definition: r.definition, key: r.key, protocol: 'webrtc', worker: runtime.me });
+        const a = await admitDefinition(r.definition, r.key, mode);
+        if (a.error) return a;
+        return { sessionId: a.sess.sessionId, definitionId: r.definition.id, hint: r.key.hint, peerId: `bc-${a.sess.sessionId}` };
+    }
+
+    /** A session for `definition` on this generation (a key's, or Live's feed with no key). */
+    async function admitDefinition(definition, key = null, mode = 'feed') {
+        if (runtime.draining || !runtime.me || runtime.me.state !== 'ready') return { error: 'generation not taking sessions' };
+        if (sessions.size >= w.maxPublishersPerWorker) return { error: 'worker full' };
+        const a = await store.sessions.admit({ definition, key, protocol: 'webrtc', worker: runtime.me, source: mode === 'feed' ? 'live_feed' : null });
         if (a.error) return { error: a.error };
         const sess = {
-            sessionId: a.session.id, definitionId: r.definition.id, hint: r.key.hint, mode,
+            sessionId: a.session.id, definitionId: definition.id, hint: key ? key.hint : null, mode,
             ended: false, endReason: null, live: false, createdAt: Date.now(),
             whip: new Map(), producers: new Set(), egress: new Map(),
             thumbTimer: null, timers: new Set(),
         };
         sessions.set(sess.sessionId, sess);
-        return { sessionId: sess.sessionId, definitionId: sess.definitionId, hint: r.key.hint, peerId: `bc-${sess.sessionId}` };
+        return { sess };
     }
 
     function timer(sess, fn, ms) {
@@ -468,6 +478,13 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         const describe = /^\/rtp\/(ses_[0-9A-HJKMNP-TV-Z]{26})\/describe$/.exec(url.pathname);
         const del = /^\/rtp\/(ses_[0-9A-HJKMNP-TV-Z]{26})\/([a-f0-9]+)\/?$/.exec(url.pathname);
         safe((async () => {
+            if (req.method === 'POST' && url.pathname === '/feed') {
+                if (!config.liveFeed.enabled) return json(404, { error: 'live_feed_off' });
+                let feed;
+                try { feed = JSON.parse(await readBody(req, 64 * 1024)); } catch { return json(400, { error: 'invalid JSON' }); }
+                const r = await feeds.take(feed);
+                return json(r.status, r.body);
+            }
             if (req.method === 'GET' && describe) {
                 const sess = sessions.get(describe[1]);
                 if (!sess) return json(404, { error: 'session_not_found' });
@@ -564,14 +581,24 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     const runtime = createWorkerRuntime({
         rt, kind: 'webrtc', log, exit,
         hooks: {
-            onDrain: () => closePublic(),
+            onDrain: async () => { await closePublic(); await feeds.handOver(); },
             onDrainDeadline: async () => { for (const s of [...sessions.values()]) await endSessionRecord(s, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const s of [...sessions.values()]) await endSessionRecord(s, 'worker_lost'); return closeAll(); },
-            onHeartbeat: async () => { for (const sess of sessions.values()) await store.sessions.setViewers(sess.sessionId, sfu.getViewerCount(sess.sessionId)); },
-            activeCount: () => sessions.size + pendingEnds,
+            onHeartbeat: async () => {
+                for (const sess of sessions.values()) await store.sessions.setViewers(sess.sessionId, sfu.getViewerCount(sess.sessionId));
+                await feeds.checkDestinations();
+                // A feed still here while draining had no newer generation to go to at the drain: look again.
+                if (runtime.draining && feeds.feedCount()) safe(feeds.handOver(), 'Live feed hand-over');
+            },
+            activeCount: () => sessions.size + pendingEnds + feeds.pending(),
             onExit: () => closeAll(),
         },
+    });
+
+    const feeds = createLiveFeeds({
+        store, config, sfu, log, fetchImpl,
+        worker: { me: () => runtime.me, sessions, admitDefinition, goLive, endSession, endSessionRecord, startThumbnails, timer, safe },
     });
 
     // A session with no producers left after having been live is over (its encoder disconnected).
