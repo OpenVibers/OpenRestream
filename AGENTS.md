@@ -31,7 +31,8 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   the card's colours are each stream's own, `server/hold.js`, set on the stream page or `PATCH /api/v1/streams/:id` `hold`);
   `webrtc/rtp-hold.js` is the same hold for Live's one feed: between each output's RTP consumers and its ffmpeg, it renumbers
   the source's packets (no encode) or, while no RTP comes, sends one VP8/H.264 + Opus card for the session; Live announcing a
-  new sender for a held stream goes on in the same session (`201 { feed: { resumed: true } }`, new ports). As for RTMP, the
+  new sender for a held stream with the same kinds and codecs goes on in the same session (`201 { feed: { resumed: true } }`, new
+  ports); other kinds or codecs end it `source_changed` and start a new one (the outputs' legs are per kind). As for RTMP, the
   stream's hold time runs once, from the loss until an output shows the source again (RTP alone is not yet back). JSMPEG, WHIP
   and browser sessions are not held yet.
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live

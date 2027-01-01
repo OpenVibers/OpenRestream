@@ -20,7 +20,7 @@
  *                OPENRE_HOLD_STALL_MS is a lost source instead: its outputs get the card (workers/webrtc/rtp-hold.js)
  *                for those minutes, then it ends 'source_lost'. Live announcing a new sender for the stream meanwhile
  *                (new SSRCs, or a new Live stream of it) is the comeback: new ports, the same session, 201 resumed.
- *                An end asked for still ends at once; another codec ends the held session and starts a new one.
+ *                An end asked for still ends at once; another codec or other kinds end the held session and start a new one.
  *   handOver()   this generation drains: each feed's session ends ('feed_handover') and the newest generation takes
  *                the same feed and asks Live to send it to its own ports (PUT <Live>/internal/openre/feeds/<stream id>).
  */
@@ -72,7 +72,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
             const sender = newSender(s.feed, feed, kinds) || (same ? null : 'same codecs');
             if (!sender) return { status: 200, body: answer(s) };
             if (sender === 'same codecs') return await resume(s, feed, kinds);
-            // Another codec than the outputs decode: they must start again, so the held session ends and a new one begins.
+            // Another codec or other kinds than the outputs take: they must start again, so the held session ends and a new one begins.
             await worker.endSession(s.sessionId, 'source_changed');
             break;
         }
@@ -113,14 +113,17 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
     /**
      * Whether Live announces a new sender for a session that has one: null (the same announce again: a retry, a restarted
      * Live whose plane kept sending), 'same codecs' (new consumers on Live's side, as after a studio's comeback) or
-     * 'other codecs'.
+     * 'other codecs'. Other kinds (a video-only feed back as audio only, or with audio added) are other codecs too: each
+     * output's relay has a leg only for the kinds it was opened with, so the new sender would reach no output, or an
+     * output would lose a kind it sends on; the outputs start again in a new session.
      */
     function newSender(had, feed, kinds) {
         const mime = (c) => String((c && c.codecs && c.codecs[0] && c.codecs[0].mimeType) || '').toLowerCase();
         const ssrc = (c) => (c && c.encodings && c.encodings[0] && c.encodings[0].ssrc) || null;
         const before = KINDS.filter(k => had.ports[k]);
-        if (before.join() === kinds.join() && kinds.every(k => ssrc(had.codecs[k]) === ssrc(feed.codecs[k]) && mime(had.codecs[k]) === mime(feed.codecs[k]))) return null;
-        return kinds.every(k => !had.codecs[k] || mime(had.codecs[k]) === mime(feed.codecs[k])) ? 'same codecs' : 'other codecs';
+        if (before.join() !== kinds.join()) return 'other codecs';
+        if (kinds.every(k => ssrc(had.codecs[k]) === ssrc(feed.codecs[k]) && mime(had.codecs[k]) === mime(feed.codecs[k]))) return null;
+        return kinds.every(k => mime(had.codecs[k]) === mime(feed.codecs[k])) ? 'same codecs' : 'other codecs';
     }
 
     /**

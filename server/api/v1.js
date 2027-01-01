@@ -46,8 +46,9 @@
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
  *                                  destination is on. Ended like any session: POST /sessions/:id/end. With the hold
  *                                  (OPENRE_HOLD), a feed that stops without an end keeps its session on the card for
- *                                  the stream's minutes, and an announce from a new sender (a studio back) goes on in
- *                                  it: 201 { feed: { …, resumed: true } } with new ports.
+ *                                  the stream's minutes, and an announce from a new sender (a studio back) with the
+ *                                  same kinds and codecs goes on in it: 201 { feed: { …, resumed: true } } with new
+ *                                  ports; other kinds or codecs start a new session (the held one ends source_changed).
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url

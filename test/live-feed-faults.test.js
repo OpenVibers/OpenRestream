@@ -24,7 +24,7 @@ function gatedSfu() {
     Object.assign(sfu, {
         available: true, init: async () => {}, setAnnouncedIp() {},
         async createPlainProducer() { if (gate) await gate; n++; return { transport: { getStats: async () => [] }, producerId: `p${n}`, port: 30000 + n, rtcpPort: null }; },
-        closeSession(id) { sfu.closed.push(id); }, closeAll() {}, getViewerCount: () => 0, findProducerByKind: () => null, hasProducers: () => true, getProducers: () => [], closePlainConsumer() {},
+        closeSession(id) { sfu.closed.push(id); }, closeAll() {}, getViewerCount: () => 0, findProducerByKind: () => null, hasProducers: () => true, getProducers: () => [], closePlainConsumer() {}, closeFeedTransport() {},
     });
     return sfu;
 }
@@ -316,6 +316,51 @@ t('a held feed with outputs is back when they show the source, not at its first 
     bytes = 300;
     await look();
     assert.deepStrictEqual(calls, ['lost', 'card again', 'back']);
+});
+
+t('kind-change: a held video-only feed back as audio only is a new session (source_changed), not a resume into outputs with no leg for it; VP8 → new VP8 resumes, the same announce again is 200', async () => {
+    const OPUS = { codecs: [{ mimeType: 'audio/opus', payloadType: 100, clockRate: 48000, channels: 2, parameters: {}, rtcpFeedback: [] }], encodings: [{ ssrc: 22222222 }], rtcp: { cname: 'live' } };
+    const s = await stream();
+    const refed = [];
+    const relay = { outputs: () => 1, state: () => 'card', sourceQuietMs: () => 0, lost() {} };
+    const p = part({ config: { hold: { stallMs: 500 } }, worker: {
+        withHold: (sess) => { sess.relay = relay; },
+        refeed: async (sess) => { refed.push([sess.sessionId, Object.keys(sess.feed.ports).join('+')]); },
+    } });
+    const first = await p.f.take(feedOf(s.definition.id));
+    assert.strictEqual(first.status, 201, JSON.stringify(first.body));
+    const held = p.sessions.get(first.body.session_id);
+    held.held = { since: Date.now() };
+
+    // VP8 → VP8 from a new sender (new SSRC): the same session goes on, its outputs moved to the new producer.
+    const vp8 = { ...VIDEO, encodings: [{ ssrc: 33333333 }] };
+    const back = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8 } }));
+    assert.strictEqual(back.status, 201, JSON.stringify(back.body));
+    assert.strictEqual(back.body.resumed, true);
+    assert.strictEqual(back.body.session_id, first.body.session_id);
+    assert.deepStrictEqual(refed, [[first.body.session_id, 'video']]);
+    // The same announce again (a retry): the same session and ports, nothing moved again.
+    const again = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8 } }));
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.deepStrictEqual(again.body, { session_id: back.body.session_id, live_stream_id: back.body.live_stream_id, video: back.body.video, audio: null });
+    assert.strictEqual(refed.length, 1);
+
+    // Back as Opus alone: the outputs have a video leg only, so it would reach none. The held session ends, a new one begins.
+    const audio = await p.f.take(feedOf(s.definition.id, { codecs: { audio: OPUS } }));
+    assert.strictEqual(audio.status, 201, JSON.stringify(audio.body));
+    assert.strictEqual(audio.body.resumed, undefined, 'not a resume into outputs with no audio leg');
+    assert.notStrictEqual(audio.body.session_id, first.body.session_id);
+    assert.strictEqual(audio.body.video, null);
+    assert.ok(audio.body.audio && audio.body.audio.port > 0);
+    assert.deepStrictEqual(p.ended, [[first.body.session_id, 'source_changed']]);
+    assert.strictEqual(refed.length, 1, 'no output moved over to the audio-only sender');
+
+    // And the other way round: audio added to it is other kinds as well (its outputs were opened for audio alone).
+    const both = await p.f.take(feedOf(s.definition.id, { codecs: { video: vp8, audio: OPUS } }));
+    assert.strictEqual(both.status, 201, JSON.stringify(both.body));
+    assert.strictEqual(both.body.resumed, undefined);
+    assert.deepStrictEqual(p.ended.map(e => e[1]), ['source_changed', 'source_changed']);
+    assert.strictEqual(refed.length, 1);
 });
 
 t('teardown', async () => {
