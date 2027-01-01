@@ -5,7 +5,7 @@
  *
  *   GET    /api/v1/streams                      openre.stream.read     list (owner, ?external_ref=live:managed_stream:12)
  *   POST   /api/v1/streams                      openre.stream.write    create → first ingest key, shown once
- *   GET    /api/v1/streams/:id                  openre.stream.read     definition + ingest URLs + key hints
+ *   GET    /api/v1/streams/:id                  openre.stream.read     definition + ingest URLs + key hints + chat_connect
  *   PATCH  /api/v1/streams/:id                  openre.stream.write    also hold: { minutes: 0|2|5|15|60, background,
  *                                  text } (#rrggbb, null = ours): how long a lost source stays on the card, its colours
  *   DELETE /api/v1/streams/:id                  openre.stream.write    archive (refused while live)
@@ -56,7 +56,8 @@
  *                                  ports; other kinds or codecs start a new session (the held one ends source_changed).
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
- *                                                                      not_connected, each with its connect_url
+ *                                                                      not_connected, each with its connect_url and
+ *                                                                      chat_writing (one chat everywhere writes there now)
  *   DELETE /api/v1/accounts/:platform           openre.stream.write    disconnect (OPENRE_ACCOUNTS; a service names
  *                                                                      the person in X-OV-Subject)
  *   POST   /api/v1/streams/:id/moderation       openre.chat.moderate   ban once (OPENRE_CHAT_MODERATION + OPENRE_ACCOUNTS):
@@ -90,9 +91,9 @@ const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
 const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
-const { createChatQueue } = require('../chat/queue');
+const { createChatQueue, FRESH_MS } = require('../chat/queue');
 const { CHAT_PLATFORMS, WRITES } = require('../chat');
-const { placeName } = require('../chat/relay-out');
+const { placeName, connectLine } = require('../chat/relay-out');
 
 const SSE_NAMES = { 'openre.chat.message': 'line', 'openre.chat.deleted': 'deleted', 'openre.chat.status': 'status' };
 const SSE_PER_CALLER = 5;
@@ -114,6 +115,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
             return next(err);
         }
     };
+
+    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
+    // The writers live in the coordinator's relay, which runs only with OPENRE_CHAT_RELAY: without it nothing would take
+    // what is queued, and its text would wait in chat_out for ever.
+    const writing = () => config.chat.enabled && config.chat.relayOut;
 
     async function publicDefinition(d, { withSessions = true } = {}) {
         const keys = (await store.definitions.keys(d.id)).filter(k => k.status !== 'revoked');
@@ -244,7 +250,10 @@ function createV1Router({ rt, auth, liveLink = null }) {
 
     router.get('/streams/:id', guard('openre.stream.read'), handle(async (req, res) => {
         const d = await loadDefinition(req, res, req.params.id);
-        if (d) res.json({ stream: await publicDefinition(d) });
+        if (!d) return;
+        // One chat everywhere: which account to connect, in one plain line, while the relay finds none to write as.
+        const chat = writing() ? (await chatQueue.statusOf(d.id)).filter((s) => rt.clock.now() - s.updated_at < FRESH_MS && s.write) : [];
+        res.json({ stream: { ...await publicDefinition(d), chat_connect: connectLine(chat.map((s) => ({ platform: s.platform, connect: s.write.connect }))) } });
     }));
 
     router.patch('/streams/:id', guard('openre.stream.write'), handle(async (req, res) => {
@@ -653,11 +662,14 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const owner = accountsFor(req, res);
         if (!owner) return undefined;
         const mine = await store.accounts.list(owner);
+        // Whether one chat everywhere writes in that account's chat now (a live stream of theirs, lines going there).
+        const writingNow = writing() ? await chatQueue.writingOf(owner) : new Set();
         return res.json({ accounts: ACCOUNT_PLATFORMS.map((platform) => ({
             platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
             ...(mine.find((a) => a.platform === platform) || {}),
             // Only where that platform's sign-in is set up (TWITCH_CLIENT_ID, KICK_…, GOOGLE_…): nobody is offered a dead button.
             connect_url: config.accounts[platform].clientId && config.accounts[platform].clientSecret ? `${config.baseUrl}/accounts/${platform}/connect` : null,
+            chat_writing: writingNow.has(platform) && mine.some((a) => a.platform === platform && a.state === 'connected' && a.can.includes('chat')),
         })) });
     }));
     router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {
@@ -737,12 +749,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
     // ── Chat of outside platforms (server/chat/; design "One system for every outside platform") ──
     // The API never talks to a platform's chat itself: the coordinator holds the readers, the writers, their limits and
     // the lease, and the two meet in the database (server/chat/queue.js).
-    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
     const chatOff = (req, res, detail) => fail(req, res, 503, 'openre.chat_off', detail);
     const WRITING_OFF = 'One chat everywhere is off on this server (OPENRE_CHAT_RELAY and OPENRE_CHAT_RELAY_OUT).';
-    // The writers live in the coordinator's relay, which runs only with OPENRE_CHAT_RELAY: without it nothing would take
-    // what is queued, and its text would wait in chat_out for ever.
-    const writing = () => config.chat.enabled && config.chat.relayOut;
 
     // OpenVibe.Chat says what may go out (held, hidden, deleted and slurs never do); a person cannot post here.
     router.post('/chat/lines', guard('openre.chat.write'), handle(async (req, res) => {

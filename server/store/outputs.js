@@ -20,6 +20,12 @@ const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'fa
 const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
 const KEY_PLATFORMS = "('twitch', 'kick', 'youtube')";
+// A chat's room when the destination names no channel: the owner's connected account's own (YouTube: the channel id;
+// Kick: the channel's slug, its name with "-" for "_"; Twitch: the login). A channel_ref that is set always wins.
+const CHAT_FROM = `ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
+    JOIN stream_definitions sd ON sd.id = s.definition_id
+    LEFT JOIN connected_accounts ca ON ca.owner_subject = sd.owner_subject AND ca.platform = d.platform AND d.platform IN ${KEY_PLATFORMS}`;
+const ROOM_OF_ACCOUNT = `COALESCE(NULLIF(d.channel_ref, ''), CASE d.platform WHEN 'youtube' THEN ca.account_id WHEN 'kick' THEN REPLACE(ca.login, '_', '-') ELSE ca.login END)`;
 const { RETRY_MS: KEY_RETRY_MS } = require('../accounts/stream-keys');
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
@@ -65,14 +71,19 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         pruneLogs: db.prepare(`DELETE FROM output_logs WHERE id IN (SELECT id FROM output_logs WHERE destination_id = ? AND
             (output_id IS NOT DISTINCT FROM ? OR output_id = ?) ORDER BY id DESC LIMIT ALL OFFSET ?)`),
         logsOfOutput: db.prepare('SELECT level, message, at FROM output_logs WHERE output_id = ? ORDER BY id DESC LIMIT ?'),
-        // What the chat relay reads: each enabled destination with a channel and chat_read on, of a live session.
-        chatTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
-            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
-            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
-        // Where one chat everywhere writes: each enabled destination with a channel and chat_write on, of a live session.
-        chatWriteTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
-            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
-            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_write = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
+        // What the chat relay reads: each enabled destination with chat_read on, of a live session, and its room: the
+        // channel it names, else (Twitch, Kick, YouTube) the owner's own connected account's channel (ROOM_OF_ACCOUNT).
+        chatTargets: db.prepare(`SELECT * FROM (SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform,
+                ${ROOM_OF_ACCOUNT} AS room
+            FROM ${CHAT_FROM} WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1) t WHERE room IS NOT NULL ORDER BY session_id, destination_id`),
+        // Where one chat everywhere writes: each enabled destination of a live session with chat_write on, and every
+        // Twitch, Kick and YouTube one (chat_write false there: only lines said on OpenVibe, which Chat sends only while the
+        // streamer has one chat everywhere on). The room as above; null when neither names one (the relay then says
+        // which account to connect, and writes nothing).
+        chatWriteTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform,
+                ${ROOM_OF_ACCOUNT} AS room, d.chat_write
+            FROM ${CHAT_FROM} WHERE s.state = 'live' AND d.enabled = 1 AND (d.chat_write = 1 OR d.platform IN ${KEY_PLATFORMS})
+            ORDER BY s.id, d.id`),
         logsOfDest: db.prepare('SELECT output_id, level, message, at FROM output_logs WHERE destination_id = ? ORDER BY id DESC LIMIT ?'),
         // Whose key the owner's account gives at go-live: on, not held, of a live session, with no typed key; each go-live
         // once, and again after KEY_RETRY_MS while it still has none.
@@ -509,7 +520,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         destinationRow: async (id) => await q.getDest.get(id),
         destinations: async (definitionId) => (await q.destsOf.all(definitionId)).map(publicDest),
         chatTargets: async () => await q.chatTargets.all(),
-        chatWriteTargets: async () => await q.chatWriteTargets.all(),
+        chatWriteTargets: async () => (await q.chatWriteTargets.all()).map((r) => ({ ...r, chat_write: Boolean(r.chat_write) })),
         createDestination,
         updateDestination,
         deleteDestination,

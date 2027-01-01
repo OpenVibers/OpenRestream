@@ -56,7 +56,10 @@ every connection through openvibe-shared/egress, one anonymous chat user "OpenVi
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
-goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
+goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born (a line said on
+OpenVibe to every enabled Twitch, Kick and YouTube destination too, `chat_write` or not: Chat sends only while the
+streamer's switch is on; a destination with no `channel_ref` reads and writes in the owner's connected account's channel;
+one channel gets a line once; without an account with the chat right, `chat_connect` on the stream says which to connect); our copies
 coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once). Writers
 (`writers.js`): Twitch and Kick; Discord by a channel webhook, each line as the person ("alex · Twitch", their picture, no
 pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota from midnight Pacific

@@ -34,7 +34,7 @@ function chatStatus(chat) {
     const byDest = new Map();
     const entry = (s) => byDest.get(s.destination_id) || byDest.set(s.destination_id, { destination_id: s.destination_id, stream_id: s.stream_id, platform: s.platform, read: null, write: null }).get(s.destination_id);
     for (const s of chat.status()) entry(s).read = { state: s.state, error: s.error, last_error: s.last_error, lines_a_minute: s.lines_this_minute, held_back: s.held_back };
-    for (const s of chat.out ? chat.out.status() : []) entry(s).write = { state: s.state, error: s.error, last_error: s.last_error, waiting: s.waiting, written: s.written, gathered: s.gathered, dropped: s.dropped };
+    for (const s of chat.out ? chat.out.status() : []) entry(s).write = { state: s.state, error: s.error, connect: s.connect || null, last_error: s.last_error, waiting: s.waiting, written: s.written, gathered: s.gathered, dropped: s.dropped };
     return [...byDest.values()];
 }
 

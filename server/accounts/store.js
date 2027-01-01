@@ -9,6 +9,8 @@
  *   forDestination(target, purpose)         what server/chat/writers.js writes (or server/raid raids) as, for a
  *                                           destination of the owner's own channel with that right (chat by default),
  *                                           or null; with the moderate right it may delete our copies too
+ *   chatNeed(target)                        why forDestination(target) gives no chat account: not_connected |
+ *                                           no_right | connect_again | other_channel, or null when it would
  *   forReading(target)                      server/chat/youtube.js token(target): the owner's YouTube access token
  *                                           when the destination is their own channel and the account may read,
  *                                           else null (the driver reads the public page)
@@ -131,6 +133,15 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         return account;
     }
 
+    async function chatNeed(target) {
+        const d = target && PROVIDERS[target.platform] ? await definitions.row(target.stream_id) : null;
+        const r = d ? await q.get.get(d.owner_subject, target.platform) : null;
+        if (!r) return 'not_connected';
+        if (r.state !== 'connected') return 'connect_again';
+        if (!purposesOf(r.platform, r.scopes).includes('chat')) return 'no_right';
+        return ownChannel(r, target) ? null : 'other_channel';
+    }
+
     async function forReading(target) {
         const t = target && target.platform === 'youtube' ? await ownToken(target, 'read') : null;
         return t ? t.token : null;
@@ -220,7 +231,7 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
     }
 
     return {
-        connect, token, forDestination, forReading, refused, forModeration, forChannel, forStreamKey, keyReady, remove, bring,
+        connect, token, forDestination, chatNeed, forReading, refused, forModeration, forChannel, forStreamKey, keyReady, remove, bring,
         list: async (owner) => (await q.list.all(owner)).map(view),
         get: async (owner, platform) => { const r = await q.get.get(owner, platform); return r ? view(r) : null; },
     };
