@@ -1,0 +1,399 @@
+{
+ "group": "own",
+ "title": "Your own server",
+ "platforms": [
+  {
+   "id": "custom",
+   "name": "Any RTMP, RTMPS or SRT server",
+   "aka": [
+    "custom",
+    "own server",
+    "RTMP",
+    "RTMPS",
+    "SRT"
+   ],
+   "kind": "own",
+   "tier": 1,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://openre.stream/destinations",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": "Another platform, a friend's server or your own: a URL and a key or passphrase."
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://openre.stream/destinations",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "owncast",
+   "name": "Owncast",
+   "aka": [],
+   "kind": "own",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://owncast.online/docs/broadcasting/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": "Your own Owncast server: rtmp://your-server:1935/live and the key from its admin page."
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://owncast.online/docs/broadcasting/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "peertube",
+   "name": "PeerTube",
+   "aka": [
+    "Fediverse"
+   ],
+   "kind": "own",
+   "tier": 2,
+   "protocols": [
+    "rtmp",
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://docs.joinpeertube.org/use/create-upload-video#publish-a-live",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": "A PeerTube instance that allows lives: make a live, then copy its address and key."
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://docs.joinpeertube.org/use/create-upload-video#publish-a-live",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "restreamer",
+   "name": "datarhei Restreamer",
+   "aka": [
+    "Restreamer",
+    "datarhei"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://docs.datarhei.com/restreamer/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://docs.datarhei.com/restreamer/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "mistserver",
+   "name": "MistServer",
+   "aka": [],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://docs.mistserver.org/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://docs.mistserver.org/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "red5",
+   "name": "Red5",
+   "aka": [
+    "Red5 Pro",
+    "Red5 Cloud"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://www.red5.net/docs/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://www.red5.net/docs/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "ant-media",
+   "name": "Ant Media Server",
+   "aka": [
+    "Ant Media",
+    "AMS"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://docs.antmedia.io/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://docs.antmedia.io/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "wowza",
+   "name": "Wowza",
+   "aka": [
+    "Wowza Streaming Engine",
+    "Wowza Video"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://www.wowza.com/docs",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://www.wowza.com/docs",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "mediamtx",
+   "name": "MediaMTX",
+   "aka": [
+    "rtsp-simple-server"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://github.com/bluenviron/mediamtx#readme",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://github.com/bluenviron/mediamtx#readme",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "srs",
+   "name": "SRS",
+   "aka": [
+    "Simple Realtime Server"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://ossrs.io/lts/en-us/docs/v6/doc/getting-started",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://ossrs.io/lts/en-us/docs/v6/doc/getting-started",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "ovenmediaengine",
+   "name": "OvenMediaEngine",
+   "aka": [
+    "OME",
+    "AirenSoft"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://docs.ovenmediaengine.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://docs.ovenmediaengine.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "nginx-rtmp",
+   "name": "nginx RTMP module",
+   "aka": [
+    "nginx-rtmp",
+    "nginx"
+   ],
+   "kind": "own",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://github.com/arut/nginx-rtmp-module#readme",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": ""
+   },
+   "languages": [
+    "any"
+   ],
+   "adult": false,
+   "docs": "https://github.com/arut/nginx-rtmp-module#readme",
+   "checked": "2026-12-31"
+  }
+ ]
+}
