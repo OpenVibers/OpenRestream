@@ -247,6 +247,9 @@ function load(env = process.env) {
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+            // Of YouTube's 10,000 quota units a day (shared by every stream here, with reading chat and viewer counts),
+            // what writing lines may use: 20 a line, so 150 lines a day by default, gathered when busy.
+            youtubeUnits: int(env.OPENRE_CHAT_YOUTUBE_UNITS, 3000),
         },
 
         // ── Connected accounts (server/accounts) ────────────────
