@@ -71,6 +71,7 @@ const DESTINATIONS = [
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
     { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
     { id: 'peertube', name: 'PeerTube', server: '', channel: 'watch address of the live (https://…/w/…)', text: 'A PeerTube live: its RTMP address and key, and its watch address to bring its chat into the one chat.' },
+    { id: 'goodgame', name: 'GoodGame', server: 'rtmp://msk.goodgame.ru:1940/live', channel: 'channel name (goodgame.ru/<name>)', text: 'The stream key from your GoodGame channel settings, and your channel name to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
@@ -578,7 +579,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         if (!list.length) return '';
         // The coordinator writes each chat's status every second or so while it reads it; older means nobody reads it now.
         const seen = new Map((await chatQueue.statusOf(d.id)).filter((s) => rt.clock.now() - s.updated_at < 30000).map((s) => [s.destination_id, s]));
-        const name = (x) => (PLATFORMS.find((p) => p.id === x.platform) || {}).name || x.platform;
+        const name = (x) => (PLATFORMS.find((p) => p.id === x.platform) || catalogue.entry(x.platform) || {}).name || x.platform;
         const option = (x, field, title, sub, can) => `<label class="ore-option"><input type="checkbox" name="${field}" value="1"${x[field] ? ' checked' : ''}${can ? '' : ' disabled'}><span><strong>${title}</strong><span class="muted">${can ? sub : 'Not possible here yet.'}</span></span></label>`;
         const rows = list.map((x) => {
             const s = seen.get(x.id) || {};
