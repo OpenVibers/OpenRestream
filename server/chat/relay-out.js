@@ -98,7 +98,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     const dests = new Map(); // destination id -> { target, queue, sent, echoes, ids, … }
     const seen = new Map(); // line id -> at (once)
     const copies = new Map(); // line id -> { at, list: [{ d, id }] }
-    const gone = new Map(); // line ids deleted -> at
+    const gone = new Map(); // line ids deleted -> { at, streams: the streams it was deleted on, null for every stream }
     const running = new Set();
 
     const setError = (d, text) => {
@@ -122,7 +122,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     function offer(line) {
         if (!line || line.may_go_out !== true || line.echo === true || !line.id || !line.stream_id || !line.born_on) return 0;
         if (!oneLine(line.text) || line.writer?.bot === true || /^[!/]/.test(oneLine(line.text))) return 0;
-        if (seen.has(line.id) || gone.has(line.id)) return 0;
+        if (seen.has(line.id) || isGone(line)) return 0;
         seen.set(line.id, now());
         while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
         let n = 0;
@@ -197,7 +197,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                     // The platform refused it (429), so it was not posted: it waits again, unless it was deleted
                     // meanwhile, and nothing more is written until the whole window has passed.
                     d.echoes = d.echoes.filter((e) => e !== echo);
-                    d.queue.unshift(...lines.filter((l) => !gone.has(l.id)));
+                    d.queue.unshift(...lines.filter((l) => !isGone(l)));
                     d.sent = Array(limit).fill(now());
                     continue;
                 }
@@ -211,7 +211,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             if (!res || !res.id) continue;
             d.ids.set(String(res.id), now());
             for (const l of lines) copies.set(l.id, { at: now(), line: l, list: [...((copies.get(l.id) || {}).list || []), { d, id: String(res.id) }] });
-            if (lines.some((l) => gone.has(l.id))) removeCopy(d, String(res.id));
+            if (lines.some((l) => isGone(l))) removeCopy(d, String(res.id));
         }
     }
 
@@ -284,17 +284,31 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         running.add(p);
     }
 
-    function deleted(ids) {
+    /**
+     * `stream` (the chat API, for a caller who may act on that stream alone): only that stream's lines and copies go,
+     * and the same id on another stream is still offered. Without it (the platform's own deletion, OpenVibe.Chat for
+     * every stream) the id goes everywhere.
+     */
+    function deleted(ids, { stream_id: stream = null } = {}) {
         const set = new Set((ids || []).filter(Boolean));
-        for (const id of set) gone.set(id, now());
-        prune(gone, COPY_MS);
-        for (const d of dests.values()) d.queue = d.queue.filter((l) => !set.has(l.id));
+        const ours = (l) => !stream || (l && l.stream_id === stream);
         for (const id of set) {
-            for (const c of (copies.get(id) || {}).list || []) if (dests.get(c.d.target.destination_id) === c.d) removeCopy(c.d, c.id);
+            const was = gone.get(id);
+            const streams = !stream || (was && !was.streams) ? null : new Set([...(was ? was.streams : []), stream]);
+            gone.delete(id); // a Map keeps the order things were put in: this one is now the youngest
+            gone.set(id, { at: now(), streams });
+        }
+        prune(gone, COPY_MS);
+        for (const d of dests.values()) d.queue = d.queue.filter((l) => !set.has(l.id) || !ours(l));
+        for (const id of set) {
+            const c = copies.get(id);
+            if (!c || !ours(c.line)) continue;
+            for (const x of c.list) if (dests.get(x.d.target.destination_id) === x.d) removeCopy(x.d, x.id);
             copies.delete(id);
         }
         prune(copies, COPY_MS);
     }
+    const isGone = (l) => { const g = gone.get(l.id); return Boolean(g && (!g.streams || g.streams.has(l.stream_id))); };
 
     /** The platform took a person's lines (writer_id / writer_login) or all lines (all) of a stream away. */
     function deletedFrom(what) {

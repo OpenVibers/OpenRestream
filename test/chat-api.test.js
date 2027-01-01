@@ -11,6 +11,7 @@ const { csrfFor } = require('../server/ui/routes');
 const { createCoordinator } = require('../server/coordinator');
 const { createChat, readsFor, WRITES } = require('../server/chat');
 const { createRelayOut } = require('../server/chat/relay-out');
+const { createChatQueue } = require('../server/chat/queue');
 const { load } = require('../server/config');
 
 const t = suite('chat-api');
@@ -87,6 +88,13 @@ t('off by default, and a service is refused until openvibe-contracts has openre.
         assert.deepStrictEqual([path, r.status, r.body.code], [path, 503, 'openre.chat_off']);
     }
     await api.close();
+    // Writing on but reading off: the writers run in the relay, so nothing would take what waits (its text kept for ever).
+    const half = await bootApi({ env: { OPENRE_CHAT_RELAY_OUT: 'on' } });
+    for (const [path, body] of [['/api/v1/chat/lines', { lines: [] }], ['/api/v1/streams/std_x/chat', { text: 'hi' }]]) {
+        const r = await request(half.base, 'POST', path, { ...chatService({ 'X-OV-Subject': OWNER }), body });
+        assert.deepStrictEqual([path, r.status, r.body.code], [path, 503, 'openre.chat_off']);
+    }
+    await half.close();
 });
 
 t("Chat's cleared lines go to the other platforms through the coordinator; what may not go out stays; a deletion follows", async () => {
@@ -210,6 +218,51 @@ t('apps read the relay\'s lines live over SSE, without our own copies, and resum
     const b = await open({ 'Last-Event-ID': status.id });
     assert.strictEqual(JSON.parse((await next(b)).data).text, 'hi from twitch', 'resumed after the status');
     b.ctrl.abort();
+});
+
+t('a deletion reaches only the streams the caller may act on; an id alone only from a service acting for no one', async () => {
+    await live();
+    const theirs = (await f.rt.store.definitions.create({ owner_subject: OTHER, title: 'Their stream' })).definition.id;
+    await request(f.api.base, 'POST', '/api/v1/chat/lines', { ...chatService(), body: { lines: [line('openvibe:60', { text: 'keep me' })] } });
+    await tick();
+    const copies = [`twitch-${f.tw.n}`, `kick-${f.kk.n}`];
+    assert.deepStrictEqual([f.tw.got.at(-1), f.kk.got.at(-1)], ['alex (OpenVibe): keep me', 'alex (OpenVibe): keep me']);
+    const before = [f.tw.removed.length, f.kk.removed.length];
+    const removed = () => [...f.tw.removed.slice(before[0]), ...f.kk.removed.slice(before[1])];
+    const other = await request(f.api.base, 'POST', '/api/v1/chat/lines', { ...chatService({ 'X-OV-Subject': OTHER }), body: { deleted: [
+        'openvibe:60', { id: 'openvibe:60', stream_id: f.stream }, { id: 'openvibe:60', stream_id: theirs },
+    ] } });
+    assert.deepStrictEqual([other.status, other.body], [202, { accepted: 0, ignored: 0, deleted: 1, deletions_ignored: 2 }]);
+    await tick();
+    assert.deepStrictEqual(removed(), [], "a service acting for another person deletes no copy of this stream's lines");
+    const own = await request(f.api.base, 'POST', '/api/v1/chat/lines', { ...chatService({ 'X-OV-Subject': OWNER }), body: { deleted: [{ id: 'openvibe:60', stream_id: f.stream }] } });
+    assert.deepStrictEqual(own.body, { accepted: 0, ignored: 0, deleted: 1 });
+    await tick();
+    assert.deepStrictEqual(removed(), copies, "the owner's deletion, naming the stream, removes both copies");
+});
+
+t('a deletion on one stream does not stop the same id on another; a cleared line the coordinator finds a minute late is dropped', async () => {
+    await live();
+    const clock = manualClock();
+    const w = fakeWriter();
+    const out = createRelayOut({ writers: { twitch: w }, accounts: ACCOUNTS, clock, log: silent });
+    out.sync([{ destination_id: 'dst_1', stream_id: 'std_1', platform: 'twitch', room: 'alexlive' }]);
+    out.deleted(['openvibe:7'], { stream_id: 'std_2' });
+    out.offer({ id: 'openvibe:7', stream_id: 'std_1', born_on: 'openvibe', text: 'still here', writer: { name: 'alex' }, may_go_out: true });
+    await out.flush();
+    assert.deepStrictEqual(w.got, ['alex (OpenVibe): still here']);
+    out.stopAll();
+    // The coordinator was away (or the release beside this one does not pass the queue): old lines are not written now.
+    const queue = createChatQueue({ db: f.rt.db, clock, log: silent });
+    await queue.cleared([line('openvibe:70', { text: 'old news' })], []);
+    clock.advance(30_000);
+    await queue.cleared([line('openvibe:71', { text: 'fresh' })], [{ id: 'openvibe:1', stream_id: null }]);
+    clock.advance(31_000);
+    const got = [];
+    const gone = [];
+    await queue.pass({ offer: (l) => got.push(l.text), deleted: (ids) => gone.push(...ids), say: async () => [] });
+    assert.deepStrictEqual([got, gone], [['fresh'], ['openvibe:1']], 'a line 61 s old is dropped, one 31 s old goes, a deletion goes whenever it comes');
+    assert.strictEqual(Number((await f.rt.db.prepare("SELECT count(*) AS n FROM chat_out WHERE kind <> 'say'").get()).n), 0, 'and no line stays');
 });
 
 t("the stream page shows each chat's state, lines a minute and last error, with read and write switches", async () => {

@@ -63,6 +63,7 @@
  *                                  staff by themselves never (server/channel/info.js)
  *   POST   /api/v1/chat/lines                   openre.chat.write      services (OpenVibe.Chat): { lines, deleted } what
  *                                                                      Chat cleared to go out and what OpenVibe deleted
+ *                                                                      ([{ id, stream_id }]; an id alone: every stream)
  *   POST   /api/v1/streams/:id/chat             openre.chat.write      { text, as: 'streamer' | a name, to?: [platform] }
  *                                                                      → each platform: sent with its id, or held and why
  *   GET    /api/v1/streams/:id/chat             openre.chat.read       SSE: line | deleted | status, id = resume point
@@ -704,31 +705,42 @@ function createV1Router({ rt, auth, liveLink = null }) {
     // the lease, and the two meet in the database (server/chat/queue.js).
     const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
     const chatOff = (req, res, detail) => fail(req, res, 503, 'openre.chat_off', detail);
-    const WRITING_OFF = 'One chat everywhere is off on this server (OPENRE_CHAT_RELAY_OUT).';
+    const WRITING_OFF = 'One chat everywhere is off on this server (OPENRE_CHAT_RELAY and OPENRE_CHAT_RELAY_OUT).';
+    // The writers live in the coordinator's relay, which runs only with OPENRE_CHAT_RELAY: without it nothing would take
+    // what is queued, and its text would wait in chat_out for ever.
+    const writing = () => config.chat.enabled && config.chat.relayOut;
 
     // OpenVibe.Chat says what may go out (held, hidden, deleted and slurs never do); a person cannot post here.
     router.post('/chat/lines', guard('openre.chat.write'), handle(async (req, res) => {
         if (req.caller.kind !== 'service') return fail(req, res, 403, 'capability.denied', 'services only: OpenVibe.Chat says which lines may go out');
-        if (!config.chat.relayOut) return chatOff(req, res, WRITING_OFF);
+        if (!writing()) return chatOff(req, res, WRITING_OFF);
         const b = req.body || {};
         const lines = Array.isArray(b.lines) ? b.lines : [];
         const deleted = Array.isArray(b.deleted) ? b.deleted : [];
         if (lines.length > 100 || deleted.length > 100) return fail(req, res, 400, 'openre.invalid_request', 'at most 100 lines and 100 deletions a request');
-        // A service acting for one person (X-OV-Subject) passes lines of that person's streams only.
+        // A service acting for one person (X-OV-Subject) passes lines and deletions of that person's streams only.
         const owners = new Map();
-        const mine = [];
-        for (const l of lines) {
-            const id = l && typeof l.stream_id === 'string' ? l.stream_id : '';
+        const ours = async (id) => {
             if (!owners.has(id)) { const d = id ? await store.definitions.row(id) : null; owners.set(id, Boolean(d && d.state !== 'archived' && auth.canAccess(req.caller, d.owner_subject))); }
-            if (owners.get(id)) mine.push(l);
+            return owners.get(id);
+        };
+        const mine = [];
+        for (const l of lines) if (await ours(l && typeof l.stream_id === 'string' ? l.stream_id : '')) mine.push(l);
+        // A deletion is a line id, for every stream, or { id, stream_id }. An id alone deletes on every stream, so only
+        // a service acting for no one in particular (OpenVibe.Chat) may send one; anyone else names the stream.
+        const everywhere = !req.caller.subject;
+        const gone = [];
+        for (const x of deleted) {
+            if (typeof x === 'string') { if (everywhere) gone.push({ id: x, stream_id: null }); continue; }
+            if (x && typeof x === 'object' && typeof x.id === 'string' && typeof x.stream_id === 'string' && await ours(x.stream_id)) gone.push({ id: x.id, stream_id: x.stream_id });
         }
-        const r = await chatQueue.cleared(mine, deleted);
-        res.status(202).json({ ...r, ignored: r.ignored + lines.length - mine.length });
+        const r = await chatQueue.cleared(mine, gone);
+        res.status(202).json({ ...r, ignored: r.ignored + lines.length - mine.length, ...(gone.length < deleted.length ? { deletions_ignored: deleted.length - gone.length } : {}) });
     }));
 
     // Written as the streamer's own accounts: only the owner, or a service naming the owner (X-OV-Subject); never staff.
     router.post('/streams/:id/chat', guard('openre.chat.write'), handle(async (req, res) => {
-        if (!config.chat.relayOut) return chatOff(req, res, WRITING_OFF);
+        if (!writing()) return chatOff(req, res, WRITING_OFF);
         if (req.caller.kind === 'service' && !req.caller.subject) return fail(req, res, 400, 'openre.invalid_owner', 'name the streamer (X-OV-Subject)');
         const d = await loadDefinition(req, res, req.params.id);
         if (!d) return;

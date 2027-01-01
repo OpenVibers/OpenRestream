@@ -4,7 +4,8 @@
  * at runtime: the API writes here and answers from here, the coordinator (which holds the platform writers and the
  * lease) takes from here. Chat text stays only until it is passed on.
  *
- *   API           cleared(lines, deleted)    what OpenVibe.Chat cleared (may_go_out) and what OpenVibe deleted
+ *   API           cleared(lines, deleted)    what OpenVibe.Chat cleared (may_go_out) and what OpenVibe deleted:
+ *                                            deleted [{ id, stream_id }], stream_id null for every stream
  *                 say(body)                  an app's own line: { answers } per platform, or { state: 'not_taken' }
  *                                            (no coordinator took it in time: it never goes out) or 'no_answer'
  *                 feed(stream, after)        the relay's lines of one stream (the outbox rows it wrote), for the SSE
@@ -17,6 +18,9 @@ const catalogue = require('../catalogue');
 const TAKE_MS = 3000; // a say the coordinator has not taken by then is given up (the API says so)
 const ANSWER_MS = 15000; // the platform writers time out at 5 s; room for the account and a slow database
 const KEEP_MS = 10 * 60_000;
+// A cleared line the coordinator finds later than this (it was away, or the release beside it does not pass the queue)
+// is dropped unsent: a chat line minutes late answers nothing and reads as new. A deletion is passed whenever it comes.
+const LINE_MS = 60_000;
 // Where a line can be born: OpenVibe, or a platform whose chat OpenVibe may read (catalogue.can).
 const BORN = new Set(['openvibe', ...catalogue.CATALOGUE.filter((p) => catalogue.can(p.id, 'chat_read')).map((p) => p.id)]);
 const CHAT_EVENTS = ['openre.chat.message', 'openre.chat.deleted', 'openre.chat.status'];
@@ -68,9 +72,20 @@ function createChatQueue({ db, clock = { now: () => Date.now() }, log = console,
             await q.put.get('line', JSON.stringify(line), now());
             accepted++;
         }
-        const ids = [...new Set(deleted.map((id) => str(id, 120)).filter(Boolean))];
-        if (ids.length) await q.put.get('deleted', JSON.stringify({ ids }), now());
-        return { accepted, ignored: lines.length - accepted, deleted: ids.length };
+        // One row a stream: a deletion goes only where the caller may act (relay-out's deleted(ids, { stream_id })).
+        const byStream = new Map();
+        for (const x of deleted) {
+            const id = str(x && x.id, 120);
+            if (!id) continue;
+            const stream = (x.stream_id && str(x.stream_id, 64)) || null;
+            byStream.set(stream, (byStream.get(stream) || new Set()).add(id));
+        }
+        let n = 0;
+        for (const [stream, ids] of byStream) {
+            await q.put.get('deleted', JSON.stringify({ ids: [...ids], stream_id: stream }), now());
+            n += ids.size;
+        }
+        return { accepted, ignored: lines.length - accepted, deleted: n };
     }
 
     /** Waits for the coordinator's answers; gives the line up (it then never goes out) when nobody took it in TAKE_MS. */
@@ -94,8 +109,8 @@ function createChatQueue({ db, clock = { now: () => Date.now() }, log = console,
             if (r.kind !== 'say') {
                 // Taken by deleting it: a coordinator whose lease lapsed mid-pass cannot pass the same line a second time.
                 if (!(await q.drop.run(r.id)).changes) continue;
-                if (r.kind === 'line') out.offer(body);
-                else if (r.kind === 'deleted') out.deleted(body.ids);
+                if (r.kind === 'line') { if (t - Number(r.created_at) <= LINE_MS) out.offer(body); }
+                else if (r.kind === 'deleted') out.deleted(body.ids, body.stream_id ? { stream_id: body.stream_id } : undefined);
                 continue;
             }
             // Too old: the API has stopped waiting, so the line is not written behind the app's back.
