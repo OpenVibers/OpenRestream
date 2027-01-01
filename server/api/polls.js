@@ -6,17 +6,22 @@
  *   GET  /api/v1/streams/:id/polls/current  openre.stream.read    the owner's running or last poll, or { poll: null }
  *   POST /api/v1/polls/:id/end              openre.stream.write   the owner ends it now
  *   POST /api/v1/polls/:id/votes            openre.stream.write   the button on OpenVibe { choice: 1… }: a signed-in person
- *                                                                 as themselves; a service names { voter: 'usr_…' }
+ *                                                                 as themselves (naming anybody else: 403); a service that
+ *                                                                 may act on the stream names { voter: 'usr_…' } or an anon
+ *                                                                 { voter: 'anon:<1–64 of A-Za-z0-9_->' }: one vote each, the
+ *                                                                 newest wins, at most OPENRE_POLL_ANONS (2000) anons a
+ *                                                                 poll (then 429 openre.poll_anons_full)
  *   GET  /api/v1/polls/:id                  public                the counts (an overlay or a page; the id is unguessable)
  *   GET  /api/v1/polls/:id/live             public                Server-Sent Events `result` on every change (one read a
  *                                                                 second for all watchers of a poll), `ended` with the last
- * Who voted is never answered, only how many, in total and by platform.
+ * Who voted is never answered, only how many, in total, by platform and `anons` (how many of the total are anons).
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
+const ANON_RE = /^anon:([A-Za-z0-9_-]{1,64})$/;
 const WATCHERS_MAX = 2000;
 
 function createPollsRouter({ rt, auth }) {
@@ -63,16 +68,25 @@ function createPollsRouter({ rt, auth }) {
         const p = await pollOf(req, res);
         if (!p) return;
         const c = req.caller;
+        const named = req.body && req.body.voter;
         let voter = c.subject;
+        let anon = null;
         if (c.kind === 'service') {
             const d = await store.definitions.get(p.stream_id);
-            voter = req.body && req.body.voter;
+            voter = named;
             if (!d || !auth.canAccess(c, d.owner_subject)) return fail(req, res, 404, 'openre.poll_not_found', 'There is no such poll.');
-            if (!SUBJECT_RE.test(String(voter || ''))) return fail(req, res, 400, 'openre.voter_missing', 'Name the person who votes (voter: usr_…).');
+            anon = ANON_RE.exec(String(voter || ''));
+            if (!anon && !SUBJECT_RE.test(String(voter || ''))) return fail(req, res, 400, 'openre.voter_missing', 'Name the person who votes (voter: usr_… or anon:…).');
+        } else if (named !== undefined && named !== c.subject) {
+            // A person's own token votes as that person only: never as an anon, never as somebody else.
+            return fail(req, res, 403, 'openre.voter_not_you', 'You can only vote as yourself.');
         }
         const choice = Number(req.body && req.body.choice);
         if (!Number.isInteger(choice) || choice < 1 || choice > JSON.parse(p.options).length) return fail(req, res, 400, 'openre.poll_choice', 'Pick one of the choices.');
-        if (!await store.polls.vote(p.id, { platform: 'openvibe', account: voter, choice: choice - 1 })) return fail(req, res, 409, 'openre.poll_ended', 'This poll has ended.');
+        const counted = anon
+            ? await store.polls.anonVote(p.id, { opaque: anon[1], choice: choice - 1 })
+            : await store.polls.vote(p.id, { platform: 'openvibe', account: voter, choice: choice - 1 });
+        if (!counted) return fail(req, res, 409, 'openre.poll_ended', 'This poll has ended.');
         res.json({ counted: true, poll: await store.polls.view(await store.polls.get(p.id)) });
     }));
     router.get('/polls/:id', handle(async (req, res) => {

@@ -7,14 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const Ajv = require('ajv/dist/2020');
 const addFormats = require('ajv-formats');
-const { bootApi, request, userToken, suite, OWNER, OTHER, silent, manualClock, outboxEnvelopes, ROOT } = require('./helpers');
+const { bootApi, request, userToken, serviceToken, suite, OWNER, OTHER, silent, manualClock, outboxEnvelopes, ROOT } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { createChat } = require('../server/chat');
 const { choiceOf, checkPoll } = require('../server/polls');
 
 const t = suite('polls');
 const ajv = addFormats(new Ajv({ strict: false }));
-const schema = (type) => ajv.compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'capabilities-proposal', 'events', `${type}.v1.json`), 'utf8')));
+const compiled = new Map();
+const schema = (type) => compiled.get(type) || compiled.set(type, ajv.compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'capabilities-proposal', 'events', `${type}.v1.json`), 'utf8')))).get(type);
 
 /** A platform's chat that the test speaks into: say(line) once the relay joined. */
 function fakeChat() {
@@ -156,6 +157,64 @@ t('one poll from Twitch, Kick and the button: each person once, the newest vote 
         await coordinator.stop();
         await api.close();
     }
+});
+
+t('an anon on OpenVibe counts once, named by a service only, never shown, at most OPENRE_POLL_ANONS a poll', async () => {
+    const api = await bootApi({ env: { OPENRE_POLLS: 'on', OPENRE_POLL_ANONS: '2' } });
+    const { rt } = api;
+    try {
+        const me = userToken();
+        const live = serviceToken('live', ['openre.stream.write']);
+        const { definition } = await rt.store.definitions.create({ owner_subject: OWNER });
+        const started = await request(api.base, 'POST', `/api/v1/streams/${definition.id}/polls`, { token: me, body: { question: 'Which way?', options: ['Left', 'Right'] } });
+        assert.strictEqual(started.status, 201, started.text);
+        assert.strictEqual(started.body.poll.anons, 0);
+        const id = started.body.poll.id;
+        const vote = (voter, choice, opts = { token: live }) => request(api.base, 'POST', `/api/v1/polls/${id}/votes`, { ...opts, body: { voter, choice } });
+
+        let r = await vote('anon:Opaque_viewer-1', 1);
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual([r.body.poll.total, r.body.poll.anons], [1, 1]);
+        r = await vote('anon:Opaque_viewer-1', 2);
+        assert.deepStrictEqual([r.body.poll.options.map((o) => o.votes), r.body.poll.anons], [[0, 1], 1], 'a later vote replaces the earlier one');
+        r = await vote('anon:b', 1);
+        assert.deepStrictEqual([r.body.poll.total, r.body.poll.anons], [2, 2]);
+
+        // Full: a new anon is refused in plain words; one already counted may still change their mind; people still count.
+        r = await vote('anon:c', 1);
+        assert.deepStrictEqual([r.status, r.body.code], [429, 'openre.poll_anons_full']);
+        assert.match(r.body.detail, /at most 2 votes from people without an account/);
+        assert.strictEqual((await vote('anon:Opaque_viewer-1', 1)).status, 200);
+        r = await vote(OTHER, 2);
+        assert.deepStrictEqual([r.status, r.body.poll.total, r.body.poll.anons, r.body.poll.options.map((o) => o.votes)], [200, 3, 2, [2, 1]]);
+
+        // Only 1 to 64 of [A-Za-z0-9_-] after the colon.
+        for (const bad of ['anon:', `anon:${'x'.repeat(65)}`, 'anon:a b', 'anon:é', 'anon:a:b', ' anon:a', 'anon']) {
+            assert.strictEqual((await vote(bad, 1)).status, 400, bad);
+        }
+        assert.strictEqual((await vote(`anon:${'x'.repeat(64)}`, 1)).status, 429, '64 is allowed, and the poll is full');
+        // A person's own token never names an anon, nor anybody else; a service acting for another person may not vote here.
+        assert.deepStrictEqual([(await vote('anon:z', 1, { token: userToken({ subjectId: OTHER }) })).status, (await vote(OTHER, 1, { token: me })).status], [403, 403]);
+        assert.strictEqual((await vote('anon:z', 1, { token: live, headers: { 'X-OV-Subject': OTHER } })).status, 404);
+
+        // Kept apart from a platform's own writers: a chat viewer whose id looks like an anon's is somebody else.
+        await rt.store.polls.vote(id, { platform: 'twitch', account: 'anon:b', choice: 0 });
+        await rt.store.polls.vote(id, { platform: 'anon', account: 'b', choice: 0 });
+        const pub = await request(api.base, 'GET', `/api/v1/polls/${id}`);
+        assert.deepStrictEqual([pub.body.poll.total, pub.body.poll.anons, pub.body.poll.by_platform], [5, 2, { openvibe: 3, twitch: 1, anon: 1 }]);
+        assert.ok(!/Opaque_viewer|usr_|~anon/.test(pub.text), 'who voted is never answered');
+        const rows = await rt.db.prepare('SELECT voter FROM poll_votes').all();
+        assert.ok(!rows.some((x) => /Opaque_viewer/.test(x.voter)), 'the opaque id is kept hashed');
+
+        const ended = await request(api.base, 'POST', `/api/v1/polls/${id}/end`, { token: me });
+        assert.deepStrictEqual([ended.body.poll.total, ended.body.poll.anons], [5, 2]);
+        assert.strictEqual(Number((await rt.db.prepare('SELECT count(*) AS n FROM poll_votes').get()).n), 0, 'deleted with the poll\'s votes');
+        assert.strictEqual((await request(api.base, 'GET', `/api/v1/polls/${id}`)).body.poll.anons, 2, 'the count is kept');
+        assert.strictEqual((await vote('anon:b', 1)).status, 409);
+        for (const e of (await outboxEnvelopes(rt.db)).filter((x) => x.event_type.startsWith('openre.poll.'))) {
+            assert.ok(schema(e.event_type)(e.payload), `${e.event_type}: ${JSON.stringify(e.payload)}`);
+        }
+    } finally { await api.close(); }
 });
 
 t.run();

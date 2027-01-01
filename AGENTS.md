@@ -79,7 +79,9 @@ one list) and connected accounts have no YouTube sign-in yet, so today Twitch, K
 Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
 owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
-the newest vote wins until the end; counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
+the newest vote wins until the end; an anon on OpenVibe counts once too, named by a service as `voter: "anon:<opaque>"` (kept
+hashed, never answered; a person's token never names one; at most `OPENRE_POLL_ANONS`, 2000, a poll, then 429), and the poll
+says how many of its total are anons (`anons`, not in the events until openvibe-contracts has it); counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
 are kept, who voted is deleted, and `openre.poll.result` goes out.
 Raid anywhere (`server/raid/`, `server/api/raid.js`, `OPENRE_RAID`, off by default): `POST|GET|DELETE /api/v1/streams/:id/raid`;
 a live streamer names the next streamer (`to: { place: openvibe|twitch|kick|youtube, channel, name }`), a countdown (10 to

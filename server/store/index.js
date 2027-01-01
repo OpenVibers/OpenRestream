@@ -47,7 +47,7 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
     const alwaysOn = createAlwaysOn({ db, clock });
     // Everybody plays (server/polls.js): one question counted from every chat.
-    const polls = createPolls({ db, events, clock });
+    const polls = createPolls({ db, events, clock, anonsMax: config.polls && config.polls.anons });
     // One post when you go live (server/live-post): the person's places and each stream's post.
     const livePost = createLivePostStore({ db, box, clock });
     return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls, livePost };
