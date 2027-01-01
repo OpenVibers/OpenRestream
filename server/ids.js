@@ -14,6 +14,7 @@ const PREFIX = Object.freeze({
     worker: 'wrk',        // one transport worker process (one generation)
     recording: 'rec',     // recording request to Media
     raid: 'rad',          // one raid of a stream (server/raid)
+    poll: 'pol',          // one question for a stream's every chat (server/polls.js)
 });
 
 const ULID = '[0-9A-HJKMNP-TV-Z]{26}';

@@ -240,10 +240,23 @@ function load(env = process.env) {
             // Lines per destination per minute sent on; the rest are counted as held back (a raid must not flood
             // the outbox).
             maxLinesPerMinute: int(env.OPENRE_CHAT_MAX_LINES_PER_MINUTE, 600),
+            // The platforms read (twitch, kick, youtube). Kick and YouTube only once Live stops reading them itself.
+            platforms: list(env.OPENRE_CHAT_PLATFORMS, ['twitch']).map((p) => p.toLowerCase()),
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+            // Of YouTube's 10,000 quota units a day (shared by every stream here, with reading chat and viewer counts),
+            // what writing lines may use: 20 a line, so 150 lines a day by default, gathered when busy.
+            youtubeUnits: int(env.OPENRE_CHAT_YOUTUBE_UNITS, 3000),
+            // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
+            // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
+            moderation: bool(env.OPENRE_CHAT_MODERATION, false),
         },
+
+        // ── Everybody plays (server/polls.js) ───────────────────
+        // Off until Live's Go live panel has its switch: a streamer's poll counted from every chat the relay reads
+        // (OPENRE_CHAT_RELAY) and from OpenVibe's button.
+        polls: { enabled: bool(env.OPENRE_POLLS, false) },
 
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
@@ -278,6 +291,14 @@ function load(env = process.env) {
             // owner's private video (grant media.object.upload, namespace media-hub); MediaHub picks each one up when
             // Media says it is ready.
             videosAppId: env.OPENRE_VIDEOS_MEDIA_APP || 'media-hub',
+        },
+
+        // ── Always on: a stream's reruns while nobody is live (server/always-on.js) ──
+        alwaysOn: {
+            // Off by default: the API answers openre.always_on_off until it is switched on.
+            enabled: bool(env.OPENRE_ALWAYS_ON, false),
+            // Reruns wait while this many streams (or more) are open on this server: real streams first.
+            room: Math.max(0, int(env.OPENRE_ALWAYS_ON_ROOM, 8)),
         },
 
         // ── Live compatibility (links on the UI only; never a data dependency) ──

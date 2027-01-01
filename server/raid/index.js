@@ -11,8 +11,9 @@
  *   current(id)            the raid of a stream (kept ten minutes after it ended), or null
  *
  * When the countdown ends, and never sooner by this clock: openre.raid.go (Live moves the viewers who saw the
- * countdown of this raid id), then the line in each other platform's chat. The countdown lives in this process: a
- * restart during it forgets the raid, and nobody is moved.
+ * countdown of this raid id), then the line in each other platform's chat, as server/chat/writers.js allows it now (a
+ * writer whose limits say no lines, YouTube at the end of its day, gets none and says why). The countdown lives in
+ * this process: a restart during it forgets the raid, and nobody is moved.
  */
 const { StoreError } = require('../store/definitions');
 const { TYPES } = require('../events');
@@ -32,7 +33,7 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
     const starting = new Set(); // stream ids between the first check and the counting event: a second start waits its turn
     const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
     const actor = (by) => (by && /^usr_/.test(by) ? { type: 'user', id: by } : { type: 'service', id: by ? String(by).replace(/^svc:/, '') : 'openre' });
-    const targetFor = (r, p) => ({ platform: p.place, stream_id: r.stream_id, destination_id: p.destination_id, room: r.rooms[p.destination_id] });
+    const targetFor = (r, p) => ({ platform: p.place, stream_id: r.stream_id, session_id: r.session_id, destination_id: p.destination_id, room: r.rooms[p.destination_id] });
 
     const show = (r) => r && ({
         id: r.id, stream_id: r.stream_id, state: r.state, to: r.to, from_name: r.from_name, countdown_ms: r.countdown_ms,
@@ -58,7 +59,8 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
     }
 
     async function begin(d, input, by) {
-        if (!(await store.sessions.openFor(d.id)).some((s) => s.state === 'live')) throw new StoreError(409, 'openre.not_live', 'a raid starts while you are live');
+        const live = (await store.sessions.openFor(d.id)).find((s) => s.state === 'live');
+        if (!live) throw new StoreError(409, 'openre.not_live', 'a raid starts while you are live');
         const to = targetOf(input.to, { liveUrl: config.liveUrl });
         if (to.error) throw new StoreError(400, 'openre.invalid_raid_target', to.error);
         const ms = input.countdown_s === undefined ? config.raid.countdownMs : Number(input.countdown_s) * 1000;
@@ -76,7 +78,7 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
         }
         const at = now();
         const r = {
-            id: newId('raid', at), stream_id: d.id, owner: d.owner_subject, state: 'counting', to, countdown_ms: ms,
+            id: newId('raid', at), stream_id: d.id, session_id: live.id, owner: d.owner_subject, state: 'counting', to, countdown_ms: ms,
             from_name: String(input.from_name || '').replace(/\s+/g, ' ').trim().slice(0, 40) || null,
             started_at: at, go_at: at + ms, ended_at: null, rooms: Object.fromEntries(dests.map((x) => [x.id, x.channel_ref])),
             places: planRaid({ target: to, destinations: dests, writers, rights }), cancel: null,
@@ -130,9 +132,12 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
             if (p.does === 'raid' || p.does === 'move') { p.done = true; continue; }
             if (p.does !== 'line') continue;
             try {
-                const a = await accounts.forDestination(targetFor(r, p));
+                const target = targetFor(r, p);
+                const a = await accounts.forDestination(target);
                 if (!a) throw new Error('Not connected any more.');
-                await writers[p.place].write(targetFor(r, p), p.text, a);
+                const { lines, why } = writers[p.place].limits(a);
+                if (!(lines > 0)) throw new Error(why || 'That chat takes no lines now.');
+                await writers[p.place].write(target, p.text, a);
                 p.done = true;
             } catch (err) { p.error = err.message; }
         }

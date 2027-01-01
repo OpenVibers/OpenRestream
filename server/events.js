@@ -23,6 +23,8 @@
  *   openre.raid.counting        a raid's countdown started (who, where to) subject stream (server/raid)
  *   openre.raid.stopped         the streamer stopped it: nobody goes      subject stream
  *   openre.raid.go              the countdown ended: everybody goes       subject stream
+ *   openre.poll.started         a poll opened on a stream                 subject poll (server/polls.js)
+ *   openre.poll.result          a poll ended, with its final counts       subject poll
  * Payloads never carry an ingest key or a destination key.
  */
 const { createClient } = require('openvibe-sdk/core');
@@ -45,6 +47,8 @@ const TYPES = Object.freeze({
     raidCounting: 'openre.raid.counting',
     raidStopped: 'openre.raid.stopped',
     raidGo: 'openre.raid.go',
+    pollStarted: 'openre.poll.started',
+    pollResult: 'openre.poll.result',
 });
 
 /**

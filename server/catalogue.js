@@ -18,7 +18,9 @@
  *
  * `area` is where a server is (auto, na, sa, eu, me, af, as, oc): `auto` is the platform's own nearest-server name.
  * `simulcast` says whether the platform lets you stream elsewhere at the same time: allowed, forbidden, contract (a
- * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). test/catalogue.test.js
+ * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). An entry may say
+ * `reruns { rule, note }`: whether a recording may play there as a rerun while nobody is live (allowed, forbidden or
+ * unstated); without it, or unstated, reruns stay off there (server/always-on.js). test/catalogue.test.js
  * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
  */
 const fs = require('fs');
@@ -87,6 +89,17 @@ function limitsText(p) {
 }
 
 /**
+ * Whether a saved destination may carry a rerun, and why, in one sentence: only where the catalogue says the platform
+ * allows it. A server the catalogue does not know is off too: we cannot say what its owner allows.
+ */
+function rerunsOf(d) {
+    const p = entryOfDestination(d);
+    if (!p) return { allowed: false, why: 'OpenRestream does not know this server\'s rules, so reruns stay off there.' };
+    const r = p.reruns || { rule: 'unstated', note: `${p.name}'s rules we read say nothing about reruns, so they stay off there.` };
+    return { allowed: r.rule === 'allowed', why: r.note };
+}
+
+/**
  * The entries the form offers: an entry with a `setting` only while that setting is
  * on in config.outputs. A saved destination of one still shows as itself (entry, entryOfDestination).
  */
@@ -102,4 +115,4 @@ function can(id, ability) {
     return Boolean(p && p.can[ability] === true);
 }
 
-module.exports = { CATALOGUE, GROUPS, ABILITIES, entry, search, fold, nearestServer, entryOfDestination, limitsText, placeCount, offered, can };
+module.exports = { CATALOGUE, GROUPS, ABILITIES, entry, search, fold, nearestServer, entryOfDestination, limitsText, rerunsOf, placeCount, offered, can };

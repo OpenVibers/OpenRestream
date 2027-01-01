@@ -17,8 +17,9 @@ const RESET = ['output_logs', 'outputs', 'destinations', 'recordings', 'ingest_s
 const LIVE = 'https://openvibe.live';
 
 function fakeWriter({ plain = false, links = false } = {}) {
-    const w = { max: 500, plain, links, got: [], raids: [], unraids: 0, refuse: null,
-        write: async (target, text, a) => { w.got.push({ room: target.room, text, as: a.login }); return { id: `m${w.got.length}` }; } };
+    const w = { max: 500, plain, links, got: [], raids: [], unraids: 0, refuse: null, room: { lines: 15, perMs: 30_000 },
+        limits: () => w.room,
+        write: async (target, text, a) => { w.got.push({ room: target.room, text, as: a.login }); w.session = target.session_id; return { id: `m${w.got.length}` }; } };
     if (plain) {
         w.raid = async (login) => { if (w.refuse) throw new Error(w.refuse); w.raids.push(login); return { to_id: '42' }; };
         w.unraid = async () => { w.unraids++; };
@@ -111,6 +112,21 @@ t('the countdown comes first; nobody goes before it ended; then everybody goes',
     assert.deepStrictEqual(s.writers.twitch.got, [{ room: 'alexlive', text: 'Thanks for watching! Next we go to Bob.', as: 'twitch_me' }]);
     assert.deepStrictEqual(s.writers.kick.got.map((g) => g.text), ['Thanks for watching! Next we go to Bob on OpenVibe.']);
     assert.strictEqual(s.raids.current(s.definition.id).state, 'gone');
+});
+
+t('a chat that takes no lines now (YouTube\'s day used up) gets none and says why; the line knows its session', async () => {
+    const s = await setup();
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    s.writers.kick.room = { lines: 0, perMs: 60_000, why: 'Kick takes no lines today.' };
+    await s.raids.start(s.definition, { to: { place: 'openvibe', channel: 'bob' } }, OWNER);
+    s.clock.advance(30000);
+    await s.fire();
+    const gone = s.raids.current(s.definition.id);
+    assert.strictEqual(gone.state, 'gone', 'everybody still goes');
+    assert.deepStrictEqual(s.writers.kick.got, []);
+    assert.deepStrictEqual(gone.places.find((p) => p.place === 'kick'), { place: 'kick', destination_id: gone.places[2].destination_id, does: 'line', why: undefined, error: 'Kick takes no lines today.', done: undefined });
+    assert.strictEqual(s.writers.twitch.got.length, 1);
+    assert.strictEqual(s.writers.twitch.session, s.session.id, 'YouTube finds its live chat by the session');
 });
 
 t('stopped during the countdown: nobody goes, Twitch\'s own raid is taken back', async () => {

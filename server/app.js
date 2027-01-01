@@ -186,9 +186,11 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     app.use('/api/v1', require('./api/own-machines').createOwnMachinesRouter({ rt, auth }));
     // Raid anywhere (server/raid): off until OPENRE_RAID is on.
     if (config.raid.enabled) {
-        const raids = require('./raid').createRaids({ rt, writers: require('./chat/writers').createWriters({ fetchImpl }), accounts: store.accounts, log });
+        const raids = require('./raid').createRaids({ rt, writers: require('./chat/writers').createWriters({ fetchImpl, clock: rt.clock, youtubeUnits: config.chat.youtubeUnits }), accounts: store.accounts, log });
         app.use('/api/v1', require('./api/raid').createRaidRouter({ rt, auth, raids }));
     }
+    // Everybody plays (server/polls.js): off until OPENRE_POLLS is on.
+    app.use('/api/v1', require('./api/polls').createPollsRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
 
     // Public HTTP-FLV playback of a live session, proxied from the worker that holds it. A viewer
