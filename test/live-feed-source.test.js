@@ -40,7 +40,7 @@ let restream;
 let coordinator;
 let sessionId;
 const flvUrl = () => `http://127.0.0.1:${nmsHttp}/live/${OBS_KEY}.flv`;
-const announce = (source) => request(api.base, 'POST', '/api/v1/live-feeds', { ...as, body: { live_slot_id: SLOT, live_stream_id: '9101', source } });
+const announce = (source, live = '9101') => request(api.base, 'POST', '/api/v1/live-feeds', { ...as, body: { live_slot_id: SLOT, live_stream_id: live, source } });
 const session = async (id) => (await request(api.base, 'GET', `/api/v1/sessions/${id}`, as)).body.session;
 const outputs = async (id) => (await request(api.base, 'GET', `/api/v1/sessions/${id}/outputs`, as)).body.outputs || [];
 const bothLive = (id) => waitFor(async () => { const o = await outputs(id); return o.length === 2 && o.every(x => x.state === 'live') ? o : null; }, { what: 'both outputs live', timeoutMs: 45000 });
@@ -116,6 +116,16 @@ t('Live announces its FLV of the OBS stream: one session, live, copied to both d
     const seen = JSON.stringify([await session(sessionId), (await request(api.base, 'GET', `/api/v1/sessions/${sessionId}/playback`, as)).body, await outboxEnvelopes(api.rt.db)]);
     assert.ok(!seen.includes(OBS_KEY) && !seen.includes(`:${nmsHttp}/`), 'Live\'s address (and its key) is in no answer and no event');
     assert.strictEqual((await fetch(`${api.base}/play/${sessionId}.flv`)).status, 404, 'no public playback of Live\'s feed here');
+});
+
+t('OBS comes back to Live as a new stream: the same session goes on with it, and nothing starts again', async () => {
+    const runners = [...restream.runners().keys()];
+    const back = await announce({ kind: 'flv', url: flvUrl() }, '9102');
+    assert.strictEqual(back.status, 201, JSON.stringify(back.body));
+    assert.deepStrictEqual([back.body.feed.session_id, back.body.feed.live_stream_id, back.body.feed.resumed], [sessionId, '9102', true]);
+    assert.strictEqual((await announce({ kind: 'flv', url: flvUrl() }, '9102')).body.feed.session_id, sessionId, 'asked again: the same answer');
+    assert.strictEqual((await session(sessionId)).state, 'live');
+    assert.deepStrictEqual([...restream.runners().keys()], runners, 'both outputs kept running');
 });
 
 t('a newer WebRTC generation takes the running feed over; both destinations go on', async () => {

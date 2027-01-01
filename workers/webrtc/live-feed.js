@@ -48,6 +48,7 @@ const LIVE_ID = /^[1-9][0-9]{0,19}$/;
  * worker: the WebRTC worker's own parts { me(), sessions, admitDefinition(definition), goLive(sess),
  * endSession(id, reason), endSessionRecord(sess, reason), startThumbnails(sess), timer(sess, fn, ms), safe(p, what),
  * withHold(sess, definition), sourceLost(sess), sourceBack(sess), refeed(sess) } (the hold: workers/webrtc.js).
+ * sess.relay is the RTP feed's hold (rtp-hold.js); sess.reader reads Live's own copy of an OBS or JSMPEG stream. Never both.
  */
 function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl = globalThis.fetch, retryMs = [500, 1000, 2000, 4000] }) {
     const tokens = config.oauth && config.oauth.clientSecret
@@ -85,6 +86,19 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         for (const s of worker.sessions.values()) {
             if (!s.feed || s.ended || s.definitionId !== feed.definition_id) continue;
             const same = s.feed.live_stream_id === feed.live_stream_id;
+            // Live's own copy of an OBS or JSMPEG stream: the same copy under a new Live stream id is the encoder's comeback
+            // (the slot's address stays); another copy, or RTP instead of one, starts a new session.
+            if (s.feed.source || src) {
+                if (same && s.feed.source && src && s.feed.source.url === src.url) return { status: 200, body: answer(s) };
+                if (s.feed.source && src && s.feed.source.url === src.url && s.feed.source.kind === src.kind) {
+                    Object.assign(s.feed, { live_slot_id: feed.live_slot_id, live_stream_id: feed.live_stream_id });
+                    if (!s.reader.reading()) s.reader.attach();
+                    log.log(`[webrtc] Live feed of stream ${feed.live_stream_id}: session ${s.sessionId} goes on with it`);
+                    return { status: 201, body: { ...answer(s), resumed: true } };
+                }
+                await worker.endSession(s.sessionId, 'source_changed');
+                break;
+            }
             if (!s.relay) { if (same) return { status: 200, body: answer(s) }; continue; }
             // With the hold, the stream (not Live's stream id) is the session: a new Live stream of it is a comeback too.
             const sender = newSender(s.feed, feed, kinds) || (same ? null : 'same codecs');
@@ -136,11 +150,11 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         // hold (a lost source ends the feed, no card); the card is in their colours.
         const hold = holdOf(definition);
         const held = { minutes: config.hold.enabled ? hold.minutes : 0, ms: config.hold.enabled ? hold.minutes * config.hold.minuteMs : 0 };
-        sess.relay = src.kind === 'flv'
+        sess.reader = src.kind === 'flv'
             ? createHoldRelay({ sessionId: sess.sessionId, rawUrl: src.url, params: () => ({ background: hold.background, text: hold.text }), config, log,
                 card: held.ms > 0, cardFirst: false })
             : createTsRelay({ url: src.url });
-        sess.relay.attach();
+        sess.reader.attach();
         watchSource(sess, held);
         log.log(`[webrtc] Live feed of stream ${sess.feed.live_stream_id} → session ${sess.sessionId} (${src.kind} from Live)`);
         return { status: 201, body: answer(sess) };
@@ -160,7 +174,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         /** One look; true once the feed is over. */
         const step = async () => {
             if (sess.ended) return true;
-            const at = sess.relay.lastSourceAt();
+            const at = sess.reader.lastSourceAt();
             if (at > seen) {
                 seen = at;
                 await worker.goLive(sess);
@@ -170,7 +184,7 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
                     await store.sessions.setSourceLost(sess.sessionId, false);
                 }
             } else {
-                if (!sess.relay.reading() && Date.now() - askedAt >= SOURCE_RETRY_MS) { askedAt = Date.now(); sess.relay.attach(); }
+                if (!sess.reader.reading() && Date.now() - askedAt >= SOURCE_RETRY_MS) { askedAt = Date.now(); sess.reader.attach(); }
                 const quiet = Date.now() - (seen || sess.createdAt);
                 if (quiet >= (holdMs && sess.live ? config.hold.stallMs : stallMs)) {
                     if (!holdMs || !sess.live) {
