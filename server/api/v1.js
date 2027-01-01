@@ -450,24 +450,42 @@ function createV1Router({ rt, auth, liveLink = null }) {
             return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with');
         }
         const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
-        if (!d || d.state === 'archived' || d.owner_subject !== c.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no stream here for this Live slot and owner');
-        if (!(await store.outputs.destinations(d.id)).some(x => x.enabled && !x.hold_reason)) {
+        // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
+        if (!d || d.state !== 'active' || d.owner_subject !== c.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no active stream here for this Live slot and owner');
+        // The coordinator's rule (store.outputs.canSend): a destination with no stream key or a record-only stream sends
+        // nothing, so it is no destination on.
+        if (!(await store.outputs.canSend(d.id))) {
             return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
         }
         const w = await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;
         if (!port) return fail(req, res, 503, 'openre.worker_unavailable', 'no WebRTC worker is ready');
         const pick = (p) => ({ mid: p.mid, codecs: p.codecs, headerExtensions: p.headerExtensions || [], encodings: p.encodings, rtcp: p.rtcp });
-        const r = await fetch(`http://127.0.0.1:${port}/feed`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
-            body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id, codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }),
-        });
+        let r;
+        try {
+            r = await fetch(`http://127.0.0.1:${port}/feed`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
+                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id, codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }),
+            });
+        } catch (err) {
+            // Gone or slow: Live asks again, and a worker that did admit it answers the same session then.
+            return fail(req, res, 503, 'openre.worker_unavailable', `the WebRTC worker did not answer (${err.name === 'TimeoutError' ? 'timeout' : err.message})`);
+        }
         const body = await r.json().catch(() => null);
-        if (r.status === 200 || r.status === 201) return res.status(r.status).json({ feed: body });
+        if (r.status === 200 || r.status === 201) {
+            if (!body || typeof body.session_id !== 'string') return fail(req, res, 502, 'openre.worker_error', 'the worker answered without a session');
+            return res.status(r.status).json({ feed: body });
+        }
         const why = (body && body.error) || `the worker answered ${r.status}`;
         if (r.status === 400) return fail(req, res, 400, 'openre.invalid_request', why);
+        if (r.status === 409 && why === 'feed_no_destination') return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
+        if (r.status === 409 && why === 'feed_ended') return fail(req, res, 409, 'openre.feed_ended', 'the feed\'s session ended while it was made');
         if (r.status === 409) return fail(req, res, 409, 'openre.stream_busy', `the stream already has a session (${why})`);
-        return fail(req, res, r.status === 503 ? 503 : 502, r.status === 503 ? 'openre.worker_unavailable' : 'openre.worker_error', why);
+        if (r.status === 404 && why === 'stream_disabled') return fail(req, res, 404, 'openre.stream_not_found', 'the stream is not active');
+        // Any other 404 is a worker that takes no feed: a release from before it (API and workers deploy apart), or one
+        // whose OPENRE_LIVE_FEED is off.
+        if (r.status === 404 || r.status === 503) return fail(req, res, 503, 'openre.worker_unavailable', r.status === 404 ? 'the WebRTC worker takes no Live feed' : why);
+        return fail(req, res, 502, 'openre.worker_error', why);
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {

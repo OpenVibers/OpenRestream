@@ -132,7 +132,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     async function admitDefinition(definition, key = null, mode = 'feed') {
         if (runtime.draining || !runtime.me || runtime.me.state !== 'ready') return { error: 'generation not taking sessions' };
         if (sessions.size >= w.maxPublishersPerWorker) return { error: 'worker full' };
-        const a = await store.sessions.admit({ definition, key, protocol: 'webrtc', worker: runtime.me });
+        const a = await store.sessions.admit({ definition, key, protocol: 'webrtc', worker: runtime.me, source: mode === 'feed' ? 'live_feed' : null });
         if (a.error) return { error: a.error };
         const sess = {
             sessionId: a.session.id, definitionId: definition.id, hint: key ? key.hint : null, mode,
@@ -588,6 +588,8 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             onHeartbeat: async () => {
                 for (const sess of sessions.values()) await store.sessions.setViewers(sess.sessionId, sfu.getViewerCount(sess.sessionId));
                 await feeds.checkDestinations();
+                // A feed still here while draining had no newer generation to go to at the drain: look again.
+                if (runtime.draining && feeds.feedCount()) safe(feeds.handOver(), 'Live feed hand-over');
             },
             activeCount: () => sessions.size + pendingEnds + feeds.pending(),
             onExit: () => closeAll(),

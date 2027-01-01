@@ -5,7 +5,8 @@
  * Live's media plane (OpenVibe.Live server/media-plane, `can: plain`) already holds a running stream as mediasoup
  * producers. It sends them once, as plain RTP, to a loopback port here, and this worker produces them into the
  * session's router: a Live stream becomes an ordinary WebRTC ingest session, so outputs, health, the circuit breaker,
- * delivery receipts, thumbnails and recordings read it through the same egress as a WHIP publisher's. Nothing is
+ * delivery receipts and thumbnails read it through the same egress as a WHIP publisher's (no recording: Live records
+ * its own stream: the session's media_info.source 'live_feed' keeps it out of server/store/recordings.js). Nothing is
  * decoded or encoded again. (WHIP would need a WebRTC client on Live's side: the plane's mediasoup is ICE-lite and
  * cannot dial another ICE-lite SFU, so plain RTP is the smaller change on both sides.)
  *
@@ -28,26 +29,43 @@ const LIVE_ID = /^[1-9][0-9]{0,19}$/;
  * worker: the WebRTC worker's own parts { me(), sessions, admitDefinition(definition), goLive(sess),
  * endSession(id, reason), endSessionRecord(sess, reason), startThumbnails(sess), timer(sess, fn, ms), safe(p, what) }.
  */
-function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl = globalThis.fetch }) {
+function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl = globalThis.fetch, retryMs = [500, 1000, 2000, 4000] }) {
     const tokens = config.oauth && config.oauth.clientSecret
         ? createServiceTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, audience: 'openvibe.live', fetch: fetchImpl })
         : null;
     let handing = 0;   // feeds being handed to the next generation
+    let handingOver = null;   // the hand-over running now (a drain and the heartbeats after it share it)
+    const taking = new Map();   // definition id → the take() running for it
+    const pause = (i) => new Promise((r) => { const t = setTimeout(r, retryMs[Math.min(i, retryMs.length - 1)] || 0); t.unref?.(); });
 
     const answer = (sess) => {
         const port = (k) => { const p = sess.feed.ports[k]; return p ? { ip: p.ip, port: p.port, rtcp_port: p.rtcpPort } : null; };
         return { session_id: sess.sessionId, live_stream_id: sess.feed.live_stream_id, video: port('video'), audio: port('audio') };
     };
 
+    /**
+     * One take at a time per stream: Live asking twice at once (a retry after a timeout, a restarted Live) waits for the
+     * first and gets its session with its ports; answered while the first still made its transports, it had none.
+     */
     async function take(feed) {
         if (!feed || typeof feed.definition_id !== 'string' || !LIVE_ID.test(String(feed.live_stream_id))) return { status: 400, body: { error: 'definition_id and live_stream_id required' } };
         const kinds = KINDS.filter(k => feed.codecs && feed.codecs[k]);
         if (!kinds.length) return { status: 400, body: { error: 'codecs.video or codecs.audio required' } };
+        while (taking.has(feed.definition_id)) await taking.get(feed.definition_id).catch(() => {});
+        const p = takeOne(feed, kinds);
+        taking.set(feed.definition_id, p);
+        try { return await p; } finally { if (taking.get(feed.definition_id) === p) taking.delete(feed.definition_id); }
+    }
+
+    async function takeOne(feed, kinds) {
         for (const s of worker.sessions.values()) {
             if (s.feed && !s.ended && s.definitionId === feed.definition_id && s.feed.live_stream_id === feed.live_stream_id) return { status: 200, body: answer(s) };
         }
         const definition = await store.definitions.get(feed.definition_id);
         if (!definition || definition.state !== 'active') return { status: 404, body: { error: 'stream_disabled' } };
+        // Again here, right before the session: the API's check was a request ago, and a hand-over from the generation
+        // before comes with none (the last destination switched off meanwhile: Live was asked to send for nobody).
+        if (!(await store.outputs.canSend(definition.id))) return { status: 409, body: { error: 'feed_no_destination' } };
         const a = await worker.admitDefinition(definition);
         // Live asking twice at once: the one admitted first answers both.
         const same = a.error === 'duplicate_publisher' && [...worker.sessions.values()].find(s => s.feed && !s.ended && s.feed.live_stream_id === feed.live_stream_id && s.definitionId === feed.definition_id);
@@ -62,14 +80,23 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
                 sess.feed.ports[kind] = { ip: '127.0.0.1', port: p.port, rtcpPort: p.rtcpPort, transport: p.transport };
             }
         } catch (err) {
+            if (sess.ended) return ended(sess);
             await worker.endSessionRecord(sess, 'invalid_rtp_parameters');
             return { status: 400, body: { error: `the RTP parameters were refused: ${err.message}` } };
         }
+        // Ended while its transports were made (Live ended it, its last destination went off): the SFU made the
+        // session's router again for them, and nothing would close it; Live gets no ports of a session that is over.
+        if (sess.ended) return ended(sess);
         watch(sess);
         worker.startThumbnails(sess);
         log.log(`[webrtc] Live feed of stream ${feed.live_stream_id} → session ${sess.sessionId} (${kinds.join('+')})`);
         if (feed.handover) worker.safe(askLive(sess), 'ask Live for the feed');
         return { status: 201, body: answer(sess) };
+    }
+
+    function ended(sess) {
+        try { sfu.closeSession(sess.sessionId); } catch { /* gone */ }
+        return { status: 409, body: { error: 'feed_ended', reason: sess.endReason || null } };
     }
 
     /** Live on the first RTP; over when none came for mediaStallMs. */
@@ -92,54 +119,100 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         worker.timer(sess, check, FIRST_RTP_POLL_MS);
     }
 
-    /** Every heartbeat: a feed whose stream has no destination on any more stops (nothing is sent for nobody). */
+    /**
+     * Every heartbeat: a feed whose stream has nothing to send to any more stops (nothing is sent for nobody). The same
+     * rule as the API's admission and the coordinator's outputs (store.outputs.canSend).
+     */
     async function checkDestinations() {
         for (const sess of [...worker.sessions.values()]) {
             if (!sess.feed || sess.ended) continue;
-            const on = (await store.outputs.destinations(sess.definitionId)).some(d => d.enabled && !d.hold_reason);
-            if (!on) {
+            if (!(await store.outputs.canSend(sess.definitionId))) {
                 log.log(`[webrtc] Live feed ${sess.sessionId}: no destination is on; ending it`);
                 await worker.endSession(sess.sessionId, 'no_destination');
             }
         }
     }
 
-    /** A new generation asks Live to send the feed to its ports. */
+    /**
+     * A new generation asks Live to send the feed to its ports. The old generation's ports are closed by now, so a Live
+     * that did not answer, timed out or answered 5xx (or 401 once: a rotated token) is asked again while the session
+     * is open; a 4xx other than that is Live's no.
+     */
     async function askLive(sess) {
         if (!tokens) { log.warn(`[webrtc] Live feed ${sess.sessionId}: no OV_OAUTH_CLIENT_SECRET, cannot ask Live for it`); return false; }
         const url = `${config.liveFeed.liveUrl.replace(/\/+$/, '')}/internal/openre/feeds/${sess.feed.live_stream_id}`;
-        const res = await fetchImpl(url, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${await tokens.getToken()}` },
-            body: JSON.stringify(answer(sess)),
-            signal: AbortSignal.timeout(5000),
-        });
-        if (res.status === 401 && tokens.invalidate) tokens.invalidate();
-        if (!res.ok) log.warn(`[webrtc] Live feed ${sess.sessionId}: Live answered ${res.status} to the new ports`);
-        return res.ok;
+        for (let i = 0; i <= retryMs.length; i++) {
+            if (i) await pause(i - 1);
+            if (sess.ended) return false;
+            let res;
+            try {
+                res = await fetchImpl(url, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${await tokens.getToken()}` },
+                    body: JSON.stringify(answer(sess)),
+                    signal: AbortSignal.timeout(5000),
+                });
+            } catch (err) {
+                log.warn(`[webrtc] Live feed ${sess.sessionId}: asking Live for the new ports failed: ${err.message}`);
+                continue;
+            }
+            if (res.ok) return true;
+            log.warn(`[webrtc] Live feed ${sess.sessionId}: Live answered ${res.status} to the new ports`);
+            if (res.status === 401 && tokens.invalidate) { tokens.invalidate(); if (i === 0) continue; }
+            if (res.status < 500) return false;
+        }
+        return false;
     }
 
-    /** This generation drains: the newest one takes every feed (its session here ends first: one open per stream). */
-    async function handOver() {
+    /** The newer generation takes the feed: asked again while it did not answer or answered 5xx. → its status or 0. */
+    async function postToNext(port, feed) {
+        let status = 0;
+        for (let i = 0; i <= retryMs.length; i++) {
+            if (i) await pause(i - 1);
+            try {
+                const r = await fetchImpl(`http://127.0.0.1:${port}/feed`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...feed, handover: true }), signal: AbortSignal.timeout(5000) });
+                status = r.status;
+                if (status < 500) return status;
+            } catch (err) {
+                log.warn(`[webrtc] Live feed of stream ${feed.live_stream_id}: hand-over attempt ${i + 1} failed: ${err.message}`);
+            }
+        }
+        return status;
+    }
+
+    /**
+     * This generation drains: the newest one takes every feed (its session here ends first: one open per stream). With
+     * no newer generation (systemctl stop with nothing beside it) the feed stays here, as any session does through a
+     * drain, and the next heartbeat looks again; it ended at once before, and the restream stopped mid-broadcast.
+     */
+    function handOver() {
+        if (!handingOver) handingOver = handOverNow().finally(() => { handingOver = null; });
+        return handingOver;
+    }
+
+    async function handOverNow() {
         const me = worker.me();
+        const feeds = [...worker.sessions.values()].filter(s => s.feed && !s.ended);
+        if (!feeds.length) return;
         const next = await store.workers.newestReady('webrtc');
-        const port = next && me && next.id !== me.id && next.endpoints && next.endpoints.egressPort;
-        for (const sess of [...worker.sessions.values()]) {
-            if (!sess.feed || sess.ended) continue;
+        const port = next && me && next.id !== me.id && next.generation > me.generation && next.endpoints && next.endpoints.egressPort;
+        if (!port) { log.warn(`[webrtc] Live feed: no newer generation to hand ${feeds.length} feed(s) to yet; they stay here`); return; }
+        for (const sess of feeds) {
+            if (sess.ended) continue;
             const { ports, ...feed } = sess.feed;
             handing++;   // counted as active, so the drained generation does not exit before the new one has the feed
             try {
                 await worker.endSession(sess.sessionId, 'feed_handover');
-                if (!port) { log.warn(`[webrtc] Live feed ${sess.sessionId}: no newer generation to hand it to`); continue; }
-                const r = await fetchImpl(`http://127.0.0.1:${port}/feed`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...feed, handover: true }), signal: AbortSignal.timeout(5000) });
-                if (r.status >= 300) log.warn(`[webrtc] Live feed of stream ${feed.live_stream_id}: generation ${next.generation} answered ${r.status}`);
+                const status = await postToNext(port, feed);
+                if (status < 200 || status >= 300) log.error(`[webrtc] Live feed of stream ${feed.live_stream_id}: generation ${next.generation} did not take it (${status || 'no answer'})`);
             } catch (err) {
                 log.warn(`[webrtc] Live feed of stream ${feed.live_stream_id}: hand-over failed: ${err.message}`);
             } finally { handing--; }
         }
     }
 
-    return { take, checkDestinations, handOver, pending: () => handing };
+    const feedCount = () => [...worker.sessions.values()].filter(s => s.feed && !s.ended).length;
+    return { take, checkDestinations, handOver, pending: () => handing, feedCount };
 }
 
 module.exports = { createLiveFeeds };
