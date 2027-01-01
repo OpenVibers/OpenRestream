@@ -158,6 +158,10 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .nf-links a{display:inline-block;padding:9px 16px;border-radius:999px;border:1px solid var(--ore-line);background:var(--ore-panel);color:var(--ore-text);text-decoration:none;font-weight:600}
 .ore .nf-links a:hover,.ore .nf-links a:focus-visible{border-color:var(--ore-accent);outline:0}
 .ore form:has(input[name=record_to][value=videos]:checked) .ore-live-only{display:none}
+.ore .ore-crop-frame{position:relative;aspect-ratio:16/9;max-width:360px;margin:6px 0 0;border:1px solid var(--ore-line);border-radius:8px;background:var(--ore-field);overflow:hidden}
+.ore .ore-crop-frame span{--w:31.64%;position:absolute;top:0;bottom:0;width:var(--w);left:calc((100% - var(--w)) * var(--x,50) / 100);box-sizing:border-box;border:2px solid var(--ore-accent);border-radius:6px;background:color-mix(in srgb,var(--ore-accent) 20%,transparent)}
+.ore .ore-shape:has(input[value=square]:checked) .ore-crop-frame span{--w:56.25%}.ore .ore-shape:has(input[value=as_is]:checked) .ore-crop{display:none}
+.ore .ore-crop input[type=range]{display:block;width:100%;max-width:360px;min-height:44px;margin:0;accent-color:var(--ore-accent)}
 .ore .ovk-page-head h1{margin:0}.ore .ovk-page-lede{margin-left:56px}.ore .ovk-page-head a,.ore .ovk-btn,.ore .ovk-icon-btn{color:inherit;text-decoration:none}
 .ore .ovk-btn--primary{color:var(--on-accent-strong,#fff)}
 .ore-session-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:16px}

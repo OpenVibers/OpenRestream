@@ -114,6 +114,8 @@ function platformPicker(cur) {
 <div class="ore-options ore-tiles">${first.map(tile).join('')}</div>${groups}
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
 }
+const SHAPE_WORDS = { upright: 'upright 9:16', square: 'square 1:1' };
+const CROP_SCRIPT = "(function(){var f=document.currentScript.closest('form'),r=f&&f.querySelector('#dest-crop'),b=f&&f.querySelector('.ore-crop-frame');if(!r||!b)return;r.addEventListener('input',function(){b.style.setProperty('--x',r.value);});})();";
 const PICKER_SCRIPT = "(function(){var form=document.currentScript.closest('form'),f=form&&form.querySelector('.ore-picker');if(!f)return;var q=f.querySelector('#dest-find'),none=f.querySelector('#dest-find-none'),where=f.querySelector('#dest-key-where a'),lim=f.querySelector('#dest-limits');var url=form.querySelector('#dest-server'),box=form.querySelector('#dest-near'),sel=form.querySelector('#dest-region');"
     + "var all=[].slice.call(f.querySelectorAll('.ore-option'));function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
     + "var known={};all.forEach(function(l){JSON.parse(l.querySelector('input').dataset.servers).forEach(function(s){known[s[1]]=1;});});"
@@ -519,7 +521,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -572,6 +574,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
 <div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
 <label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
+${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
 <div><label for="dest-srt-pass">SRT passphrase ${x.id ? '(empty = keep)' : ''}</label><input type="password" id="dest-srt-pass" name="srt_passphrase" autocomplete="off" maxlength="79"></div></div>` })}
@@ -580,6 +583,21 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
 <p class="muted">An enabled destination needs its stream key. To save one without a key, untick enabled: it is kept as a draft and never starts.</p>
 <p class="muted">Recording and visibility on Twitch, YouTube and Kick follow your settings there: OpenRe.Stream sends the video and does not change them.</p>
 <button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button><script>${PICKER_SCRIPT}</script>`;
+    }
+
+    /**
+     * The picture this place gets (01-01, "the right version for each place"): as it is, upright or square, and for the
+     * two cut ones where the crop sits, moved once with the slider over a picture of the frame. As it is hides the
+     * slider (CSS only); the little script only moves the frame while the slider is dragged.
+     */
+    function shapeFields(x) {
+        const cur = SHAPE_WORDS[x.shape] ? x.shape : 'as_is';
+        const at = x.crop_x != null && Number.isInteger(Number(x.crop_x)) ? Number(x.crop_x) : 50;
+        const options = [['as_is', 'As it is', 'The picture you send, untouched.'], ['upright', 'Upright 9:16', 'For TikTok, Shorts and Reels.'], ['square', 'Square 1:1', 'For feeds that show squares.']];
+        return `<fieldset class="ore-choice ore-shape"><legend>Picture</legend><div class="ore-options">${options.map(([v, name, hint]) => `<label class="ore-option"><input type="radio" name="shape" value="${v}"${v === cur ? ' checked' : ''}><span><strong>${name}</strong><span class="muted">${hint}</span></span></label>`).join('')}</div>
+<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
+<input type="range" id="dest-crop" name="crop_x" min="0" max="100" step="1" value="${at}" aria-describedby="dest-crop-hint">
+<p class="muted" id="dest-crop-hint">Drag it over what matters, like your camera. Upright and square are encoded again on our server.</p></div></fieldset><script>${CROP_SCRIPT}</script>`;
     }
 
     /**
@@ -626,6 +644,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
             enabled: b.enabled === '1', auto_start: b.auto_start === '1',
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };
+        // A form from before shapes posts neither: the stored shape stays.
+        if (b.shape !== undefined) out.shape = b.shape;
+        if (b.crop_x !== undefined) out.crop_x = b.crop_x;
         if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
         else if (switched) out.channel_ref = '';
         // On edit an empty key keeps the stored one, and so does a key of only spaces (the form posts it as typed): it

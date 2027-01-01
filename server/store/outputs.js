@@ -16,6 +16,7 @@ const { createOutputDeliveries } = require('./output-deliveries');
 const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
@@ -73,6 +74,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             custom_audio_bitrate: d.custom_audio_bitrate,
             custom_fps: d.custom_fps,
             custom_encoder_preset: d.custom_encoder_preset,
+            shape: d.shape || 'as_is',
+            crop_x: d.crop_x == null ? null : Number(d.crop_x),
             hold_reason: d.hold_reason,
             consecutive_failures: d.consecutive_failures,
             cooldown_until: d.cooldown_until ? new Date(d.cooldown_until).toISOString() : null,
@@ -148,6 +151,14 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (input.custom_audio_bitrate !== undefined) f.custom_audio_bitrate = intIn(input.custom_audio_bitrate, 32, 512);
         if (input.custom_fps !== undefined) f.custom_fps = intIn(input.custom_fps, 15, 120);
         if (input.custom_encoder_preset !== undefined) f.custom_encoder_preset = ENCODER_PRESETS.includes(input.custom_encoder_preset) ? input.custom_encoder_preset : null;
+        if (input.shape !== undefined) {
+            if (!SHAPES.includes(input.shape)) throw new StoreError(400, 'openre.invalid_field', `shape must be one of ${SHAPES.join(', ')}`);
+            f.shape = input.shape;
+        }
+        if (input.crop_x !== undefined) {
+            f.crop_x = intIn(input.crop_x, 0, 100);
+            if (f.crop_x === null && input.crop_x !== null && input.crop_x !== '') throw new StoreError(400, 'openre.invalid_field', 'crop_x is where the crop sits, 0 (left) to 100 (right), or empty for the middle');
+        }
         return f;
     }
 
