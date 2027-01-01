@@ -1,7 +1,7 @@
 'use strict';
 /**
  * The chat relay with its drivers, one a platform (server/chat/relay.js). Twitch reads today; Kick and YouTube move
- * over from Live next; Twitch, Kick, Discord, YouTube and Telegram write (server/chat/writers.js). RobotStreamer is a destination for video only and never gets a chat driver.
+ * over from Live next; Twitch, Kick, Discord, YouTube and Telegram write (server/chat/writers.js).
  */
 const { createChatRelay } = require('./relay');
 const { createRelayOut } = require('./relay-out');

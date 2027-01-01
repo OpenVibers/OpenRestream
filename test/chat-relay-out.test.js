@@ -87,7 +87,7 @@ t('Twitch: the name alone, no other place named and no link; the real writer say
     await out.flush();
     assert.deepStrictEqual(tw.got.map((g) => g.text), ['alex: see you at 5.30', 'viewer: look [link] and [link] ok?'], 'OpenVibe\'s people first');
     assert.strictEqual(require('../server/chat/writers').createWriters({}).twitch.plain, true);
-    out.sync([{ ...TARGETS[0], destination_id: 'dst_rs', platform: 'robotstreamer' }]);
+    out.sync([{ ...TARGETS[0], destination_id: 'dst_no', platform: 'rumble' }]);
     assert.strictEqual(out.status().length, 0, 'a place whose chat is off in the list is never written to');
 });
 

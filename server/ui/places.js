@@ -38,13 +38,16 @@ const item = (p) => `<li data-find="${esc([p.name, p.id, ...p.aka].map(catalogue
 const list = (ps) => `<ul class="ore-place-list">${ps.map(item).join('')}</ul>`;
 
 // The same search as the picker: every word, folded, in the name, id or another spelling; the 18+ fold only once open.
+// A page opened with ?q= holds only what was found: the first other word fetches the whole list and searches that.
 const FIND_SCRIPT = "(function(){var q=document.getElementById('ovk-find-q'),box=document.getElementById('ore-where'),none=document.getElementById('ore-where-none');if(!q||!box)return;"
     + "function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
-    + "var all=[].slice.call(box.querySelectorAll('li[data-find]'));function find(){var w=q.value.split(/\\s+/).map(fold).filter(Boolean),n=0;"
+    + "var all,part=box.hasAttribute('data-asked'),asked=false;function take(){all=[].slice.call(box.querySelectorAll('li[data-find]'));}take();function find(){var w=q.value.split(/\\s+/).map(fold).filter(Boolean),n=0;"
     + "all.forEach(function(l){var a=l.closest('.ore-adult');var hit=w.every(function(x){return l.dataset.find.indexOf(x)>=0;})&&!(w.length&&a&&!a.open);l.hidden=!hit;if(hit)n++;});"
     + "[].forEach.call(box.querySelectorAll('[data-group]'),function(g){g.hidden=!g.querySelector('li:not([hidden])')&&!g.classList.contains('ore-adult');});"
     + "none.textContent=w.length?(n?n+(n===1?' place':' places')+' found':'No place by that name. Your own server takes any RTMP, RTMPS or SRT address.'):'';}"
-    + "q.addEventListener('input',find);box.addEventListener('toggle',find,true);find();})();";
+    + "function typed(){if(!part){find();return;}if(asked)return;asked=true;fetch(q.form.getAttribute('action'),{headers:{Accept:'text/html'}}).then(function(r){if(!r.ok)throw 0;return r.text();}).then(function(t){"
+    + "var d=new DOMParser().parseFromString(t,'text/html').getElementById('ore-where');if(!d)throw 0;box.replaceChildren.apply(box,[].slice.call(d.childNodes));part=false;take();find();}).catch(function(){asked=false;});}"
+    + "q.addEventListener('input',typed);box.addEventListener('toggle',function(){if(!part)find();},true);if(!part)find();})();";
 
 /** The list: the count, the search, the most used places first, then one part a region or kind, 18+ closed and last. */
 function indexPage({ q = '', baseUrl }) {
@@ -62,7 +65,7 @@ function indexPage({ q = '', baseUrl }) {
         lede: `${n} places take your stream from here, all at the same time. Pick one to see where its key is, its servers and what it allows.` })
         + kit.find({ action: PATH, name: 'q', value: query, label: 'Find a place', placeholder: 'Name or other spelling' })
         + `<p class="muted" id="ore-where-none" aria-live="polite">${found ? esc(found.length ? `${found.length} ${found.length === 1 ? 'place' : 'places'} found` : 'No place by that name. Your own server takes any RTMP, RTMPS or SRT address.') : ''}</p>`
-        + `<div id="ore-where">${found
+        + `<div id="ore-where"${found ? ' data-asked' : ''}>${found
             ? `<section data-group>${list(found)}</section><p><a href="${PATH}">All ${n} places</a></p>`
             : `<section data-group><h2>Most used</h2>${list(first)}</section>${groups}`}</div>`
         + `<p class="muted">Not here? Any other RTMP, RTMPS or SRT server works too: add it as your own server under <a href="/destinations">Destinations</a>.</p>`

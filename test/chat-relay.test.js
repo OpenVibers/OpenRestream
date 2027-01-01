@@ -188,7 +188,7 @@ t('one destination is read for its newest live session only; a platform without 
         drivers: { twitch: { connect: (room) => { connects.push(room); return { close() {} }; } } },
     });
     const base = { stream_id: 'std_x', destination_id: 'dst_1', platform: 'twitch', room: 'a' };
-    relay.sync([{ ...base, session_id: 'ses_1' }, { ...base, session_id: 'ses_2' }, { ...base, destination_id: 'dst_2', platform: 'robotstreamer', session_id: 'ses_2' }]);
+    relay.sync([{ ...base, session_id: 'ses_1' }, { ...base, session_id: 'ses_2' }, { ...base, destination_id: 'dst_2', platform: 'rumble', session_id: 'ses_2' }]);
     assert.deepStrictEqual(relay.status().map((s) => `${s.session_id}:${s.destination_id}`), ['ses_2:dst_1']);
     assert.deepStrictEqual(connects, ['a']);
     relay.stopAll();
