@@ -93,7 +93,7 @@ const { createModeration, createModerators, PLATFORMS: MODERATED } = require('..
 const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
 const { createChatQueue, FRESH_MS } = require('../chat/queue');
 const { CHAT_PLATFORMS, WRITES } = require('../chat');
-const { placeName, connectLine } = require('../chat/relay-out');
+const { placeName, connectLine, ACCOUNT_ROOMS } = require('../chat/relay-out');
 
 const SSE_NAMES = { 'openre.chat.message': 'line', 'openre.chat.deleted': 'deleted', 'openre.chat.status': 'status' };
 const SSE_PER_CALLER = 5;
@@ -799,7 +799,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const dests = (await store.outputs.destinations(d.id)).filter((x) => CHAT_PLATFORMS.includes(x.platform) && (!to || to.includes(x.platform)));
         const place = (x) => ({ platform: x.platform, destination_id: x.id });
         const why = (x) => (!WRITES.includes(x.platform) ? `OpenVibe cannot write in ${placeName(x.platform)} chat yet.`
-            : !x.enabled ? 'This destination is off.' : !x.channel_ref ? 'No channel: add the channel name to this destination.'
+            // Twitch, Kick and YouTube with no channel write in the owner's connected account's (the relay says if none).
+            : !x.enabled ? 'This destination is off.' : !x.channel_ref && !ACCOUNT_ROOMS.has(x.platform) ? 'No channel: add the channel name to this destination.'
                 : !x.chat_write ? 'Writing is off for this destination: switch it on in the stream\'s chat settings.' : null);
         const writable = dests.filter((x) => !why(x));
         let answers = [];

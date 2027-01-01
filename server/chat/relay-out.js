@@ -281,7 +281,19 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     async function say({ stream_id: streamId, text, as, to = null }) {
         // An app's line goes only where chat_write is on (a destination listed for OpenVibe's own lines alone takes none).
         const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && d.target.chat_write !== false && (!to || to.includes(d.target.platform)));
-        return await Promise.all(list.map((d) => sayOne(d, oneLine(text), as)));
+        // One channel gets the line once (two destinations can name, or take from the account, the same channel): the
+        // others answer with that one copy.
+        const first = new Map();
+        const once = list.map((d) => {
+            if (!d.target.room) return { d, p: sayOne(d, oneLine(text), as) };
+            const k = channelKey(d.target);
+            if (first.has(k)) return { d, same: first.get(k) };
+            const p = sayOne(d, oneLine(text), as);
+            first.set(k, p);
+            return { d, p };
+        });
+        return await Promise.all(once.map(async ({ d, p, same }) => (p ? await p
+            : { ...(await same), platform: d.target.platform, destination_id: d.target.destination_id })));
     }
 
     async function sayOne(d, body, as) {
@@ -416,4 +428,4 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     };
 }
 
-module.exports = { createRelayOut, render, gather, placeName, connectLine };
+module.exports = { createRelayOut, render, gather, placeName, connectLine, ACCOUNT_ROOMS };

@@ -6,7 +6,7 @@
 // still needs chat_write; one channel gets a line once; no account with the chat right, nothing written and one plain
 // line says which to connect. The real schema (PGlite), the real accounts store, fakes of the platforms' writers.
 const assert = require('assert');
-const { bootApi, runtime, request, userToken, manualClock, suite, tmpDir, OWNER, silent } = require('./helpers');
+const { bootApi, runtime, request, userToken, manualClock, suite, tmpDir, waitFor, OWNER, silent } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { createChat } = require('../server/chat');
 const { createRelayOut, connectLine, gather } = require('../server/chat/relay-out');
@@ -158,6 +158,25 @@ t('the writer\'s picture is kept (https only) and never becomes a link in the te
     // A writer that takes a name and picture for each line (Discord's webhooks) gets it; the text has no link.
     const one = gather([clearedLine({ ...base, writer: { name: 'alex', picture: 'https://cdn.openvibe.network/a.png' } })], { max: 500, names: true, links: true });
     assert.deepStrictEqual(one, { text: 'hi', used: 1, as: { name: 'alex · OpenVibe', picture: 'https://cdn.openvibe.network/a.png' } });
+});
+
+t("an app's line where the room is the account's: written there, once a channel, and the answer says so", async () => {
+    await live();
+    // Twitch's first destination writes now, and still names no channel: its room is the connected account's, the same
+    // channel as the destination named by hand.
+    await f.rt.store.outputs.updateDestination(f.twitch.id, { chat_write: true });
+    await f.coordinator.tick();
+    f.w.twitch.got.length = 0;
+    const answer = request(f.api.base, 'POST', `/api/v1/streams/${f.stream}/chat`, { token: owner, body: { text: 'brb', to: ['twitch'] } });
+    await waitFor(async () => (await f.rt.db.prepare("SELECT 1 FROM chat_out WHERE kind = 'say' AND taken_at IS NULL").get()), { what: 'the queued line', timeoutMs: 2500 });
+    await tick();
+    const r = await answer;
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(f.w.twitch.got.map((g) => [g.room.toLowerCase(), g.text]), [['alex_live', 'brb']], 'one channel: the line once');
+    const by = Object.fromEntries(r.body.platforms.map((p) => [p.destination_id, p]));
+    assert.strictEqual(by[f.twitch.id].why === 'No channel: add the channel name to this destination.', false, 'the account gives the room');
+    assert.deepStrictEqual([by[f.twitch.id].sent, by[f.twitch2.id].sent], [true, true], 'both destinations show the channel where it was written');
+    assert.strictEqual(by[f.twitch.id].id, by[f.twitch2.id].id, 'the one copy');
 });
 
 t('the end', async () => {
