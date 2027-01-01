@@ -47,6 +47,14 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         pruneLogs: db.prepare(`DELETE FROM output_logs WHERE id IN (SELECT id FROM output_logs WHERE destination_id = ? AND
             (output_id IS NOT DISTINCT FROM ? OR output_id = ?) ORDER BY id DESC LIMIT ALL OFFSET ?)`),
         logsOfOutput: db.prepare('SELECT level, message, at FROM output_logs WHERE output_id = ? ORDER BY id DESC LIMIT ?'),
+        // What the chat relay reads: each enabled destination with a channel and chat_read on, of a live session.
+        chatTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
+            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
+            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
+        // Where one chat everywhere writes: each enabled destination with a channel and chat_write on, of a live session.
+        chatWriteTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room
+            FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id
+            WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_write = 1 AND d.channel_ref IS NOT NULL ORDER BY s.id, d.id`),
         logsOfDest: db.prepare('SELECT output_id, level, message, at FROM output_logs WHERE destination_id = ? ORDER BY id DESC LIMIT ?'),
     };
 
@@ -68,6 +76,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
             auto_start: Boolean(d.auto_start),
+            chat_read: Boolean(d.chat_read),
+            chat_write: Boolean(d.chat_write),
             quality_preset: d.quality_preset,
             custom_video_bitrate: d.custom_video_bitrate,
             custom_audio_bitrate: d.custom_audio_bitrate,
@@ -140,6 +150,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (input.srt_latency_ms !== undefined) f.srt_latency_ms = intIn(input.srt_latency_ms, 20, 8000);
         if (input.enabled !== undefined) f.enabled = input.enabled ? 1 : 0;
         if (input.auto_start !== undefined) f.auto_start = input.auto_start ? 1 : 0;
+        // Reading the channel's chat is the owner's choice, off until they switch it on (server/chat/relay.js).
+        if (input.chat_read !== undefined) f.chat_read = input.chat_read === true || input.chat_read === 'on' || input.chat_read === 1 ? 1 : 0;
+        // Writing other platforms' lines into it too (one chat everywhere), also off until the owner says so.
+        if (input.chat_write !== undefined) f.chat_write = input.chat_write === true || input.chat_write === 'on' || input.chat_write === 1 ? 1 : 0;
         if (input.quality_preset !== undefined) {
             if (!QUALITY_PRESETS.includes(input.quality_preset)) throw new StoreError(400, 'openre.invalid_field', `quality_preset must be one of ${QUALITY_PRESETS.join(', ')}`);
             f.quality_preset = input.quality_preset;
@@ -361,6 +375,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         getDestination: async (id) => (isId('destination', id) ? publicDest(await q.getDest.get(id)) : null),
         destinationRow: async (id) => await q.getDest.get(id),
         destinations: async (definitionId) => (await q.destsOf.all(definitionId)).map(publicDest),
+        chatTargets: async () => await q.chatTargets.all(),
+        chatWriteTargets: async () => await q.chatWriteTargets.all(),
         createDestination,
         updateDestination,
         deleteDestination,

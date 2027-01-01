@@ -1,0 +1,163 @@
+'use strict';
+/**
+ * The chat of outside platforms (design "One system for every outside platform", step ORRELAY): one driver a
+ * platform, one bridge a (live session, destination), every line out to OpenVibe.Events. Moved from OpenVibe.Live
+ * server/integrations/chat-relay-service.js (00cd997f), which keeps running until it is switched off there.
+ *
+ * A driver is { connect(room, on) -> { close() } } and calls
+ *   on.open()                  joined the room; the backoff starts again from the base
+ *   on.line(line)              { id, text, writer: { id, login, name, color, picture, badges, owner }, emotes,
+ *                              reply_to, born_at }
+ *   on.deleted(what)           { ids } one or more lines, { writer_id, writer_login } one person, { all: true }
+ *   on.closed(error)           the connection went away (error in plain words); the relay reconnects, Live's
+ *                              backoff: base, ×1.5 a failure, at most the max
+ * The relay runs in the session coordinator while it holds the lease, so one process reads each chat, and a
+ * destination is read for its newest live session only (Live's relay could hold two bridges for one channel and
+ * doubled every line). Lines are never logged; a bridge keeps counts and the last error only.
+ *
+ * Events (source openre, visibility internal: OpenVibe.Chat decides what is shown and what may go out):
+ *   openre.chat.message   one line                          subject chat_line "<platform>:<platform's id>"
+ *   openre.chat.deleted   the platform took lines away      subject destination
+ *   openre.chat.status    connected | reconnecting | stopped, with the error in plain words   subject destination
+ */
+const { TYPES } = require('../events');
+
+const TEXT_MAX = 500;
+const LIST_MAX = 100;
+const str = (v, max) => (typeof v === 'string' && v ? v.slice(0, max) : null);
+
+/** A driver's line as the event carries it: bounded strings and lists, a born_at in ISO. Null when it has no text. */
+function cleanLine(l, at) {
+    const text = str(l && l.text, TEXT_MAX);
+    if (!text || !str(l.id, 100)) return null;
+    const w = l.writer || {};
+    const born = Number(l.born_at);
+    return {
+        id: str(l.id, 100),
+        text,
+        writer: {
+            id: str(w.id, 100), login: str(w.login, 100), name: str(w.name, 100) || str(w.login, 100) || 'someone',
+            color: str(w.color, 20), picture: str(w.picture, 500), owner: w.owner === true,
+            badges: (Array.isArray(w.badges) ? w.badges : []).slice(0, 20).map((b) => ({ id: str(b && b.id, 40), version: str(b && b.version, 40) })).filter((b) => b.id),
+        },
+        emotes: (Array.isArray(l.emotes) ? l.emotes : []).slice(0, LIST_MAX)
+            .map((e) => ({ id: str(e && e.id, 100), name: str(e && e.name, 100), start: e && e.start, end: e && e.end }))
+            .filter((e) => e.id && Number.isInteger(e.start) && Number.isInteger(e.end)),
+        reply_to: str(l.reply_to, 100),
+        born_at: new Date(Number.isFinite(born) && born > 0 ? born : at).toISOString(),
+    };
+}
+
+function createChatRelay({ config, events, drivers = {}, out = null, clock = { now: () => Date.now() }, log = console }) {
+    const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
+    const bridges = new Map(); // "<session id>:<destination id>" -> bridge
+    const now = () => clock.now();
+    const writing = new Set();
+
+    // One chain a bridge: its events are written in the order the platform sent them.
+    function emit(b, type, subject, payload, priority = 'low') {
+        const t = b.target;
+        b.chain = b.chain.then(() => events.enqueue({
+            event_type: type, actor: { type: 'service', id: 'openre' }, subject, visibility: 'internal', priority,
+            payload: { session_id: t.session_id, stream_id: t.stream_id, destination_id: t.destination_id, platform: t.platform, room: t.room, ...payload },
+        })).catch((err) => log.warn(`[chat] ${t.platform} ${t.destination_id}: event not written (${err && err.message})`));
+        const p = b.chain;
+        writing.add(p);
+        p.finally(() => writing.delete(p));
+    }
+
+    function setState(b, state, why = null) {
+        const error = str(why, 300);
+        if (b.state === state && b.error === error) return;
+        b.state = state;
+        b.error = error;
+        if (error) b.lastError = { text: error, at: now() };
+        emit(b, TYPES.chatStatus, { type: 'destination', id: b.target.destination_id }, { state, error }, state === 'reconnecting' ? 'important' : 'low');
+    }
+
+    function onLine(b, raw) {
+        const t = now();
+        if (t - b.window.start >= 60000) b.window = { start: t, n: 0 };
+        if (b.window.n >= maxLinesPerMinute) { b.heldBack++; return; }
+        const line = cleanLine(raw, t);
+        if (!line) return;
+        b.window.n++;
+        // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
+        const echo = Boolean(out && out.isEcho(b.target, line));
+        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
+    }
+
+    function onDeleted(b, d) {
+        const ids = Array.isArray(d && d.ids) ? d.ids.map((x) => str(x, 100)).filter(Boolean).slice(0, LIST_MAX) : [];
+        const what = d && d.all === true ? { all: true } : ids.length ? { ids } : (d && (d.writer_id || d.writer_login))
+            ? { writer: { id: str(d.writer_id, 100), login: str(d.writer_login, 100) } } : null;
+        if (out && ids.length) out.deleted(ids.map((id) => `${b.target.platform}:${id}`));
+        if (what) emit(b, TYPES.chatDeleted, { type: 'destination', id: b.target.destination_id }, { ids: [], writer: null, all: false, ...what }, 'important');
+    }
+
+    function connect(b) {
+        if (b.stopped) return;
+        const conn = {};
+        b.conn = conn;
+        const mine = () => !b.stopped && b.conn === conn;
+        const closed = (error) => {
+            if (!mine()) return;
+            b.conn = null;
+            b.handle = null;
+            setState(b, 'reconnecting', error || 'The chat connection closed.');
+            const wait = b.delay;
+            b.delay = Math.min(Math.round(b.delay * 1.5), reconnectMaxMs);
+            b.timer = setTimeout(() => connect(b), wait);
+            if (b.timer.unref) b.timer.unref();
+        };
+        try {
+            b.handle = drivers[b.target.platform].connect(b.target.room, {
+                open: () => { if (mine()) { b.delay = reconnectBaseMs; setState(b, 'connected'); } },
+                line: (l) => { if (mine()) onLine(b, l); },
+                deleted: (d) => { if (mine()) onDeleted(b, d); },
+                closed,
+            });
+        } catch (err) {
+            closed(`Could not open the chat (${err && err.message}).`);
+        }
+    }
+
+    function stop(key) {
+        const b = bridges.get(key);
+        if (!b) return;
+        bridges.delete(key);
+        b.stopped = true;
+        clearTimeout(b.timer);
+        try { if (b.handle) b.handle.close(); } catch { /* already gone */ }
+        setState(b, 'stopped');
+    }
+
+    /** Read exactly these targets ({ session_id, stream_id, destination_id, platform, room }, oldest session first). */
+    function sync(targets) {
+        const byDest = new Map();
+        for (const t of targets) if (drivers[t.platform] && t.room) byDest.set(t.destination_id, t);
+        const want = new Map([...byDest.values()].map((t) => [`${t.session_id}:${t.destination_id}`, t]));
+        for (const [key, b] of bridges) if (!want.has(key) || want.get(key).room !== b.target.room) stop(key);
+        for (const [key, target] of want) {
+            if (bridges.has(key)) continue;
+            const b = { target, state: null, error: null, lastError: null, delay: reconnectBaseMs, window: { start: now(), n: 0 },
+                heldBack: 0, chain: Promise.resolve(), stopped: false, conn: null, handle: null, timer: null };
+            bridges.set(key, b);
+            connect(b);
+        }
+    }
+
+    return {
+        out,
+        sync,
+        stopAll: () => { for (const key of [...bridges.keys()]) stop(key); },
+        /** Every event asked for so far is written (tests, shutdown). */
+        flush: async () => { while (writing.size) await Promise.all([...writing]); },
+        status: () => [...bridges.values()].map((b) => ({
+            ...b.target, state: b.state, error: b.error, last_error: b.lastError && { text: b.lastError.text, at: new Date(b.lastError.at).toISOString() },
+            lines_this_minute: now() - b.window.start < 60000 ? b.window.n : 0, held_back: b.heldBack,
+        })),
+    };
+}
+
+module.exports = { createChatRelay, cleanLine };

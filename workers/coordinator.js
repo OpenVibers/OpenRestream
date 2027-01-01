@@ -32,9 +32,11 @@ if (require.main === module) {
         // A Live-linked stream's recordings are filed under the channel's owner (server/live-link.js ensureUserRef).
         const liveLink = require('../server/live-link').createLiveLink({ store: rt.store, config });
         rt.store.recordings.setLiveUser((d) => liveLink.ensureUserRef(d));
-        const coordinator = createCoordinator({ rt, media, lineage });
+        // The chat of outside platforms (OPENRE_CHAT_RELAY, off until Live's own relay is off for the same channels).
+        const chat = config.chat.enabled ? require('../server/chat').createChat({ rt }) : null;
+        const coordinator = createCoordinator({ rt, media, lineage, chat });
         coordinator.start();
-        console.log(`[coordinator] running (events relay ${rt.events.configured ? 'on' : 'off: EVENTS_URL/OV_OAUTH_CLIENT_SECRET not set'}, recordings ${media.configured ? `on → ${config.media.url} app ${config.media.appId}` : 'off'}, Live lineage ${lineage.enabled ? 'on' : 'off'})`);
+        console.log(`[coordinator] running (events relay ${rt.events.configured ? 'on' : 'off: EVENTS_URL/OV_OAUTH_CLIENT_SECRET not set'}, recordings ${media.configured ? `on → ${config.media.url} app ${config.media.appId}` : 'off'}, Live lineage ${lineage.enabled ? 'on' : 'off'}, chat relay ${chat ? 'on' : 'off'})`);
         // prune is async: a bare call would reject unhandled (Node ends the coordinator) instead of being caught.
         const prune = setInterval(() => pruneOutbox(rt.events.outbox, console), 6 * 60 * 60 * 1000);
         prune.unref();

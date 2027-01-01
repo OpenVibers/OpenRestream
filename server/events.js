@@ -17,6 +17,9 @@
  *   openre.recording.requested  Media accepted a recording request        subject recording
  *   openre.recording.failed     a recording could not be started          subject recording
  *   openre.key.rotated          an ingest key was rotated                 subject stream
+ *   openre.chat.message         a line of an outside platform's chat      subject chat_line (server/chat/relay.js)
+ *   openre.chat.deleted         the platform took chat lines away         subject destination
+ *   openre.chat.status          a chat connected, reconnects or stopped   subject destination
  * Payloads never carry an ingest key or a destination key.
  */
 const { createClient } = require('openvibe-sdk/core');
@@ -33,6 +36,9 @@ const TYPES = Object.freeze({
     recordingRequested: 'openre.recording.requested',
     recordingFailed: 'openre.recording.failed',
     keyRotated: 'openre.key.rotated',
+    chatMessage: 'openre.chat.message',
+    chatDeleted: 'openre.chat.deleted',
+    chatStatus: 'openre.chat.status',
 });
 
 /**
