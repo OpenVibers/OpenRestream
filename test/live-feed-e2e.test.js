@@ -73,16 +73,19 @@ t('Live announces the stream and its plane sends plain RTP: the session goes liv
     await waitFor(async () => (await request(api.base, 'GET', `/api/v1/sessions/${feed.session_id}`, as)).body.session.state === 'live', { what: 'the feed live', timeoutMs: 10000 });
     const port = webrtc.endpoints().egressPort;
     const described = await (await fetch(`http://127.0.0.1:${port}/rtp/${feed.session_id}/describe`)).json();
-    assert.match(described.video.mimeType, /VP8/i, 'the egress carries what Live sent');
-    assert.match(described.audio.mimeType, /opus/i);
+    assert.match(described.video.codec, /VP8/i, 'the egress carries what Live sent');
+    assert.match(described.audio.codec, /opus/i);
 });
+
+// A destination that does not answer: 'error' while it is tried again with growing pauses, 'failed' once that is given up.
+const down = (o) => ['error', 'failed'].includes(o.state) && !o.ever_live;
 
 t('outputs work as for any session: the fake destination goes live, the dead one fails, the feed stays live', async () => {
     const outputs = await waitFor(async () => {
         const o = (await request(api.base, 'GET', `/api/v1/sessions/${feed.session_id}/outputs`, as)).body.outputs || [];
-        return o.length === 2 && o.some(x => x.state === 'live') && o.some(x => x.state === 'failed') ? o : null;
+        return o.length === 2 && o.some(x => x.state === 'live') && o.some(down) ? o : null;
     }, { what: 'outputs live + failed', timeoutMs: 45000 });
-    assert.ok(outputs.find(o => o.state === 'failed').last_error);
+    assert.ok(outputs.find(down).last_error);
     assert.strictEqual((await request(api.base, 'GET', `/api/v1/sessions/${feed.session_id}`, as)).body.session.state, 'live');
     assert.strictEqual(sink.exitCode, null, 'the destination is still receiving');
 });

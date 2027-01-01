@@ -3,7 +3,6 @@
 -- (TikTok, Shorts, Reels) or square, cut from the one feed where the streamer placed the crop (crop_x: 0 the left
 -- edge, 100 the right, null the middle). The store checks the values, not a constraint, so a later shape only adds.
 -- Rows before this keep 'as_is', and an older worker that does not read the columns sends them as it always did.
--- Numbered 0013: open pull requests hold 0010 to 0012.
 ALTER TABLE destinations ADD COLUMN IF NOT EXISTS shape text COLLATE "C" NOT NULL DEFAULT 'as_is';
 ALTER TABLE destinations ADD COLUMN IF NOT EXISTS crop_x bigint;
 
