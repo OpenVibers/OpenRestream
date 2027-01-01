@@ -172,13 +172,21 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
      * RobotStreamer: the robot id and token are checked once, when either is new (or the destination becomes one);
      * a refusal saves nothing and says why in plain words. A robot saved without a token is a draft, never checked.
      */
-    async function checkRobot(f, input, d = null) {
+    async function checkRobot(f, input, d = null, owner = null) {
+        // A switch into or out of RobotStreamer takes a new key: the stored one is the other platform's, and a Twitch key
+        // must not be posted to RobotStreamer on save, nor a RobotStreamer token (an account's) handed to an RTMP server.
+        if (d && f.platform && f.platform !== d.platform && (f.platform === RS || d.platform === RS) && d.stream_key_enc && !('stream_key_enc' in f)) {
+            throw new StoreError(400, 'openre.stream_key_needed', f.platform === RS
+                ? 'Paste your RobotStreamer token: the key of the other platform is not sent to RobotStreamer.'
+                : 'Paste this platform\'s stream key: your RobotStreamer token is not sent anywhere else.');
+        }
         if ((f.platform || (d && d.platform)) !== RS) { if (d && d.checked_at) f.checked_at = null; return; }
         const robotId = f.channel_ref || (d && d.channel_ref);
         const token = 'stream_key_enc' in f ? (f.stream_key_enc ? String(input.stream_key).trim() : null) : d && box.open(d.stream_key_enc);
         if (!token) { f.checked_at = null; return; }
         if (d && d.platform === RS && d.checked_at && !('stream_key_enc' in f) && robotId === d.channel_ref) return;
-        try { await robotstreamer.check({ robotId, token }); } catch (err) {
+        if (!owner && d) owner = ((await definitions.get(d.definition_id)) || {}).owner_subject;
+        try { await robotstreamer.check({ robotId, token, owner }); } catch (err) {
             if (err instanceof RobotStreamerRefusal) throw new StoreError(err.status, err.status === 503 ? 'openre.robotstreamer_unavailable' : 'openre.robotstreamer_refused', err.message);
             throw err;
         }
@@ -188,14 +196,23 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     async function createDestination(definitionId, input, { hold_reason = null } = {}) {
         const def = await definitions.get(definitionId);
         if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
+        const full = async () => (await q.countOf.get(definitionId)).n >= config.outputs.maxPerStream;
+        const tooMany = () => new StoreError(409, 'openre.too_many_destinations', `at most ${config.outputs.maxPerStream} destinations per stream`);
+        // Refused before RobotStreamer is asked (no token leaves for a save that cannot land), and again after it answered.
+        if (await full()) throw tooMany();
         const f = destFields(input, { creating: true });
-        await checkRobot(f, input);
-        if ((await q.countOf.get(definitionId)).n >= config.outputs.maxPerStream) throw new StoreError(409, 'openre.too_many_destinations', `at most ${config.outputs.maxPerStream} destinations per stream`);
+        await checkRobot(f, input, null, def.owner_subject);
         const id = newId('destination', now());
         const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
         if (hold_reason) row.enabled = 0;
         const cols = Object.keys(row);
-        await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
+        // The stream may have been deleted while RobotStreamer was asked: read it again in the transaction that inserts.
+        await db.tx(async () => {
+            const still = await db.prepare('SELECT state FROM stream_definitions WHERE id = ?').get(definitionId);
+            if (!still || still.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
+            if (await full()) throw tooMany();
+            await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
+        });
         return publicDest(await q.getDest.get(id));
     }
 

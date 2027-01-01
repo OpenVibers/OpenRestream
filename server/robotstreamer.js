@@ -10,14 +10,17 @@
  *
  * Only the answer's yes or no is used: the page's chat and control addresses, viewers, names and the account's
  * settings are read for nothing and kept nowhere. No chat socket is ever opened. Both calls share one bucket of 30 a
- * minute for every person (Live's rs-outbound-cap), so a busy hour cannot pound robotstreamer.com. The token goes in
- * the request body only (RobotStreamer's own way), never in a log line or an error; errors are plain words of ours,
+ * minute for every person (Live's rs-outbound-cap), so a busy hour cannot pound robotstreamer.com, and one owner (the
+ * stream's owner_subject) has at most 10 of them, so one account cannot use the minute up for everyone. The token goes
+ * in the request body only (RobotStreamer's own way), never in a log line or an error; errors are plain words of ours,
  * never RobotStreamer's text. A test names a fake RobotStreamer on 127.0.0.1 (config.outputs.robotstreamerApi); under
  * NODE_ENV=test any other address is refused before anything is sent.
  */
 const PAGE = 'https://robotstreamer.com';
 const WINDOW_MS = 60 * 1000;
 const MAX_CALLS = 30;
+// One owner's share of the minute's calls, so one account's saves cannot leave every other account "busy".
+const MAX_CALLS_EACH = 10;
 const ROBOT_ID_RE = /^[1-9]\d{0,11}$/;
 
 const SAID = {
@@ -38,13 +41,21 @@ const accepted = (a) => a != null && typeof a === 'object' && !Array.isArray(a)
 function createRobotStreamer({ config, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
     const origin = new URL(config.outputs.robotstreamerApi);
     const calls = [];
+    const callsOf = new Map();
 
-    async function post(path, body) {
+    async function post(path, body, owner) {
         if (config.nodeEnv === 'test' && origin.hostname !== '127.0.0.1') throw new Error('tests reach only a fake RobotStreamer on 127.0.0.1');
         const t = now();
         while (calls.length && t - calls[0] >= WINDOW_MS) calls.shift();
-        if (calls.length >= MAX_CALLS) throw new RobotStreamerRefusal('busy', 503);
+        for (const [who, list] of callsOf) {
+            while (list.length && t - list[0] >= WINDOW_MS) list.shift();
+            if (!list.length) callsOf.delete(who);
+        }
+        const mine = callsOf.get(owner) || [];
+        if (calls.length >= MAX_CALLS || mine.length >= MAX_CALLS_EACH) throw new RobotStreamerRefusal('busy', 503);
         calls.push(t);
+        mine.push(t);
+        callsOf.set(owner, mine);
         let res;
         try {
             res = await fetchImpl(new URL(path, origin), {
@@ -58,13 +69,13 @@ function createRobotStreamer({ config, fetchImpl = globalThis.fetch, now = () =>
     }
 
     /** Resolves when RobotStreamer accepts the robot id and token as one account's; throws a RobotStreamerRefusal. */
-    async function check({ robotId, token }) {
+    async function check({ robotId, token, owner = '' }) {
         const id = String(robotId || '');
         if (!ROBOT_ID_RE.test(id) || !token) throw new RobotStreamerRefusal('refused', 400);
-        const page = await post('/v1/robot_page_load', { token, robot_id: id, referrer: `${PAGE}/robot/${id}` });
-        const owner = accepted(page) && page.title_data && typeof page.title_data.owner_name === 'string' ? page.title_data.owner_name.trim() : '';
-        if (!owner) throw new RobotStreamerRefusal('refused', 400);
-        const settings = await post('/v1/get_user_settings', { user_name: owner, token });
+        const page = await post('/v1/robot_page_load', { token, robot_id: id, referrer: `${PAGE}/robot/${id}` }, owner);
+        const name = accepted(page) && page.title_data && typeof page.title_data.owner_name === 'string' ? page.title_data.owner_name.trim() : '';
+        if (!name) throw new RobotStreamerRefusal('refused', 400);
+        const settings = await post('/v1/get_user_settings', { user_name: name, token }, owner);
         if (!accepted(settings) || !Array.isArray(settings.robots)) throw new RobotStreamerRefusal('refused', 400);
         const listed = settings.robots.some((r) => {
             let robot = r;
@@ -80,4 +91,4 @@ function createRobotStreamer({ config, fetchImpl = globalThis.fetch, now = () =>
 /** The robot's own page, which the destination shows as its address (never a media target). */
 const robotPage = (robotId) => `${PAGE}/robot/${robotId}`;
 
-module.exports = { createRobotStreamer, RobotStreamerRefusal, robotPage, ROBOT_ID_RE, SAID, MAX_CALLS };
+module.exports = { createRobotStreamer, RobotStreamerRefusal, robotPage, ROBOT_ID_RE, SAID, MAX_CALLS, MAX_CALLS_EACH };

@@ -5,9 +5,9 @@
 const assert = require('assert');
 const http = require('http');
 const net = require('net');
-const { bootApi, request, userToken, suite, OWNER } = require('./helpers');
+const { bootApi, request, userToken, suite, OWNER, OTHER } = require('./helpers');
 const { csrfFor } = require('../server/ui/routes');
-const { createRobotStreamer, SAID, MAX_CALLS } = require('../server/robotstreamer');
+const { createRobotStreamer, SAID, MAX_CALLS, MAX_CALLS_EACH } = require('../server/robotstreamer');
 
 const t = suite('robotstreamer-destination');
 const token = userToken({ subjectId: OWNER });
@@ -141,8 +141,8 @@ t('the check: a shared cap of 30 calls a minute; a test reaches only 127.0.0.1; 
     const fetchImpl = async (url) => { fetched++; return new Response(JSON.stringify(answers[new URL(url).pathname])); };
     const config = { nodeEnv: 'test', outputs: { robotstreamerApi: 'http://127.0.0.1:9' } };
     const rs = createRobotStreamer({ config, fetchImpl, now: () => now });
-    for (let i = 0; i < MAX_CALLS / 2; i++) await rs.check({ robotId: '7', token: 'tok' });
-    await assert.rejects(rs.check({ robotId: '7', token: 'tok' }), { message: SAID.busy });
+    for (let i = 0; i < MAX_CALLS / 2; i++) await rs.check({ robotId: '7', token: 'tok', owner: `usr_${i % 5}` });
+    await assert.rejects(rs.check({ robotId: '7', token: 'tok', owner: 'usr_new' }), { message: SAID.busy });
     assert.strictEqual(fetched, MAX_CALLS, 'the busy answer sends nothing');
     now += 60000;
     await rs.check({ robotId: '7', token: 'tok' });
@@ -155,6 +155,66 @@ t('the check: a shared cap of 30 calls a minute; a test reaches only 127.0.0.1; 
     const echo = createRobotStreamer({ config, fetchImpl: async () => new Response('token tok-secret-1 refused', { status: 500 }) });
     await assert.rejects(echo.check({ robotId: '7', token: 'tok-secret-1' }), (err) => err.message === SAID.down && !String(err.stack).includes('tok-secret-1'));
     await assert.rejects(echo.check({ robotId: 'robotstreamer.com/robot/7', token: 'x' }), { message: SAID.refused }, 'a robot id is a number');
+});
+
+t('a switch, a full stream, a deleted stream and another account: RobotStreamer is asked only for a save that can land', async () => {
+    const rs = await fakeRobotStreamer();
+    const api = await bootApi({ env: { OPENRE_ROBOTSTREAMER: '1', OPENRE_ROBOTSTREAMER_API: rs.origin, OPENRE_MAX_DESTINATIONS: '2' } });
+    try {
+        const out = api.rt.store.outputs;
+        const robot = { platform: 'robotstreamer', channel_ref: '6980', stream_key: RS_TOKEN };
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+
+        // A Twitch destination switched to RobotStreamer with no new key: its Twitch key is never posted to RobotStreamer.
+        const tw = await out.createDestination(def.id, { platform: 'twitch', server_url: 'rtmp://live.twitch.tv/app', stream_key: 'live_twitch_secret_key' });
+        await assert.rejects(out.updateDestination(tw.id, { platform: 'robotstreamer', channel_ref: '6980' }), { code: 'openre.stream_key_needed' });
+        const form = await request(api.base, 'POST', `/destinations/${tw.id}`, { cookie, form: { _csrf: csrf, platform: 'robotstreamer', from_platform: 'twitch', from_server: 'rtmp://live.twitch.tv/app', from_channel: '', channel_ref: '6980', stream_key: '', server_url: 'rtmp://live.twitch.tv/app', enabled: '1', auto_start: '1', quality_preset: 'auto', name: '' } });
+        assert.strictEqual(form.status, 400, 'the form\'s "empty keeps the stored key" does not carry it to RobotStreamer');
+        assert.ok(!form.text.includes('live_twitch_secret_key'));
+        assert.deepStrictEqual(rs.seen.map((x) => x.body.token), [], 'RobotStreamer never saw the Twitch key');
+        assert.deepStrictEqual([(await out.destinationRow(tw.id)).platform, (await out.destinationForWorker(tw.id)).stream_key], ['twitch', 'live_twitch_secret_key']);
+        // With its own token the switch is checked; switched away again, the RobotStreamer token does not become a stream key.
+        await out.updateDestination(tw.id, { platform: 'robotstreamer', channel_ref: '6980', stream_key: RS_TOKEN });
+        assert.strictEqual((await out.destinationRow(tw.id)).platform, 'robotstreamer');
+        await assert.rejects(out.updateDestination(tw.id, { platform: 'custom', server_url: 'rtmp://rtmp.example.org/live' }), { code: 'openre.stream_key_needed' });
+        assert.strictEqual((await out.destinationForWorker(tw.id)).stream_key, RS_TOKEN);
+
+        // A stream at its limit is refused before RobotStreamer is asked.
+        await out.createDestination(def.id, { platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app', stream_key: 'sk_kick' });
+        rs.seen.length = 0;
+        await assert.rejects(out.createDestination(def.id, robot), { code: 'openre.too_many_destinations' });
+        assert.strictEqual(rs.seen.length, 0, 'no token sent for a save that cannot land');
+
+        // The stream is deleted while RobotStreamer is asked: nothing is saved onto it.
+        const { definition: gone } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        rs.hook = async (path) => { if (path === '/v1/get_user_settings') { rs.hook = null; await api.rt.store.definitions.archive(gone.id); } };
+        await assert.rejects(out.createDestination(gone.id, robot), { code: 'openre.stream_not_found' });
+        assert.strictEqual((await api.rt.db.prepare('SELECT count(*) AS n FROM destinations WHERE definition_id = ?').get(gone.id)).n * 1, 0, 'no robot on a deleted stream');
+
+        // One account's refused saves use up its own share, not the minute of every other account.
+        const { definition: mine } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const { definition: theirs } = await api.rt.store.definitions.create({ owner_subject: OTHER, protocols: ['rtmp'] });
+        let refused = 0;
+        for (let i = 0; i < MAX_CALLS; i++) {
+            await out.createDestination(mine.id, { ...robot, stream_key: `wrong-${i}` }).catch((err) => { if (err.code === 'openre.robotstreamer_unavailable') refused++; });
+        }
+        assert.ok(refused > 0, 'the owner meets its own share');
+        const theirsRobot = await out.createDestination(theirs.id, robot);
+        assert.ok(theirsRobot.checked_at, 'another account still connects its robot');
+    } finally { await api.close(); rs.close(); }
+});
+
+t('one owner has a share of the minute; the minute stays 30 for all', async () => {
+    let now = 0, fetched = 0;
+    const answers = { '/v1/robot_page_load': { status: 'ok', title_data: { owner_name: 'o' } }, '/v1/get_user_settings': { status: true, robots: [{ robot_id: 7 }] } };
+    const fetchImpl = async (url) => { fetched++; return new Response(JSON.stringify(answers[new URL(url).pathname])); };
+    const rs = createRobotStreamer({ config: { nodeEnv: 'test', outputs: { robotstreamerApi: 'http://127.0.0.1:9' } }, fetchImpl, now: () => now });
+    for (let i = 0; i < MAX_CALLS_EACH / 2; i++) await rs.check({ robotId: '7', token: 'tok', owner: 'usr_a' });
+    await assert.rejects(rs.check({ robotId: '7', token: 'tok', owner: 'usr_a' }), { message: SAID.busy });
+    assert.strictEqual(fetched, MAX_CALLS_EACH, 'over its share, nothing is sent');
+    await rs.check({ robotId: '7', token: 'tok', owner: 'usr_b' });
+    now += 60000;
+    await rs.check({ robotId: '7', token: 'tok', owner: 'usr_a' });
 });
 
 t.run();
