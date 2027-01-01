@@ -29,23 +29,26 @@ const person = (id, screen_id, name, image = 'https://example.com/a.png') => ({ 
 const STREAMER = person('182224938', 'streamer_a', 'Streamer A');
 const comment = (id, message, from, created = 1798761600) => ({ id, message, from_user: from, created });
 
-/** TwitCasting on loopback: current_live while `s.live`, comments newest first (after slice_id), errors as the doc says. */
+/** TwitCasting on loopback: current_live while `s.live`, comments newest first (after slice_id, which ignores offset, as
+ * the doc says; else from offset), at most 50; errors as the doc says. `spent` replies say none are left (all, unset). */
 async function fakeTwitCasting(s = {}) {
-    const state = { live: true, comments: [], refuse: null, reset: null, ...s };
+    const state = { live: true, comments: [], refuse: null, reset: null, spent: Infinity, ...s };
     const asked = [];
     const server = http.createServer((req, res) => {
         asked.push({ url: req.url, auth: req.headers.authorization, version: req.headers['x-api-version'], at: Date.now() });
         const json = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json', 'X-RateLimit-Limit': '60',
-            'X-RateLimit-Remaining': state.reset ? '0' : '59', 'X-RateLimit-Reset': String(state.reset || 0) }).end(JSON.stringify(body));
+            'X-RateLimit-Remaining': state.reset && state.spent-- > 0 ? '0' : '59', 'X-RateLimit-Reset': String(state.reset || 0) }).end(JSON.stringify(body));
         if (state.refuse) return json(state.refuse[0], { error: { code: state.refuse[1], message: 'made up' } });
         const u = new URL(req.url, 'http://x');
-        if (u.pathname === '/users/streamer_a/current_live') {
+        if (u.pathname === '/users/streamer_a/current_live' || u.pathname === '/users/streamer_b/current_live') {
             return state.live ? json(200, { movie: { id: MOVIE, user_id: STREAMER.id, title: 'ライブ', is_live: true, current_view_count: 20, comment_count: 1 }, broadcaster: STREAMER, tags: [] })
                 : json(404, { error: { code: 404, message: 'Not Found' } });
         }
         if (u.pathname === `/movies/${MOVIE}/comments`) {
             const slice = u.searchParams.get('slice_id');
-            const list = state.comments.filter((c) => !slice || BigInt(c.id) > BigInt(slice)).reverse().slice(0, Number(u.searchParams.get('limit') || 10));
+            const from = slice ? 0 : Number(u.searchParams.get('offset') || 0);
+            const list = state.comments.filter((c) => !slice || BigInt(c.id) > BigInt(slice)).reverse()
+                .slice(from, from + Math.min(50, Number(u.searchParams.get('limit') || 10)));
             return json(200, { movie_id: MOVIE, all_count: state.comments.length, comments: list });
         }
         return json(404, { error: { code: 404, message: 'Not Found' } });
@@ -138,12 +141,57 @@ t('a password live, a refused app and a wrong id stop the reader; a spent limit 
     tc.state.refuse = null;
     tc.state.reset = 1798761600;
     got.length = 0;
-    const driver = fast(tc, { now: () => 1798761599850 });
+    const base = Date.now();
+    const driver = fast(tc, { now: () => Date.now() - base + 1798761599850 });
     const h = driver.connect('streamer_a', on);
     await waitFor(() => got.length === 1, { what: 'open' });
     h.close();
-    const [a, b] = tc.asked.slice(-2);
-    assert.ok(b.at - a.at >= 140, `waited ${b.at - a.at} ms for the reset`);
+    const [, b] = tc.asked.slice(-2);
+    assert.ok(b.at - base >= 150, `sent at +${b.at - base} ms, before the reset at +150 ms`);
+    await tc.close();
+});
+
+
+t('queued-reset: a room queued behind a spent limit waits for its reset, not only for the gap', async () => {
+    // Two rooms start together, 100 ms apart; the first reply says none are left until a reset 300 ms from the start
+    // (a made-up clock on whole seconds). The second room's first request goes at the reset, not after the gap.
+    const tc = await fakeTwitCasting({ reset: 1798761600, spent: 1 });
+    const base = Date.now();
+    const driver = createTwitCastingDriver({ ...KEYS, api: tc.api, gapMs: 100, pollMs: 20, checkMs: 60000, now: () => Date.now() - base + 1798761599700 });
+    const opened = [];
+    const on = (room) => ({ open: () => opened.push(room), line() {}, deleted() {}, closed() {}, ended() {} });
+    const a = driver.connect('streamer_a', on('a'));
+    const b = driver.connect('streamer_b', on('b'));
+    await waitFor(() => opened.length === 2, { what: 'both rooms open' });
+    a.close();
+    b.close();
+    const [first, second] = tc.asked;
+    assert.strictEqual(first.url, '/users/streamer_a/current_live');
+    assert.strictEqual(second.url, '/users/streamer_b/current_live');
+    assert.ok(second.at - base >= 300, `second request at +${second.at - base} ms, before the reset at +300 ms`);
+    const gaps = tc.asked.slice(1).map((x, i) => x.at - tc.asked[i].at);
+    assert.ok(gaps.every((g) => g >= 99), `one at a time, the gap apart: ${gaps}`);
+    await tc.close();
+});
+
+t('burst-51: a burst larger than a page is said whole, once, in order', async () => {
+    const early = person('5', 'early', 'Early');
+    const tc = await fakeTwitCasting({ comments: [comment('100', 'before', early)] });
+    const seen = [];
+    const on = { open() {}, line: (l) => seen.push(l.id), deleted() {}, closed() {}, ended() {} };
+    const opened = new Promise((r) => { on.open = r; });
+    const h = fast(tc).connect('streamer_a', on);
+    await opened;
+    for (let i = 101; i <= 151; i += 1) tc.state.comments.push(comment(String(i), `line ${i}`, early));
+    const ids = (a, z) => Array.from({ length: z - a + 1 }, (_, i) => String(a + i));
+    await waitFor(() => seen.length >= 51 && tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?slice_id=151&limit=50`), { what: '101–151' });
+    assert.deepStrictEqual(seen, ids(101, 151), '101–151 once, in order');
+    // Exactly a page (50): 152–201, one more page read by offset reaches the cursor, nothing lost or said twice.
+    for (let i = 152; i <= 201; i += 1) tc.state.comments.push(comment(String(i), `line ${i}`, early));
+    await waitFor(() => tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?slice_id=201&limit=50`), { what: '152–201' });
+    h.close();
+    assert.deepStrictEqual(seen, ids(101, 201));
+    assert.ok(tc.asked.some((x) => x.url === `/movies/${MOVIE}/comments?offset=50&limit=50`), 'older page by offset');
     await tc.close();
 });
 

@@ -10,17 +10,22 @@
  *      while nobody is live, so the relay tries again after its growing pause.
  *   2. GET /movies/:movie_id/comments answers the newest first: once with limit=1 for where to start (older lines are
  *      not brought back), then with slice_id=<the newest we have> (the comments after it) and limit=50 (its most).
+ *      A full page may leave older comments out, and offset is ignored with slice_id: then the pages after it are read
+ *      with offset=50, 100, … (no slice_id) until one reaches the newest we had, and all of them are said oldest first
+ *      before the cursor moves. At most backfillPages such pages a poll (1000 comments); past that the oldest are lost.
  *   3. Every checkMs the live is asked again: the streamer's current viewers, and a live that ended or a new one
  *      ends this connection, so the relay finds the next.
  * The limit is 60 requests / 60 sec for the application, counted over every room: requests go one at a time through
- * one gate, gapMs apart, and wait for X-RateLimit-Reset when X-RateLimit-Remaining says none are left. A password
- * (protected) live, a refused client id or a switched-off app stop the reader for the session. TwitCasting's comments
- * carry no badges, emotes or replies, and nothing says a comment was deleted: those stay empty and are not acted on.
+ * one gate, each after the last one's answer and gapMs after the last one went, and wait for X-RateLimit-Reset when
+ * X-RateLimit-Remaining says none are left. A password (protected) live, a refused client id or a switched-off app
+ * stop the reader for the session. TwitCasting's comments carry no badges, emotes or replies, and nothing says a
+ * comment was deleted: those stay empty and are not acted on.
  * No line and no secret is logged.
  */
 const TC_API = 'https://apiv2.twitcasting.tv';
 const ID = /^(?:[a-z]{1,3}:)?[A-Za-z0-9_]{1,50}$/;
 const WAIT_MAX = 120000;
+const PAGE = 50; // Get Comments' most a request
 const idOf = (v) => ((typeof v === 'number' && Number.isFinite(v)) || (typeof v === 'string' && v) ? String(v) : null);
 const num = (v) => (/^\d{1,20}$/.test(String(v)) ? BigInt(v) : null);
 
@@ -56,7 +61,7 @@ function refusal(status, code) {
 }
 
 function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThis.fetch, api = TC_API, now = () => Date.now(),
-    gapMs = 1000, pollMs = 4000, checkMs = 60000, answerMs = 15000 } = {}) {
+    gapMs = 1000, pollMs = 4000, checkMs = 60000, answerMs = 15000, backfillPages = 20 } = {}) {
     if (!clientId || !clientSecret) throw new Error('TwitCasting chat needs TWITCASTING_CLIENT_ID and TWITCASTING_CLIENT_SECRET');
     const headers = { Accept: 'application/json', 'X-Api-Version': '2.0',
         Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}` };
@@ -68,12 +73,23 @@ function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThi
         if (held) held.wake = () => { clearTimeout(t); resolve(); };
     });
 
-    async function call(path, held) {
-        const t = now();
-        const start = Math.max(t, gate);
-        gate = start + gapMs;
-        if (start > t) await sleep(start - t, held);
-        if (held.done) throw Object.assign(new Error('closed'), { closed: true });
+    // One request at a time for every room: the next is sent only after the last one's answer (its X-RateLimit-* are
+    // known by then), and after waking the shared gate is read again, as a reply may have moved it while we slept.
+    let queue = Promise.resolve();
+    function call(path, held) {
+        const turn = queue.then(() => send(path, held));
+        queue = turn.catch(() => {});
+        return turn;
+    }
+
+    async function send(path, held) {
+        for (;;) {
+            if (held.done) throw Object.assign(new Error('closed'), { closed: true });
+            const wait = gate - now();
+            if (wait <= 0) break;
+            await sleep(wait, held);
+        }
+        gate = now() + gapMs;
         let res;
         let body = null;
         try {
@@ -124,8 +140,16 @@ function createTwitCastingDriver({ clientId, clientSecret, fetchImpl = globalThi
                     checked = now();
                     if ((await liveOf()).movie !== movie) throw new Error('The TwitCasting live changed.');
                 }
-                const fresh = (await comments(after === null ? 'limit=50' : `slice_id=${after}&limit=50`))
-                    .filter((c) => after === null || num(c.id) > after).sort((a, b) => (num(a.id) < num(b.id) ? -1 : 1));
+                let page = await comments(after === null ? 'limit=50' : `slice_id=${after}&limit=50`);
+                const got = new Map(page.map((c) => [String(num(c.id)), c]));
+                // A full page is the newest 50 after the cursor, so older ones may be missing; slice_id ignores offset,
+                // so the older pages are read by offset (newest first) down to the cursor, then all is said at once.
+                for (let k = 1; page.length >= PAGE && k <= backfillPages; k += 1) {
+                    page = await comments(`offset=${k * PAGE}&limit=${PAGE}`);
+                    for (const c of page) if (after === null || num(c.id) > after) got.set(String(num(c.id)), c);
+                    if (after !== null && page.some((c) => num(c.id) <= after)) break;
+                }
+                const fresh = [...got.values()].filter((c) => after === null || num(c.id) > after).sort((a, b) => (num(a.id) < num(b.id) ? -1 : 1));
                 if (held.done) return;
                 for (const c of fresh) on.line(lineOf(c, owner));
                 if (fresh.length) after = num(fresh[fresh.length - 1].id);

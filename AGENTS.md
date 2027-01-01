@@ -63,8 +63,8 @@ every connection through openvibe-shared/egress, one anonymous chat user "OpenVi
 chat as an anon over XMPP WebSocket, `channel_ref` the live's public https watch address `…/w/<id>`, the socket only on that server;
 every request to a server a person typed goes through `server/own-server.js`; GoodGame: `goodgame.js`, its open chat protocol v2 as a guest,
 `channel_ref` the channel name of goodgame.ru/<name>, its chat id from API v4 `/api/4/streams/<name>`, kept for the process; TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
-switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id`, every room
-through one gate within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's viewer counts go to the relay's status;
+switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
+through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
