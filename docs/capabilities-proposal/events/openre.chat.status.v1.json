@@ -37,14 +37,15 @@
         "peertube",
         "goodgame",
         "telegram",
-        "rumble"
+        "rumble",
+        "zap-stream"
       ],
       "description": "The platform the line was born on."
     },
     "room": {
       "type": "string",
       "maxLength": 200,
-      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id (64 at most), an Owncast server's web address or a PeerTube live's watch address (https://…, 200 at most, never cut); a Telegram chat place's chat id or @name; for Rumble always live-stream-api (its address is a secret)."
+      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id (64 at most), an Owncast server's web address, a PeerTube live's watch address (https://…) or a zap.stream stream's naddr (200 at most, never cut); a Telegram chat place's chat id or @name; for Rumble always live-stream-api (its address is a secret)."
     },
     "state": {
       "enum": [
@@ -69,7 +70,8 @@
       "platform": {
         "enum": [
           "owncast",
-          "peertube"
+          "peertube",
+          "zap-stream"
         ]
       }
     }
