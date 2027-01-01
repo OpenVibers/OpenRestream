@@ -34,6 +34,7 @@
  * stream page and the API. Lines are never logged.
  */
 const catalogue = require('../catalogue');
+const { goneWords, placeWrites } = require('./places');
 
 const ECHO_MS = 60_000;
 const COPY_MS = 10 * 60_000;
@@ -46,6 +47,8 @@ const NAME_MAX = 25;
 const READ_MAX = 500;
 // Where the owner's connected account is the room when the destination names none (store.outputs ROOM_OF_ACCOUNT).
 const ACCOUNT_ROOMS = new Set(['twitch', 'kick', 'youtube']);
+// A destination writes where the catalogue allows it; a chat place as server/chat/places.js placeWrites says.
+const mayWrite = (t) => (t.place === true ? placeWrites(t.platform) : catalogue.can(t.platform, 'chat_write'));
 const channelKey = (t) => `${t.platform}:${String(t.room).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
 const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) || {}).name || p);
@@ -57,6 +60,8 @@ const NEED = {
     other_channel: (p) => `The connected ${p} account is not the channel this destination names: connect that channel's account in Go live.`,
     // Owncast has no account to connect: the streamer pastes an access token on the destination (not a Go live account).
     no_token: (p) => `Paste an access token from ${p}'s admin (Integrations, Access tokens, allowed to send chat messages) on the destination, so OpenVibe can write your chat there.`,
+    // A chat place whose webhook or bot token the platform no longer takes: a new one is pasted on the place.
+    place_gone: (p, platform) => goneWords(platform),
 };
 
 /**
@@ -64,7 +69,7 @@ const NEED = {
  * accounts to connect so that OpenVibe can write the chat there, or null when none is missing.
  */
 function connectLine(statuses) {
-    const need = (statuses || []).filter((s) => s && NEED[s.connect] && s.connect !== 'no_token');
+    const need = (statuses || []).filter((s) => s && NEED[s.connect] && s.connect !== 'no_token' && s.connect !== 'place_gone');
     if (!need.length) return null;
     const names = [...new Set(need.map((s) => placeName(s.platform)))];
     if (need.every((s) => s.connect === 'other_channel')) return `Connect the ${and(names)} account${names.length > 1 ? 's' : ''} of the channel${names.length > 1 ? 's' : ''} your destinations name, in Go live, so OpenVibe can write your chat there.`;
@@ -142,7 +147,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     function sync(targets) {
         const want = new Map();
         // A destination with no room stays listed (it writes nothing) so that its status can say which account to connect.
-        for (const t of targets) if (writers[t.platform] && catalogue.can(t.platform, 'chat_write') && (t.room || ACCOUNT_ROOMS.has(t.platform))) want.set(t.destination_id, t);
+        for (const t of targets) if (writers[t.platform] && mayWrite(t) && (t.room || ACCOUNT_ROOMS.has(t.platform))) want.set(t.destination_id, t);
         for (const [id, d] of dests) if (!want.has(id) || want.get(id).room !== d.target.room) dests.delete(id);
         for (const [id, target] of want) {
             if (dests.has(id)) { dests.get(id).target = target; continue; }
@@ -204,7 +209,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             if (!account) {
                 const why = accounts.chatNeed ? await Promise.resolve(accounts.chatNeed(d.target)).catch(() => null) : null;
                 d.connect = NEED[why] ? why : null;
-                setError(d, NEED[why] ? NEED[why](placeName(d.target.platform))
+                setError(d, NEED[why] ? NEED[why](placeName(d.target.platform), d.target.platform)
                     : `Not connected: sign in to ${placeName(d.target.platform)} from Go live to let OpenVibe write in that chat.`);
                 d.dropped += d.queue.length;
                 d.queue.length = 0;

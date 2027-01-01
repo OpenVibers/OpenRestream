@@ -78,8 +78,17 @@ coming back are marked `echo` (by the platform's id, else our account + exact te
 pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota from midnight Pacific
 (`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
 end); Telegram as the streamer's bot; Owncast by `POST /api/integrations/chat/send` with the access token pasted on the destination
-(`chat_token`, sealed like the key, `has_chat_token`; our copy comes back known by its text from a bot). Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
-one list) and connected accounts have no YouTube sign-in yet, so today Twitch, Kick and Owncast are written to.
+(`chat_token`, sealed like the key, `has_chat_token`; our copy comes back known by its text from a bot). Chat places
+(`server/chat/places.js`, `server/api/chat-places.js`, migration 0025, table `chat_places`, same switch): a Discord channel
+(secret: its webhook address) or a Telegram group (secret: the streamer's own bot token, `room`: chat id or @name) of a
+stream, at most 5, in the destinations' route style and checks; the secret sealed in the destination-key box, answered only
+as `has_secret` + `hint` (last 4); `POST /api/v1/chat-places/:id/test` sends "OpenVibe is connected to this chat." and says
+what the platform said (Telegram: whether the bot's privacy mode hides the group's lines, and what to press in BotFather).
+A place that is on is a writing target of its stream's live session beside the destinations (`mayWrite`: Discord is not in
+the catalogue, so it writes; Telegram waits for the catalogue's `chat_write`, which needs its reader first); a webhook or
+token the platform refuses (401/404) marks the place `connect_again` (`place_gone`, not in `chat_connect`) until a new one
+is pasted or its test works. Discord and Telegram calls go only through `server/own-server.js` `ownRequest`
+(`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast and Discord places are written to.
 Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
 owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),

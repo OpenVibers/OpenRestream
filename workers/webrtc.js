@@ -674,15 +674,21 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     const runtime = createWorkerRuntime({
         rt, kind: 'webrtc', log, exit,
         hooks: {
-            onDrain: async () => { await closePublic(); await feeds.handOver(); },
-            onDrainDeadline: async () => { for (const s of [...sessions.values()]) await endSessionRecord(s, 'drain_deadline'); },
+            // A newer generation is ready: Live's feeds stay here until their streams end, as every session does, so an
+            // update never cuts a restream (2027-01-01: a hand-over reconnected all four places of a running stream).
+            // They are handed over only when this process must go: a stop signal, or the drain's deadline.
+            onDrain: async () => { await closePublic(); if (runtime.leaving) await feeds.handOver(); },
+            onDrainDeadline: async () => {
+                await feeds.handOver();
+                for (const s of [...sessions.values()]) if (!s.ended) await endSessionRecord(s, 'drain_deadline');
+            },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const s of [...sessions.values()]) await endSessionRecord(s, 'worker_lost'); return closeAll(); },
             onHeartbeat: async () => {
                 for (const sess of sessions.values()) await store.sessions.setViewers(sess.sessionId, sfu.getViewerCount(sess.sessionId));
                 await feeds.checkDestinations();
-                // A feed still here while draining had no newer generation to go to at the drain: look again.
-                if (runtime.draining && feeds.feedCount()) safe(feeds.handOver(), 'Live feed hand-over');
+                // A feed still here while leaving had no newer generation to go to then: look again.
+                if (runtime.leaving && feeds.feedCount()) safe(feeds.handOver(), 'Live feed hand-over');
             },
             activeCount: () => sessions.size + pendingEnds + feeds.pending(),
             onExit: () => closeAll(),
