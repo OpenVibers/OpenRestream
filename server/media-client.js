@@ -8,6 +8,8 @@
  *   POST /api/v1/:app/vods/:id/ingest/rtmp   { rtmp_url }  → 202  (Media pulls the URL with its own ffmpeg)
  *   POST /api/v1/:app/vods/:id/finalize      → Media closes the recording, probes, thumbnails, fires vod.ready
  *   DELETE /api/v1/:app/vods/:id             → drop an empty shell / an ephemeral clips-only recording
+ *   GET    /api/v1/:app/vods/:id             → what a rerun is checked against (public, ready; 404 once deleted)
+ *   GET    /api/v1/:app/vods/:id/signed-url  → { url, expires_at }: the bytes a rerun plays (the app's own key only)
  *
  * The rtmp_url is the owning worker's loopback play URL (rtmp://127.0.0.1:<port>/live/<session id>):
  * no ingest key ever leaves OpenRestream. Media records and finalises; OpenRestream only asks.
@@ -69,6 +71,9 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, appId = confi
         ingestRtpStop: async (vodId) => await request('POST', `/vods/${encodeURIComponent(vodId)}/ingest/rtp/stop`, { timeoutMs: 30000 }),
         finalizeVod: async (vodId) => await request('POST', `/vods/${encodeURIComponent(vodId)}/finalize`, { timeoutMs: 30000 }),
         deleteVod: async (vodId) => await request('DELETE', `/vods/${encodeURIComponent(vodId)}`),
+        /** Always on (workers/rerun.js): what Media says of a recording now (visibility, status), and a short-lived URL of its bytes. */
+        getVod: async (vodId) => await request('GET', `/vods/${encodeURIComponent(vodId)}`),
+        signedUrl: async (vodId, ttlS) => await request('GET', `/vods/${encodeURIComponent(vodId)}/signed-url?ttl=${Math.round(ttlS)}`),
         /**
          * Upload bytes as a Media object (canonical object API /api/v2/:app/objects, Live/Media:
          * docs/object-model.md): init → presigned PUT → complete. Used for live thumbnails under
