@@ -1,10 +1,11 @@
 'use strict';
-// The Markdown twins of OpenRestream's public pages (openvibe-shared/agent-layer): the front page and the update log.
+// The Markdown twins of OpenRestream's public pages (openvibe-shared/agent-layer): the front page, the update log and
+// the places a stream can go (/platforms and /platforms/<id>).
 //
 // A twin is the page's own render: the UI router answers the request in-process, signed out, so a twin cannot drift
 // from the page a browser gets and never carries a signed-in owner's view. The streams, one stream, destinations,
 // sessions and one session render a person's own data and have no twin.
-const TWIN_PATH_RE = /^\/(?:updates)?$/;
+const TWIN_PATH_RE = /^\/(?:updates|platforms(?:\/[a-z0-9-]+)?)?$/;
 
 /** A request as an anonymous browser makes it: no session, no cookies. */
 function anonymousRequest(path, query, host) {

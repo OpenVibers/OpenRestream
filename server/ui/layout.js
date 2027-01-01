@@ -152,8 +152,15 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .ore-picker input[type=search]{width:100%;min-height:44px;box-sizing:border-box}.ore .ore-option[hidden]{display:none}
 .ore .ore-group{border:1px solid var(--ore-line);border-radius:8px;margin:8px 0;padding:0 10px}.ore .ore-group>summary{min-height:44px;display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}
 .ore .ore-group>summary:focus-visible{outline:2px solid var(--ore-accent);outline-offset:2px}.ore .ore-group .ore-options{padding-bottom:10px}
-.ore .ore-option .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--k,60%),var(--ore-text))}:root[data-theme-mode="light"] .ore .ore-option .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--kl,60%),var(--ore-text))}
-.ore .ore-option .ore-platform svg{color:var(--ore-mark)}.ore-letter text{fill:var(--ore-mark,currentColor);font-family:system-ui,sans-serif}.ore #dest-near select{min-height:44px}
+.ore :is(.ore-option,.ore-place-list,.ore-place-mark) .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--k,60%),var(--ore-text))}:root[data-theme-mode="light"] .ore :is(.ore-option,.ore-place-list,.ore-place-mark) .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--kl,60%),var(--ore-text))}
+.ore :is(.ore-option,.ore-place-list,.ore-place-mark) .ore-platform svg{color:var(--ore-mark)}
+.ore .ore-place-list{list-style:none;margin:8px 0 16px;padding:0;display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr))}.ore .ore-place-list li[hidden],.ore #ore-where [data-group][hidden]{display:none}
+.ore .ore-place-list a{display:flex;align-items:center;min-height:44px;box-sizing:border-box;padding:6px 10px;border:1px solid var(--ore-line);border-radius:8px;background:var(--ore-panel);color:var(--ore-text);text-decoration:none}
+.ore .ore-place-list a:hover,.ore .ore-place-list a:focus-visible{border-color:var(--ore-accent);outline:2px solid var(--ore-accent);outline-offset:1px}.ore :is(.ore-place-list,.ore-place-mark) .ore-platform{background:none;padding:0;white-space:normal;font-size:1rem}
+.ore .ovk-find input{min-height:44px}.ore .ore-place-mark .ore-platform svg{width:32px;height:32px}.ore .ore-steps{padding-left:1.4em;max-width:46rem}.ore .ore-steps li{margin:.5em 0}
+.ore .ore-facts{display:grid;gap:0;margin:0;max-width:46rem}.ore .ore-facts>div{display:grid;grid-template-columns:minmax(0,12rem) minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--ore-line)}.ore .ore-facts dt{color:var(--ore-muted)}.ore .ore-facts dd{margin:0;overflow-wrap:anywhere}
+@media(pointer:coarse){.ore .ore-facts a,.ore .ore-steps a{display:inline-flex;align-items:center;min-height:44px}}
+@media(max-width:600px){.ore .ore-facts>div{grid-template-columns:1fr;gap:2px}}.ore-letter text{fill:var(--ore-mark,currentColor);font-family:system-ui,sans-serif}.ore #dest-near select{min-height:44px}
 .ore .nf-links{list-style:none;margin:22px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:10px}
 .ore .nf-links a{display:inline-block;padding:9px 16px;border-radius:999px;border:1px solid var(--ore-line);background:var(--ore-panel);color:var(--ore-text);text-decoration:none;font-weight:600}
 .ore .nf-links a:hover,.ore .nf-links a:focus-visible{border-color:var(--ore-accent);outline:0}
@@ -258,7 +265,7 @@ function renderPage({ title, body, user, canonicalPath = '/', robots = 'noindex,
         notificationsRealtime: true,   // the bell hears new notifications over OpenVibe.Events (Shared 1.22.0)
     };
     const foot = { service: 'openre', variant: 'compact', mount: '#ov-footer', brandName: SITE, legalBase: config.liveUrl, updates: '/updates',
-        links: [{ heading: SITE, items: [{ name: 'Streams', url: '/streams' }, { name: 'Source code', url: 'https://github.com/OpenVibers/OpenRestream' }] }] };
+        links: [{ heading: SITE, items: [{ name: 'Streams', url: '/streams' }, { name: 'Everywhere you can stream', url: '/platforms' }, { name: 'Source code', url: 'https://github.com/OpenVibers/OpenRestream' }] }] };
     let footerSsr = '';
     try { footerSsr = require('openvibe-shared/footer').ssr({ service: 'openre', variant: 'compact', brandName: SITE, updates: '/updates' }); } catch { footerSsr = '<footer id="ov-footer"></footer>'; }
     let icon = '';
