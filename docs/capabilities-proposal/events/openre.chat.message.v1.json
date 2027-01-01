@@ -38,7 +38,7 @@
         "kick",
         "youtube"
       ],
-      "description": "The platform the line was born on. RobotStreamer never has a chat driver."
+      "description": "The platform the line was born on."
     },
     "room": {
       "type": "string",
