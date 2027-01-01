@@ -23,6 +23,7 @@
  *   openre.chat.deleted   the platform took lines away      subject destination
  *   openre.chat.status    connected | reconnecting | stopped, with the error in plain words   subject destination
  */
+const catalogue = require('../catalogue');   // may this platform's chat be read: the one list says so
 const { TYPES } = require('../events');
 
 const TEXT_MAX = 500;
@@ -159,7 +160,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
     /** Read exactly these targets ({ session_id, stream_id, destination_id, platform, room }, oldest session first). */
     function sync(targets) {
         const byDest = new Map();
-        for (const t of targets) if (drivers[t.platform] && t.room) byDest.set(t.destination_id, t);
+        for (const t of targets) if (drivers[t.platform] && catalogue.can(t.platform, 'chat_read') && t.room) byDest.set(t.destination_id, t);
         const want = new Map([...byDest.values()].map((t) => [`${t.session_id}:${t.destination_id}`, t]));
         for (const [key, b] of bridges) if (!want.has(key) || want.get(key).room !== b.target.room) stop(key);
         for (const [key, target] of want) {

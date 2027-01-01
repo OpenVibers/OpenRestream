@@ -211,10 +211,10 @@ t('one reader for the relay and its echoes: our copy written to Kick comes back 
     await pusher.close();
 });
 
-t('Kick and YouTube are read only when OPENRE_CHAT_PLATFORMS names them; RobotStreamer never gets a driver', () => {
+t('Kick and YouTube are read only when OPENRE_CHAT_PLATFORMS names them; an unknown name never gets a driver', () => {
     assert.deepStrictEqual(load({}).chat.platforms, ['twitch']);
     assert.deepStrictEqual(Object.keys(driversFor(load({}).chat.platforms, silent)), ['twitch']);
-    assert.deepStrictEqual(Object.keys(driversFor(load({ OPENRE_CHAT_PLATFORMS: 'Kick, youtube, robotstreamer' }).chat.platforms, silent)), ['kick', 'youtube']);
+    assert.deepStrictEqual(Object.keys(driversFor(load({ OPENRE_CHAT_PLATFORMS: 'Kick, youtube, facebook' }).chat.platforms, silent)), ['kick', 'youtube']);
 });
 
 t.run();

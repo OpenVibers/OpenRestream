@@ -85,7 +85,7 @@ t('the API keeps a shape and a crop, refuses others, and a change is a new deliv
         const up = await create({ shape: 'upright', crop_x: 25 });
         assert.strictEqual(up.status, 201, up.text);
         assert.deepStrictEqual([up.body.destination.shape, up.body.destination.crop_x], ['upright', 25]);
-        for (const bad of [{ shape: 'tall' }, { crop_x: 101 }, { crop_x: 'left' }]) {
+        for (const bad of [{ shape: 'tall' }, { crop_x: 101 }, { crop_x: 'left' }, { crop_x: 100.5 }, { crop_x: -0.5 }, { crop_x: '25px' }]) {
             const r = await create(bad);
             assert.strictEqual(r.status, 400, JSON.stringify(bad));
         }

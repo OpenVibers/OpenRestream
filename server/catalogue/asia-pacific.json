@@ -11,6 +11,14 @@
     "B站",
     "bilibili直播"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -64,6 +72,14 @@
     "虎牙",
     "虎牙直播"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -96,6 +112,14 @@
     "斗鱼",
     "斗鱼直播"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -128,6 +152,14 @@
     "抖音",
     "抖音直播"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -161,6 +193,14 @@
     "快手",
     "快手直播"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -206,6 +246,14 @@
     "Weixin Channels",
     "WeChat"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -241,6 +289,14 @@
     "아프리카TV",
     "SOOP Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -287,6 +343,14 @@
     "Naver",
     "Naver TV"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -325,6 +389,14 @@
     "팬더티비",
     "PandaLive"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -364,6 +436,14 @@
     "Spoon Radio",
     "スプーン"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -421,6 +501,14 @@
     "Nico Nico",
     "nicovideo"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -459,6 +547,14 @@
     "ツイキャス",
     "Twitcas"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -493,6 +589,14 @@
     "OPENREC.tv",
     "オープンレック"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -525,6 +629,14 @@
     "ショールーム",
     "Showroom Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -557,6 +669,14 @@
     "FC2ライブ",
     "FC2"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -589,6 +709,14 @@
     "ふわっち",
     "whowatch.tv"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -632,6 +760,14 @@
    "aka": [
     "シータ"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -669,6 +805,14 @@
    "aka": [
     "mylive.in.th"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [

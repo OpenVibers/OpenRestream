@@ -10,6 +10,14 @@
     "box breaks",
     "card breaks"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -93,6 +101,14 @@
     "SermonAudio Cloud",
     "sermon audio"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -130,6 +146,14 @@
    "aka": [
     "Sympla Streaming"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -165,6 +189,14 @@
    "id": "eventials",
    "name": "Eventials",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -201,6 +233,14 @@
    "id": "boxcast",
    "name": "BoxCast",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [

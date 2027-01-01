@@ -32,9 +32,18 @@ t('every entry is complete', () => {
         assert.ok(Array.isArray(p.aka) && p.aka.every((a) => typeof a === 'string' && a.trim()), `${at} aka`);
         assert.ok(['connect', 'key', 'own'].includes(p.kind), `${at} kind`);
         assert.ok([1, 2, 3].includes(p.tier), `${at} tier`);
-        // A place reached by its own sender (kind connect: RobotStreamer over WebRTC) waits for a setting until it is tried.
+        // A place reached by its own sender (kind connect) waits for a setting until it is tried.
         assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x) || (p.kind === 'connect' && x === 'webrtc')), `${at} protocols we can send`);
         assert.strictEqual(p.kind === 'connect', typeof p.setting === 'string', `${at} a connect place names the setting it waits for`);
+        // What OpenVibe may do there: every ability stated, true or false, and nothing else.
+        assert.deepStrictEqual(Object.keys(p.can), [...catalogue.ABILITIES], `${at} can states every ability, in order`);
+        assert.ok(Object.values(p.can).every((v) => typeof v === 'boolean'), `${at} can is true or false`);
+        if (p.can.chat_write || p.can.log) assert.ok(p.can.chat_read, `${at} chat is read before it is sent or kept`);
+        if (p.channel !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.channel).filter((k) => !['label', 'pattern', 'normalize', 'url'].includes(k)), [], `${at} channel fields`);
+            assert.ok(p.channel.label && new RegExp(p.channel.pattern) && /^https:\/\/[^{}]+\{channel\}$/.test(p.channel.url), `${at} channel label, pattern and address`);
+        }
+        assert.ok(p.keeps === undefined || (Array.isArray(p.keeps) && p.keeps.every((k) => ['recording', 'visibility'].includes(k))), `${at} keeps`);
         assert.ok(https(p.key_page), `${at} key page is an https link`);
         assert.ok(https(p.docs), `${at} docs is an https link`);
         const l = p.limits;
@@ -95,8 +104,13 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmp://ny.castr.io/static' }).id, 'castr');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmps://live.twitch.tv/app' }), null, 'a custom one on Twitch\'s server stays custom');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'youtube', server_url: 'rtmp://a.rtmp.youtube.com/live2' }).id, 'youtube');
-    assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 2, 'counted from the data, without what waits for a setting');
-    assert.strictEqual(catalogue.placeCount({ robotstreamer: true }), catalogue.CATALOGUE.length - 1);
+    assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 1, 'counted from the data');
+});
+
+t('one list decides what each place may do', () => {
+    for (const id of ['twitch', 'kick', 'youtube']) assert.strictEqual(catalogue.can(id, 'chat_read'), true, `${id} chat is read`);
+    assert.strictEqual(catalogue.can('no-such-place', 'video'), false, 'an unknown place may do nothing');
+    assert.throws(() => catalogue.can('twitch', 'chat'), /unknown ability/, 'a misspelt ability is a mistake, not a no');
 });
 
 t('a session card names a place by the catalogue, and your own server as custom, never by its row id', () => {
@@ -148,6 +162,22 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
         assert.deepStrictEqual([after.server_url, after.name], ['rtmp://live.us.picarto.tv/golive', 'Picarto'], 'the name given for Castr follows the switch');
         const list = await request(api.base, 'GET', '/destinations', { cookie });
         assert.match(list.text, /Picarto/, 'the list names the place');
+    } finally { await api.close(); }
+});
+
+t('a form from before from_* keeps a Castr server on custom as it is, name and all', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const made = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { platform: 'castr', stream_key: 'castr_key_1111', enabled: '1', auto_start: '1', quality_preset: 'auto', name: '', server_url: '', channel_ref: '', _csrf: csrf } });
+        assert.strictEqual(made.status, 303);
+        const [castr] = await api.rt.store.outputs.destinations(def.id);
+        assert.deepStrictEqual([castr.platform, castr.name], ['custom', 'Castr']);
+        // A tab from a release without the catalogue or from_*: it showed the "custom" tile and posts it back unchanged.
+        const saved = await request(api.base, 'POST', `/destinations/${castr.id}`, { cookie, form: { platform: 'custom', server_url: castr.server_url, name: 'Castr', stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf } });
+        assert.strictEqual(saved.status, 303);
+        const after = await api.rt.store.outputs.getDestination(castr.id);
+        assert.deepStrictEqual([after.platform, after.server_url, after.name], ['custom', castr.server_url, 'Castr'], 'no switch: the name stays');
     } finally { await api.close(); }
 });
 

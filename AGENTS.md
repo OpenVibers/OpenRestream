@@ -13,6 +13,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
   is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
   and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
+  The public page "Everywhere you can stream" (`server/ui/places.js`, `/platforms` and `/platforms/<id>`) counts the
+  places with `catalogue.placeCount()` (never a number by hand), searches as the picker does, and is in the sitemap
+  (18+ pages are noindex and left out).
+- **One list of platforms:** each catalogue entry's `can` (video, chat_read, chat_write, log, controls, link) is the one
+  answer on every OpenVibe site to "may we do this there"; ask `catalogue.can(id, ability)`, never a list of your own.
+  `GET /api/v1/platforms` (`server/platforms.js`, public, ETag, a day of caching, `?can=video`) answers the whole
+  catalogue; `node scripts/platforms-json.js <file>` writes the same list for openvibe-sdk.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
@@ -36,7 +43,7 @@ circuit breaker; recording requests to Media and the Live-id migration map; the 
 `openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick and YouTube read, each only when
 `OPENRE_CHAT_PLATFORMS` names it, Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
-destination's chat is read only with its `chat_read` on; lines are never logged; RobotStreamer never gets a chat driver);
+destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
 coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
@@ -45,9 +52,6 @@ the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `us
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
-RobotStreamer robots are destinations too (`server/robotstreamer.js`, `OPENRE_ROBOTSTREAMER`, off by default): a robot
-id and its RobotStreamer token, checked once and sealed as every key. No chat, ever: nothing of RobotStreamer's chat,
-names, viewers or buttons is read, sent or stored (`test/robotstreamer-destination.test.js`).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

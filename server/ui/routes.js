@@ -49,7 +49,7 @@ const SHARE_ALT = 'OpenRe.Stream: go live once, stream everywhere. One stream go
 // The front page's questions, answered from what OpenRestream does today (README): shown as a list and as FAQPage JSON-LD.
 const FRONT_FAQ = [
     { q: 'Is OpenRe.Stream free?', a: 'Yes. Any OpenVibe account can restream from the first minute, with no follower, subscriber or eligibility minimum. The code is open source (AGPL-3.0).' },
-    { q: 'Which platforms can I stream to?', a: 'Any platform that takes RTMP, RTMPS or SRT: Twitch, YouTube, Kick and others. Add each destination\'s server and key once; every destination has its own health, logs and retries.' },
+    { q: 'Which platforms can I stream to?', a: `Any platform that takes RTMP, RTMPS or SRT: Twitch, YouTube, Kick and others, ${catalogue.placeCount()} places in all, each with where its key is (openre.stream/platforms). Add each destination\'s server and key once; every destination has its own health, logs and retries.` },
     { q: 'Does OpenRe.Stream re-encode my stream?', a: 'Not for a stream sent from OBS or another RTMP encoder: it is copied to every destination as it arrives, so each platform gets the quality you sent.' },
     { q: 'Can I go live without OBS?', a: 'Yes. On OpenVibe.Live you can go live from your browser, with nothing to install and no follower minimum.' },
     { q: 'Are my keys safe?', a: 'Your OpenRe.Stream stream key is shown once and stored only as a hash; rotate it any time. Destination keys and SRT passphrases are encrypted (AES-256-GCM), the API only ever shows their last four characters, and logged command lines are redacted.' },
@@ -67,15 +67,13 @@ const DESTINATIONS = [
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
-// RobotStreamer, offered only while config.outputs.robotstreamer is on: a robot id where the others have a channel.
-const ROBOT = { id: 'robotstreamer', name: 'RobotStreamer', channel: 'robot id (needed)' };
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
 // custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
-const platformOf = (id) => {
+const platformOf = (id, outputs = {}) => {
     const p = catalogue.entry(id);
-    if (!p) return null;
+    if (!p || (p.setting && !outputs[p.setting])) return null;   // a place that waits for its setting is not offered
     const near = catalogue.nearestServer(p);
-    return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: ([...DESTINATIONS, ROBOT].find((x) => x.id === id) || {}).channel || null };
+    return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: (DESTINATIONS.find((x) => x.id === id) || {}).channel || null };
 };
 // The catalogue id a saved destination shows as: its platform, or for a custom one the entry its server belongs to.
 const shownId = (d) => (catalogue.entryOfDestination(d) || { id: d.platform }).id;
@@ -237,6 +235,8 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
 
     // What shipped on OpenRestream: the shared update log every OpenVibe site has.
     router.get('/updates', (req, res) => page(req, res, { canonicalPath: '/updates', robots: 'index,follow', title: 'What shipped on OpenRe.Stream', body: frame.updatesBody({ service: 'openre', siteName: 'OpenRe.Stream' }) + `<script src="${ovServe.url('shipped.js')}" defer></script>` }));
+    // Everywhere you can stream: every place in the catalogue, the count from it, one page a place (server/ui/places.js).
+    require('./places').mount(router, page, config);
     // The front page's real figures, read at most once a minute: streams set up, destinations by platform, sessions run
     // and the ones live now. A figure that is 0 is not shown, and a failed read shows none.
     let figuresCache = { at: 0, value: null };
@@ -373,7 +373,9 @@ ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.
             id: 'destinations',
             title: 'Where it can stream',
             lede: 'Add each destination once, test it, and it goes live with you every time.',
-            items: DESTINATIONS.map((d) => ({ title: d.name, text: d.text })),
+            // The last card opens every place there is, its count read from the catalogue.
+            items: [...DESTINATIONS.map((d) => ({ title: d.name, text: d.text })),
+                { title: `All ${catalogue.placeCount()} places`, text: 'Every platform, with where its key is, its servers and its limits.', href: '/platforms' }],
         }) + showcase.steps({
             id: 'how-it-works', title: 'Restream with OBS',
             items: [
@@ -525,7 +527,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">${x.platform === ROBOT.id ? (x.checked_at ? `connected since ${esc(iso(Date.parse(x.checked_at)))} · ` : 'not connected · ') : ''}key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -565,7 +567,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
         const picker = platformPicker(cur, config.outputs);
-        const channelLabels = [...DESTINATIONS, ...(config.outputs.robotstreamer || cur === ROBOT.id ? [ROBOT] : [])].filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
+        const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
         // timeout) is judged against what the owner saw, not against what the first save already wrote.
@@ -626,11 +628,13 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
-        const p = platformOf(platform);
+        const p = platformOf(platform, config.outputs);
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
-            : { platform: shownId(stored), server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+            // A form without from_* is from a release before the catalogue: it showed the stored platform (twitch, youtube,
+            // kick or custom), never the place a custom server belongs to, so a Castr server kept on "custom" is no switch.
+            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
         const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
         let server = String(b.server_url || '').trim();
         // The old server is dropped on a switch only when it is the old platform's (not your own server's), another

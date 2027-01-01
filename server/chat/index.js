@@ -2,7 +2,7 @@
 /**
  * The chat relay with its drivers, one a platform (server/chat/relay.js): Twitch, Kick and YouTube read, each only when
  * OPENRE_CHAT_PLATFORMS names it (Twitch alone by default: Live reads Kick and YouTube until it is switched off there);
- * Twitch and Kick write (server/chat/writers.js). RobotStreamer is a destination for video only and never gets a chat driver.
+ * Twitch and Kick write (server/chat/writers.js).
  */
 const { createChatRelay } = require('./relay');
 const { createRelayOut } = require('./relay-out');
@@ -17,7 +17,7 @@ const { createWriters } = require('./writers');
  */
 const DRIVERS = { twitch: () => createTwitchDriver(), kick: (log) => createKickDriver({ log }), youtube: (log) => createYouTubeDriver({ log }) };
 
-/** The drivers of the platforms OPENRE_CHAT_PLATFORMS names; an unknown name (robotstreamer) gets none. */
+/** The drivers of the platforms OPENRE_CHAT_PLATFORMS names; an unknown name gets none, and the relay still reads only what catalogue.can(platform, 'chat_read') allows. */
 function driversFor(platforms, log) {
     return Object.fromEntries(Object.keys(DRIVERS).filter((p) => platforms.includes(p)).map((p) => [p, DRIVERS[p](log)]));
 }
