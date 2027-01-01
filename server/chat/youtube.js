@@ -162,6 +162,7 @@ function createYouTubeDriver({ fetchImpl = globalThis.fetch, urls = {}, token = 
 
             const discover = async () => {
                 chat = await findChat();
+                if (done) return; // stopped while YouTube answered: nothing more is asked
                 if (!chat) { mem.discovery++; return later(Math.min(15000 * 2 ** (mem.discovery - 1), 300000), discover); }
                 mem.discovery = 0;
                 on.open();
@@ -184,6 +185,7 @@ function createYouTubeDriver({ fetchImpl = globalThis.fetch, urls = {}, token = 
                 meter.note(5);
                 let res;
                 try { res = await get(`/youtube/v3/liveChat/messages?${qs}`); } catch (err) { if (err.message === SIGN_IN) throw err; return later(6000, poll); }
+                if (done) return;
                 if (res.status === 403 || res.status === 404) {
                     mem.dead.add(chat);
                     return end('The YouTube live chat ended, or we may no longer read it.');
@@ -240,6 +242,7 @@ function createYouTubeDriver({ fetchImpl = globalThis.fetch, urls = {}, token = 
                     body: JSON.stringify({ context: { client: { clientName: 'WEB', clientVersion: '2.20250101.00.00' } }, continuation: next }),
                 });
                 const j = res.ok ? await res.json().catch(() => null) : null;
+                if (done) return;
                 const c = j && j.continuationContents && j.continuationContents.liveChatContinuation;
                 if (!c) return end(`YouTube chat answered ${res.status} without lines.`);
                 for (const action of (Array.isArray(c.actions) ? c.actions : [])) emit(fromPage(action));
