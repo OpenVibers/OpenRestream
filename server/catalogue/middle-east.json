@@ -1,0 +1,160 @@
+{
+ "group": "middle-east",
+ "title": "Middle East",
+ "platforms": [
+  {
+   "id": "aparat",
+   "name": "Aparat",
+   "aka": [
+    "آپارات"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Iran",
+     "area": "me",
+     "url": "rtmp://rtmp.cdn.asset.aparat.com:443/event"
+    }
+   ],
+   "key_page": "https://www.aparat.com/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "fa"
+   ],
+   "adult": false,
+   "docs": "https://www.aparat.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "lahzenegar",
+   "name": "Lahzenegar",
+   "aka": [
+    "لحظه‌نگار",
+    "StreamG",
+    "استریمجی"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmp://rtmp.lahzecdn.com/pro"
+    },
+    {
+     "region": "Iran",
+     "area": "me",
+     "url": "rtmp://rtmp-iran.lahzecdn.com/pro"
+    }
+   ],
+   "key_page": "https://lahzenegar.com/",
+   "limits": {
+    "bitrate_kbps": 4000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "fa"
+   ],
+   "adult": false,
+   "docs": "https://lahzenegar.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "masterstream",
+   "name": "MasterStream.iR",
+   "aka": [
+    "MasterStream",
+    "مستراستریم"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Iran 1",
+     "area": "me",
+     "url": "rtmp://live1.masterstream.ir/live"
+    },
+    {
+     "region": "Iran 2",
+     "area": "me",
+     "url": "rtmp://live2.masterstream.ir/live"
+    },
+    {
+     "region": "Iran 4",
+     "area": "me",
+     "url": "rtmp://live4.masterstream.ir/live"
+    },
+    {
+     "region": "Iran 5",
+     "area": "me",
+     "url": "rtmp://live5.masterstream.ir/live"
+    },
+    {
+     "region": "Outside Iran 1",
+     "area": "eu",
+     "url": "rtmp://ilive1.masterstream.ir/live"
+    },
+    {
+     "region": "Outside Iran 2",
+     "area": "eu",
+     "url": "rtmp://ilive2.masterstream.ir/live"
+    },
+    {
+     "region": "Outside Iran 3",
+     "area": "eu",
+     "url": "rtmp://ilive3.masterstream.ir/live"
+    },
+    {
+     "region": "Outside Iran 4",
+     "area": "eu",
+     "url": "rtmp://ilive4.masterstream.ir/live"
+    }
+   ],
+   "key_page": "https://masterstream.ir/control-panel/streaming",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A restream service for Iran."
+   },
+   "languages": [
+    "fa"
+   ],
+   "adult": false,
+   "docs": "https://masterstream.ir/webpage/page/docs",
+   "checked": "2026-12-31"
+  }
+ ]
+}
