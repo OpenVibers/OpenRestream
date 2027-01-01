@@ -101,10 +101,12 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             try {
                 if (!await takeLease()) {
                     if (chat) chat.stopAll();
+                    if (chat && chat.out) chat.out.stopAll();
                     return { skipped: 'lease held by another coordinator' };
                 }
                 const out = await syncTick();
                 if (chat) chat.sync(await store.outputs.chatTargets());
+                if (chat && chat.out) chat.out.sync(await store.outputs.chatWriteTargets());
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;
@@ -134,6 +136,7 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             clearTimeout(timer);
             if (ticking) await ticking.catch(() => {});
             if (chat) { chat.stopAll(); await chat.flush(); }
+            if (chat && chat.out) { chat.out.stopAll(); await chat.out.flush(); }
             await rt.events.stop();
             await lease.release.run(holder);
         },

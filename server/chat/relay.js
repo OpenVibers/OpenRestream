@@ -51,7 +51,7 @@ function cleanLine(l, at) {
     };
 }
 
-function createChatRelay({ config, events, drivers = {}, clock = { now: () => Date.now() }, log = console }) {
+function createChatRelay({ config, events, drivers = {}, out = null, clock = { now: () => Date.now() }, log = console }) {
     const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
@@ -89,13 +89,18 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
         const line = cleanLine(raw, t);
         if (!line) return;
         b.window.n++;
-        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo: false });
+        // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
+        const echo = Boolean(out && out.isEcho(b.target, line));
+        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
     }
 
     function onDeleted(b, d) {
         const ids = Array.isArray(d && d.ids) ? d.ids.map((x) => str(x, 100)).filter(Boolean).slice(0, LIST_MAX) : [];
         const what = d && d.all === true ? { all: true } : ids.length ? { ids } : (d && (d.writer_id || d.writer_login))
             ? { writer: { id: str(d.writer_id, 100), login: str(d.writer_login, 100) } } : null;
+        if (out && ids.length) out.deleted(ids.map((id) => `${b.target.platform}:${id}`));
+        // A ban, a timeout or a clear takes the lines away too: their copies waiting or out elsewhere follow.
+        else if (out && what) out.deletedFrom({ stream_id: b.target.stream_id, platform: b.target.platform, ...(what.all ? { all: true } : { writer_id: what.writer.id, writer_login: what.writer.login }) });
         if (what) emit(b, TYPES.chatDeleted, { type: 'destination', id: b.target.destination_id }, { ids: [], writer: null, all: false, ...what }, 'important');
     }
 
@@ -157,6 +162,7 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
     }
 
     return {
+        out,
         sync,
         /** The caller's lease ends at `until` (ms, the relay's clock): nothing is written from then on until it is renewed. */
         hold: (until) => { holdUntil = until; },
