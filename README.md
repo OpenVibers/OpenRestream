@@ -149,6 +149,7 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.chat.message` | `chat_line` | a line of a destination's Twitch, Kick or YouTube chat (writer, picture, badges, emotes, reply, born on); only with `OPENRE_CHAT_RELAY=on`, the platform in `OPENRE_CHAT_PLATFORMS` (Twitch alone by default) and the destination's `chat_read` on; `echo: true` when it is our own copy written there by one chat everywhere (`OPENRE_CHAT_RELAY_OUT`, destinations with `chat_write` on) |
 | `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
 | `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
+| `openre.poll.started` / `openre.poll.result` | `poll` | a poll opened / ended with its final counts, in total and by platform (never who voted); only with `OPENRE_POLLS=on` |
 
 Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 

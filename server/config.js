@@ -253,6 +253,11 @@ function load(env = process.env) {
             moderation: bool(env.OPENRE_CHAT_MODERATION, false),
         },
 
+        // ── Everybody plays (server/polls.js) ───────────────────
+        // Off until Live's Go live panel has its switch: a streamer's poll counted from every chat the relay reads
+        // (OPENRE_CHAT_RELAY) and from OpenVibe's button.
+        polls: { enabled: bool(env.OPENRE_POLLS, false) },
+
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
         // own sign-in, and the chat relay writes as that account. Each app's redirect URI is

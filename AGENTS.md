@@ -55,6 +55,12 @@ pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota 
 (`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
 end); Telegram as the streamer's bot. Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
 one list) and connected accounts have no YouTube sign-in yet, so today only Twitch and Kick are written to.
+coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
+owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
+`POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
+the newest vote wins until the end; counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
+are kept, who voted is deleted, and `openre.poll.result` goes out.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
