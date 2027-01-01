@@ -12,6 +12,14 @@
     "RTMPS",
     "SRT"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 1,
    "protocols": [
@@ -43,6 +51,14 @@
    "id": "owncast",
    "name": "Owncast",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 2,
    "protocols": [
@@ -74,6 +90,14 @@
    "aka": [
     "Fediverse"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 2,
    "protocols": [
@@ -107,6 +131,14 @@
     "Restreamer",
     "datarhei"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -138,6 +170,14 @@
    "id": "mistserver",
    "name": "MistServer",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -171,6 +211,14 @@
     "Red5 Pro",
     "Red5 Cloud"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -204,6 +252,14 @@
     "Ant Media",
     "AMS"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -238,6 +294,14 @@
     "Wowza Streaming Engine",
     "Wowza Video"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -271,6 +335,14 @@
    "aka": [
     "rtsp-simple-server"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -304,6 +376,14 @@
    "aka": [
     "Simple Realtime Server"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -337,6 +417,14 @@
     "OME",
     "AirenSoft"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [
@@ -370,6 +458,14 @@
     "nginx-rtmp",
     "nginx"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "own",
    "tier": 3,
    "protocols": [

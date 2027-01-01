@@ -69,9 +69,9 @@ const DESTINATIONS = [
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
 // custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
-const platformOf = (id) => {
+const platformOf = (id, outputs = {}) => {
     const p = catalogue.entry(id);
-    if (!p) return null;
+    if (!p || (p.setting && !outputs[p.setting])) return null;   // a place that waits for its setting is not offered
     const near = catalogue.nearestServer(p);
     return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: (DESTINATIONS.find((x) => x.id === id) || {}).channel || null };
 };
@@ -94,7 +94,9 @@ const othersServer = (id, url) => catalogue.CATALOGUE.some((p) => p.id !== id &&
  * name, id and other spellings, folded as catalogue.fold does), the key's page follows the choice, and "Server near"
  * offers the platform's servers, the nearest chosen, writing the one picked into the server field.
  */
-function platformPicker(cur) {
+function platformPicker(cur, outputs = {}) {
+    // The offered places, and the one a saved destination already is even where its setting is now off.
+    const offered = catalogue.CATALOGUE.filter((p) => !p.setting || outputs[p.setting] || p.id === cur);
     const tile = (p) => {
         const m = catalogueMark(p);
         const near = catalogue.nearestServer(p);
@@ -102,14 +104,14 @@ function platformPicker(cur) {
         return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
     };
     const chosen = catalogue.entry(cur) || catalogue.entry('custom');
-    const first = catalogue.CATALOGUE.filter((p) => p.tier === 1 && !p.adult);
+    const first = offered.filter((p) => p.tier === 1 && !p.adult);
     const fold = (title, list, cls = '') => `<details class="ore-group${cls}"${list.some((p) => p.id === cur) ? ' open' : ''}><summary>${esc(title)} <span class="muted">${list.length}</span></summary><div class="ore-options ore-tiles">${list.map(tile).join('')}</div></details>`;
     const groups = catalogue.GROUPS.map((g) => {
-        const list = catalogue.CATALOGUE.filter((p) => p.group === g.group && !first.includes(p));
+        const list = offered.filter((p) => p.group === g.group && !first.includes(p));
         return list.length ? fold(g.title, list, g.group === 'adult' ? ' ore-adult' : '') : '';
     }).join('');
     return `<fieldset class="ore-choice ore-picker"><legend>Platform</legend>
-<label for="dest-find">Find a platform (${catalogue.placeCount()} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
+<label for="dest-find">Find a platform (${catalogue.placeCount(outputs)} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
 <p class="muted" id="dest-find-none" aria-live="polite"></p>
 <div class="ore-options ore-tiles">${first.map(tile).join('')}</div>${groups}
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
@@ -558,7 +560,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     function destinationFields(x) {
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
-        const picker = platformPicker(cur);
+        const picker = platformPicker(cur, config.outputs);
         const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
@@ -604,7 +606,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
-        const p = platformOf(platform);
+        const p = platformOf(platform, config.outputs);
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
