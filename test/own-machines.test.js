@@ -4,7 +4,7 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const { serviceAuth } = require('openvibe-contracts');
-const { bootApi, request, userToken, manualClock, suite, silent, privateKey, ISSUER, OWNER, OTHER } = require('./helpers');
+const { bootApi, request, userToken, serviceToken, manualClock, suite, silent, privateKey, ISSUER, OWNER, OTHER } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { open } = require('../server/own-seal');
 
@@ -150,6 +150,108 @@ t('a person\'s machines carry all of their places, share them, and see nobody el
 
         const list = await request(api.base, 'GET', '/api/v1/own-machines', { token: me });
         assert.deepStrictEqual(list.body.machines.map((m) => [m.name, m.carries]), [['Home PC', 12]]);
+    } finally { await api.close(); }
+});
+
+/** A live where: own stream of OWNER with n places, and the coordinator. */
+async function ownLive(api, n) {
+    const { rt } = api;
+    const coordinator = createCoordinator({ rt, media: null, log: silent });
+    const me = userToken();
+    const id = (await request(api.base, 'POST', '/api/v1/streams', { token: me, body: { title: 'Mine', show_on_live: false } })).body.stream.id;
+    await request(api.base, 'PATCH', `/api/v1/streams/${id}`, { token: me, body: { where: 'own' } });
+    const dests = [];
+    for (let i = 0; i < n; i++) {
+        const d = await request(api.base, 'POST', `/api/v1/streams/${id}/destinations`, { token: me, body: { platform: 'custom', name: `Place ${i}`, server_url: 'rtmp://127.0.0.1:19350/app', stream_key: `live_key_${i}` } });
+        assert.strictEqual(d.status, 201, d.text);
+        dests.push(d.body.destination.id);
+    }
+    const ingest = await rt.store.workers.register({ kind: 'rtmp-ingest' });
+    await rt.store.workers.ready(ingest.id);
+    const admitted = await rt.store.sessions.admit({ definition: await rt.store.definitions.get(id), key: null, protocol: 'rtmp', worker: await rt.store.workers.get(ingest.id) });
+    await rt.store.sessions.transition(admitted.session.id, 'live');
+    return { coordinator, me, id, dests };
+}
+
+t('the same Link signing in again (a retry whose reply was lost) ends its earlier run: nothing waits on a ghost', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    try {
+        const { coordinator, me } = await ownLive(api, 4);
+        const first = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        assert.strictEqual(await count(rt, first.id), 4);
+        const epochs = new Map((await rt.store.outputs.forWorker(first.id)).map((o) => [o.id, o.delivery_epoch]));
+        // The reply to that sign-in never arrived; the Link signs in again with this run's new key.
+        const again = await register(api, LINK_A, OWNER, 'Home PC');
+        assert.strictEqual((await rt.store.workers.get(first.id)).state, 'stopped');
+        assert.strictEqual((await rt.store.workers.get(first.id)).stop_reason, 'signed_in_again');
+        await coordinator.syncTick();
+        assert.strictEqual(await count(rt, first.id), 0, 'the earlier run carries nothing');
+        const now = await rt.store.outputs.forWorker(again.id);
+        assert.strictEqual(now.length, 4, 'every place is on the run that answers');
+        for (const o of now) assert.ok(o.delivery_epoch > epochs.get(o.id), 'a new epoch: the earlier run\'s reports change nothing');
+        assert.strictEqual((await request(api.base, 'POST', `/api/v1/own-machine/${first.id}/heartbeat`, { token: first.token })).status, 404);
+        const list = await request(api.base, 'GET', '/api/v1/own-machines', { token: me });
+        assert.deepStrictEqual(list.body.machines.map((m) => m.id), [again.id], 'one Link, one machine');
+        // Two sign-ins of one Link at the same moment leave one run.
+        const both = await Promise.all([register(api, LINK_A, OWNER, 'Home PC'), register(api, LINK_A, OWNER, 'Home PC')]);
+        const alive = (await rt.store.workers.ofOwner(OWNER)).map((w) => w.id);
+        assert.strictEqual(alive.length, 1, JSON.stringify(alive));
+        assert.ok(both.some((b) => b.id === alive[0]));
+    } finally { await api.close(); }
+});
+
+t('a seal key no secret comes of (a low-order X25519 point) is refused at sign-in', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' } });
+    try {
+        const token = linkToken(LINK_A, OWNER);
+        for (const first of [0, 1]) {
+            const k = Buffer.concat([Buffer.from([first]), Buffer.alloc(31)]).toString('base64url');
+            const r = await request(api.base, 'POST', '/api/v1/own-machine/register', { token, body: { seal_key: k } });
+            assert.strictEqual(r.status, 400, r.text);
+            assert.strictEqual(r.body.code, 'openre.invalid_seal_key');
+        }
+        assert.deepStrictEqual(await api.rt.store.workers.ofOwner(OWNER), []);
+        assert.strictEqual((await request(api.base, 'POST', '/api/v1/own-machine/register', { token, body: { seal_key: sealPair().seal_key } })).status, 201);
+    } finally { await api.close(); }
+});
+
+t('a place whose key cannot be opened fails alone; the machine\'s other places still go out', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    try {
+        const { coordinator, dests } = await ownLive(api, 3);
+        // Sealed under a key this server no longer has (a rotation without OPENRE_SECRETS_KEY_PREVIOUS).
+        await rt.db.prepare('UPDATE destinations SET stream_key_enc = ? WHERE id = ?').run('v1.gone.AAAA.AAAA.AAAA', dests[1]);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const hb = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token });
+        assert.strictEqual(hb.status, 200, hb.text);
+        assert.deepStrictEqual(hb.body.outputs.map((o) => o.destination.id).sort(), [dests[0], dests[2]].sort());
+        const bad = (await rt.db.prepare('SELECT * FROM outputs WHERE destination_id = ?').all(dests[1]))[0];
+        assert.strictEqual(bad.state, 'failed');
+        assert.match(bad.last_error, /cannot be opened/);
+    } finally { await api.close(); }
+});
+
+t('a person\'s machines are theirs: not in the staff worker list nor the public readiness', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' } });
+    const { rt } = api;
+    try {
+        await register(api, LINK_A, OWNER, 'Alice\'s PC');
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        // A service acting for another person (X-OV-Subject) sees no machine, no owner and no machine name of this one.
+        const w = await request(api.base, 'GET', '/api/v1/workers', { token: serviceToken('live', ['openre.session.read']), headers: { 'X-OV-Subject': OTHER } });
+        assert.strictEqual(w.status, 200, w.text);
+        assert.ok(w.body.workers.some((x) => x.id === server.id));
+        assert.ok(!w.text.includes(OWNER) && !w.text.includes(LINK_A) && !w.text.includes('Alice'), w.text);
+        const ready = await request(api.base, 'GET', '/api/ready');
+        assert.ok(!ready.text.includes('restream-own'), ready.text);
+        // The person still sees their own.
+        const mine = await request(api.base, 'GET', '/api/v1/own-machines', { token: userToken() });
+        assert.deepStrictEqual(mine.body.machines.map((m) => m.name), ['Alice\'s PC']);
     } finally { await api.close(); }
 });
 

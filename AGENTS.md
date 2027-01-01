@@ -70,7 +70,9 @@ with `where: own` has its outputs given only to that person's ready machines (th
 server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
-its outputs with a new epoch; an older epoch's report changes nothing. A machine token opens no other route.
+its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
+earlier run the same way. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
 
 ## Secrets and security
 

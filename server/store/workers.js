@@ -43,8 +43,9 @@ function createWorkers({ db, config, clock }) {
         newestReady: db.prepare("SELECT * FROM workers WHERE kind = ? AND state = 'ready' ORDER BY generation DESC LIMIT 1"),
         stale: db.prepare(`SELECT * FROM workers WHERE state IN ${ALIVE} AND heartbeat_at < ?`),
         olderReady: db.prepare("SELECT * FROM workers WHERE kind = ? AND state IN ('starting', 'ready') AND generation < ?"),
-        alive: db.prepare(`SELECT * FROM workers WHERE state IN ${ALIVE} ORDER BY kind, generation`),
-        recent: db.prepare('SELECT * FROM workers ORDER BY started_at DESC LIMIT ?'),
+        // Our transport workers (readiness, the staff list): a person's machine is theirs, listed only to them (ofOwner).
+        alive: db.prepare(`SELECT * FROM workers WHERE state IN ${ALIVE} AND kind <> '${OWN_KIND}' ORDER BY kind, generation`),
+        recent: db.prepare(`SELECT * FROM workers WHERE kind <> '${OWN_KIND}' ORDER BY started_at DESC LIMIT ?`),
         insertOwn: db.prepare(`INSERT INTO workers (id, kind, generation, release, host, state, endpoints, started_at, ready_at, heartbeat_at,
             owner_subject, link_id, seal_key) VALUES (@id, '${OWN_KIND}', @generation, @release, @host, 'ready', '{}', @now, @now, @now, @owner, @link, @sealKey)`),
         // The person's ready machines, the least loaded first (two machines of one person share the work).
@@ -52,6 +53,7 @@ function createWorkers({ db, config, clock }) {
             FROM workers w WHERE w.kind = '${OWN_KIND}' AND w.owner_subject = ? AND w.state = 'ready' AND w.heartbeat_at >= ? ORDER BY carries, w.generation`),
         ofOwner: db.prepare(`SELECT w.*, (SELECT COUNT(*) FROM outputs o WHERE o.worker_id = w.id AND o.state IN ('pending', 'starting', 'live', 'error')) AS carries
             FROM workers w WHERE w.kind = '${OWN_KIND}' AND w.owner_subject = ? AND w.state IN ${ALIVE} ORDER BY w.started_at`),
+        ofLink: db.prepare(`SELECT * FROM workers WHERE kind = '${OWN_KIND}' AND link_id = ? AND state IN ${ALIVE}`),
     };
 
     const shape = (w) => (w ? { ...w, endpoints: parseJson(w.endpoints, {}) } : null);
@@ -83,6 +85,8 @@ function createWorkers({ db, config, clock }) {
         registerOwn,
         ownReady: async (owner) => (await q.ownReady.all(owner, now() - config.workers.leaseMs)).map(shape),
         ofOwner: async (owner) => (await q.ofOwner.all(owner)).map(shape),
+        /** The Link's machine rows still alive (one Link is one machine: a new sign-in ends the earlier run). */
+        ofLink: async (link) => (await q.ofLink.all(link)).map(shape),
         get: async (id) => shape(await q.get.get(id)),
         ready: async (id) => (await q.setReady.run(now(), now(), id)).changes > 0,
         setEndpoints: async (id, endpoints) => await q.setEndpoints.run(JSON.stringify(endpoints), id),

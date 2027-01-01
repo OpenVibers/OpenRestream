@@ -19,6 +19,16 @@ function publicKeyOf(x) {
     try { return crypto.createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x }, format: 'jwk' }); } catch { return null; }
 }
 
+/**
+ * A key a run may give at sign-in: an X25519 public key that agrees on a secret. A low-order point (all zeros, one, …)
+ * parses but no shared secret comes of it, so every seal to it would throw.
+ */
+function usableSealKey(x) {
+    const k = publicKeyOf(x);
+    if (!k) return false;
+    try { crypto.diffieHellman({ privateKey: crypto.generateKeyPairSync('x25519').privateKey, publicKey: k }); return true; } catch { return false; }
+}
+
 const info = (context) => Buffer.from(`openre.own-machine.v1:${context}`);
 const keyOf = (shared, epk, machineKey, context) => Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.from(`${epk}.${machineKey}`), info(context), 32));
 
@@ -43,4 +53,4 @@ function open(sealed, privateKey, context) {
     return Buffer.concat([d.update(Buffer.from(sealed.ct, 'base64url')), d.final()]).toString('utf8');
 }
 
-module.exports = { seal, open, publicKeyOf, ALG };
+module.exports = { seal, open, publicKeyOf, usableSealKey, ALG };

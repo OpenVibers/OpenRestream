@@ -18,7 +18,7 @@ const express = require('express');
 const { http, capabilities } = require('openvibe-contracts');
 const { StoreError, cleanText } = require('../store/definitions');
 const { OWN_KIND } = require('../store/workers');
-const { seal, publicKeyOf } = require('../own-seal');
+const { seal, usableSealKey } = require('../own-seal');
 
 const REPORT_STATES = Object.freeze(['starting', 'live', 'error', 'failed', 'stopped']);
 const PROGRESS_KEYS = Object.freeze(['fps', 'kbps', 'frames', 'dropped', 'speed']);
@@ -59,10 +59,17 @@ function createOwnMachinesRouter({ rt, auth }) {
 
     router.post('/own-machine/register', switchedOn, machineOnly, handle(async (req, res) => {
         const b = req.body || {};
-        if (!publicKeyOf(b.seal_key)) return fail(req, res, 400, 'openre.invalid_seal_key', 'seal_key is this run\'s X25519 public key (32 bytes, base64url)');
-        const w = await store.workers.registerOwn({
-            owner: req.caller.subject, link: req.caller.link, sealKey: b.seal_key,
-            release: cleanText(b.release, 40, '') || null, host: cleanText(b.name, 80, '') || null,
+        if (!usableSealKey(b.seal_key)) return fail(req, res, 400, 'openre.invalid_seal_key', 'seal_key is this run\'s X25519 public key (32 bytes, base64url)');
+        // One Link is one machine: signing in again (a retry whose reply was lost, a restart, the Link now someone
+        // else's) ends its earlier run in the same transaction, and that run's outputs come back with a new epoch.
+        const w = await rt.db.tx(async () => {
+            for (const old of await store.workers.ofLink(req.caller.link)) {
+                if (await store.workers.stop(old.id, 'signed_in_again')) await store.outputs.release(old.id);
+            }
+            return await store.workers.registerOwn({
+                owner: req.caller.subject, link: req.caller.link, sealKey: b.seal_key,
+                release: cleanText(b.release, 40, '') || null, host: cleanText(b.name, 80, '') || null,
+            });
         });
         res.status(201).json({ machine: machine(w), heartbeat_ms: config.workers.heartbeatMs, lease_ms: config.workers.leaseMs });
     }));
@@ -74,9 +81,23 @@ function createOwnMachinesRouter({ rt, auth }) {
         if (!now || now.state !== 'ready') return fail(req, res, 404, 'openre.machine_not_found', 'this machine was let go; sign in again');
         const outputs = [];
         for (const o of await store.outputs.ownFor(w.id, w.owner_subject)) {
-            const d = await store.outputs.destinationForWorker(o.destination_id);
-            if (!d) continue;
             const at = (field) => `${w.id}/${o.id}/${o.delivery_epoch}/${field}`;
+            let d;
+            let sealed;
+            try {
+                d = await store.outputs.destinationForWorker(o.destination_id);
+                if (!d) continue;
+                sealed = {
+                    stream_key: d.stream_key ? seal(d.stream_key, w.seal_key, at('stream_key')) : null,
+                    srt_passphrase: d.srt_passphrase ? seal(d.srt_passphrase, w.seal_key, at('srt_passphrase')) : null,
+                };
+            } catch {
+                // As on our server (OutputRunner.fail): a key that cannot be opened fails this output only, and the
+                // machine's other outputs still go out.
+                await store.outputs.report(o.id, { state: 'failed', last_error: 'this place\'s key cannot be opened; save it again', ended_at: clock.now() },
+                    { workerId: w.id, outputEpoch: o.delivery_epoch });
+                continue;
+            }
             outputs.push({
                 id: o.id, epoch: o.delivery_epoch, session_id: o.session_id, state: o.state,
                 desired: o.desired === 'run' && o.session_state === 'live' ? 'run' : 'stop',
@@ -85,10 +106,7 @@ function createOwnMachinesRouter({ rt, auth }) {
                     quality_preset: d.quality_preset, custom_video_bitrate: d.custom_video_bitrate, custom_audio_bitrate: d.custom_audio_bitrate,
                     custom_fps: d.custom_fps, custom_encoder_preset: d.custom_encoder_preset,
                 },
-                sealed: {
-                    stream_key: d.stream_key ? seal(d.stream_key, w.seal_key, at('stream_key')) : null,
-                    srt_passphrase: d.srt_passphrase ? seal(d.srt_passphrase, w.seal_key, at('srt_passphrase')) : null,
-                },
+                sealed,
             });
         }
         res.set('Cache-Control', 'no-store').json({ machine: machine(now), outputs });
