@@ -4,7 +4,10 @@
  * style of the destinations' routes, with their capabilities and owner check (a service with X-OV-Subject acts on that
  * person's streams only). Off with one chat everywhere (OPENRE_CHAT_RELAY + OPENRE_CHAT_RELAY_OUT): 503 openre.chat_places_off.
  *
- *   GET    /api/v1/streams/:id/chat-places   openre.output.read    { places: [place] }
+ *   GET    /api/v1/streams/:id/chat-places   openre.output.read    { places: [place] }, each with `read` while the
+ *                                  coordinator reads it (a Telegram group of a live stream): { state: connected |
+ *                                  reconnecting | stopped, error } in plain words (privacy mode, another program
+ *                                  polling the bot), else null
  *   POST   /api/v1/streams/:id/chat-places   openre.output.write   { platform, name?, on?, room?, secret } → 201 { place }
  *   PATCH  /api/v1/chat-places/:id           openre.output.write   { name?, on?, room?, secret? } (secret left out: kept)
  *   DELETE /api/v1/chat-places/:id           openre.output.write   204
@@ -18,11 +21,18 @@ const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { placeWriters } = require('../chat');
 const { testPlace } = require('../chat/places');
+const { createChatQueue, FRESH_MS } = require('../chat/queue');
 
 function createChatPlacesRouter({ rt, auth, request }) {
     const { store, config } = rt;
     const router = express.Router();
     const writers = placeWriters(request);
+    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
+    /** The places with what the coordinator last saw their reader do (chat_status, fresh only). */
+    async function withRead(streamId, places) {
+        const seen = new Map((await chatQueue.statusOf(streamId)).filter((s) => rt.clock.now() - s.updated_at < FRESH_MS && s.read).map((s) => [s.destination_id, s.read]));
+        return places.map((p) => ({ ...p, read: seen.has(p.id) ? { state: seen.get(p.id).state, error: seen.get(p.id).error || null } : null }));
+    }
     const fail = (req, res, status, code, detail) => http.sendProblem(res, status, code, { detail, ctx: req.ov });
     const handle = (fn) => async (req, res, next) => {
         if (!(config.chat.enabled && config.chat.relayOut)) return fail(req, res, 503, 'openre.chat_places_off', 'One chat everywhere is not switched on here yet.');
@@ -52,7 +62,7 @@ function createChatPlacesRouter({ rt, auth, request }) {
 
     router.get('/streams/:id/chat-places', auth.guard('openre.output.read'), handle(async (req, res) => {
         const d = await ownStream(req, res, req.params.id);
-        if (d) res.set('Cache-Control', 'no-store').json({ places: await store.chatPlaces.list(d.id) });
+        if (d) res.set('Cache-Control', 'no-store').json({ places: await withRead(d.id, await store.chatPlaces.list(d.id)) });
     }));
     router.post('/streams/:id/chat-places', auth.guard('openre.output.write'), handle(async (req, res) => {
         const d = await ownStream(req, res, req.params.id);

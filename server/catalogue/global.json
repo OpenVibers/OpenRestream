@@ -642,9 +642,9 @@
    ],
    "can": {
     "video": true,
-    "chat_read": false,
-    "chat_write": false,
-    "log": false,
+    "chat_read": true,
+    "chat_write": true,
+    "log": true,
     "controls": false,
     "link": false
    },

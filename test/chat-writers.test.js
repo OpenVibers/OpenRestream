@@ -164,7 +164,8 @@ t('Telegram: the bot writes "alex (Twitch): hello" silently and without a previe
     assert.strictEqual(calls.length, 4, 'a bad token or chat is never sent');
     const out = createRelayOut({ writers: { telegram: w }, accounts: ACCOUNT, log: silent });
     out.sync([target]);
-    assert.deepStrictEqual(out.status(), [], 'Telegram\'s chat is still off in the one list: nothing is written there yet');
+    assert.deepStrictEqual(out.status().map((s) => s.destination_id), [target.destination_id], 'Telegram\'s chat is on in the one list: written there');
+    out.stopAll();
 });
 
 t.run();

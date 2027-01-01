@@ -82,10 +82,15 @@ stream, at most 5, in the destinations' route style and checks; the secret seale
 as `has_secret` + `hint` (last 4); `POST /api/v1/chat-places/:id/test` sends "OpenVibe is connected to this chat." and says
 what the platform said (Telegram: whether the bot's privacy mode hides the group's lines, and what to press in BotFather).
 A place that is on is a writing target of its stream's live session beside the destinations (`mayWrite`: Discord is not in
-the catalogue, so it writes; Telegram waits for the catalogue's `chat_write`, which needs its reader first); a webhook or
+the catalogue, so it writes; Telegram as the catalogue's `chat_write` says, true); a Telegram place is read too
+(`server/chat/telegram.js`, no other switch): getUpdates long polling as the place's bot, one poller a bot token for all its
+places, in the coordinator only while it holds the lease; only the place's chat (id or @name), messages and channel posts,
+text or a caption, `reply_to`; line ids `<chat id>:<message id>`; what Telegram kept from before the poller started is
+dropped; privacy mode on, a 409 (another program polls the bot, or a webhook is set) and a refused token are said in plain
+words as the place's `read` in `GET …/chat-places` (from `chat_status`); a webhook or
 token the platform refuses (401/404) marks the place `connect_again` (`place_gone`, not in `chat_connect`) until a new one
 is pasted or its test works. Discord and Telegram calls go only through `server/own-server.js` `ownRequest`
-(`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast and Discord places are written to.
+(`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast, Discord and Telegram places are written to.
 Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
 owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
 `POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),

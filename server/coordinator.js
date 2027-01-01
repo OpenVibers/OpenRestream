@@ -132,9 +132,11 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 // Keys from connected accounts (OPENRE_ACCOUNT_KEYS): started, never waited for; a key that arrives
                 // gets its output at the next tick, and nothing else of the stream waits for it.
                 if (keys) keys.sync(await store.outputs.keyTargets());
-                if (chat) chat.sync(await store.outputs.chatTargets());
-                // Chat places (server/chat/places.js) switched on are written beside the destinations.
-                if (chat && chat.out) chat.out.sync([...await store.outputs.chatWriteTargets(), ...await store.chatPlaces.targets()]);
+                // Chat places (server/chat/places.js) switched on are written beside the destinations, and a Telegram
+                // place is read too: only here, under the lease, so one process polls each bot.
+                const places = chat && chat.out ? await store.chatPlaces.targets() : [];
+                if (chat) chat.sync([...await store.outputs.chatTargets(), ...places]);
+                if (chat && chat.out) chat.out.sync([...await store.outputs.chatWriteTargets(), ...places]);
                 // Everybody plays: polls whose time is up end (final counts as openre.poll.result); the rest count votes.
                 if (config.polls.enabled) out.pollsEnded = await store.polls.endDue();
                 if (chat && chat.votes) chat.votes.sync(await store.polls.open());

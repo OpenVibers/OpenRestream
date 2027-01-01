@@ -37,8 +37,8 @@ const PRIVACY_ON = 'The bot\'s privacy mode is on, so in a group it sees only co
     + '@BotFather, send /mybots, pick the bot, press Bot Settings, then Group Privacy, then Turn off. Then remove the bot from the group and add it again.';
 
 /**
- * Whether the one chat writes in a place of this platform: as the catalogue says where it lists the platform (Telegram:
- * once OpenVibe reads it too); Discord is no place to stream to, so the catalogue does not list it, and its places write.
+ * Whether the one chat writes in a place of this platform: as the catalogue says where it lists the platform (Telegram,
+ * read back by server/chat/telegram.js); Discord is no place to stream to, so the catalogue does not list it, and its places write.
  */
 const placeWrites = (platform) => !catalogue.entry(platform) || catalogue.can(platform, 'chat_write');
 const NOT_YET = 'OpenVibe does not write in Telegram chats yet: the place is kept, and its test works now.';
@@ -163,4 +163,4 @@ async function testPlace(place, account, writers) {
     }
 }
 
-module.exports = { createChatPlaces, egressFetch, testPlace, goneWords, placeWrites, MAX_A_STREAM, PLATFORMS, HELLO };
+module.exports = { createChatPlaces, egressFetch, testPlace, goneWords, placeWrites, MAX_A_STREAM, PLATFORMS, HELLO, PRIVACY_ON };
