@@ -13,7 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const dgram = require('dgram');
-const { rtmpCopyArgs, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
+const { rtmpCopyArgs, rtmpShapeArgs, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
 const { validateDestinationUrl, checkResolvedHost } = require('../../server/destination-url');
 
 /** A free even UDP port (the WebRTC source's ffmpeg takes it and its +1 for RTCP). */
@@ -121,6 +121,7 @@ class OutputRunner {
         if (!destUrl) return this.fail('destination has no usable URL or stream key', { cooldown: false });
         this.preset = resolvePreset(dest);
         this.overrides = customOverrides(dest);
+        this.shape = { shape: dest.shape || 'as_is', cropX: dest.crop_x ?? null };
         if (this.source === 'webrtc') {
             const prep = await this.prepareWebrtc();
             if (!this.canStartOutput()) return;
@@ -193,11 +194,14 @@ class OutputRunner {
 
     spawn(destUrl, address = null) {
         const pinned = pinDestUrl(destUrl, address);
+        const preset = this.preset || resolvePreset({});
+        const shape = this.shape || { shape: 'as_is', cropX: null };
+        const overrides = this.overrides || {};
         const args = withProgress(this.source === 'jsmpeg'
-            ? jsmpegArgs(this.inputUrl, pinned.url, this.preset || resolvePreset({}), this.overrides ? { overrides: this.overrides } : {})
+            ? jsmpegArgs(this.inputUrl, pinned.url, preset, { overrides, ...shape })
             : this.source === 'webrtc'
-                ? webrtcArgs(this.sdpPath, pinned.url, this.preset || resolvePreset({}), { hasAudio: this.hasAudio, overrides: this.overrides || {} })
-                : rtmpCopyArgs(this.inputUrl, pinned.url));
+                ? webrtcArgs(this.sdpPath, pinned.url, preset, { hasAudio: this.hasAudio, overrides, ...shape })
+                : shape.shape === 'as_is' ? rtmpCopyArgs(this.inputUrl, pinned.url) : rtmpShapeArgs(this.inputUrl, pinned.url, preset, { overrides, ...shape }));
         if (pinned.extra.length) args.splice(args.lastIndexOf(pinned.url), 0, ...pinned.extra);
         const rtmps = destUrl.startsWith('rtmps://');
         const bin = rtmps && this.o.ffmpegOpenSslPath && fs.existsSync(this.o.ffmpegOpenSslPath) ? this.o.ffmpegOpenSslPath : this.o.ffmpegPath;
