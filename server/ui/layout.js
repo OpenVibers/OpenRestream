@@ -149,6 +149,11 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .ore-option:has(input:checked){border-color:var(--ore-accent);box-shadow:inset 0 0 0 1px var(--ore-accent)}.ore .ore-option:has(input:focus-visible){outline:2px solid var(--ore-accent);outline-offset:2px}
 .ore .ore-option input{margin:.3em 0 0;accent-color:var(--ore-accent);flex:none}.ore .ore-option strong{display:block}.ore .ore-option .muted{display:block;font-size:.86rem;margin-top:2px}
 .ore .ore-tiles{grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}.ore .ore-tiles .ore-option{align-items:center;min-height:44px}.ore .ore-tiles .ore-option input{margin:0}.ore .ore-tiles .ore-platform{background:none;padding:0;white-space:normal}
+.ore .ore-picker input[type=search]{width:100%;min-height:44px;box-sizing:border-box}.ore .ore-option[hidden]{display:none}
+.ore .ore-group{border:1px solid var(--ore-line);border-radius:8px;margin:8px 0;padding:0 10px}.ore .ore-group>summary{min-height:44px;display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}
+.ore .ore-group>summary:focus-visible{outline:2px solid var(--ore-accent);outline-offset:2px}.ore .ore-group .ore-options{padding-bottom:10px}
+.ore .ore-option .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--k,60%),var(--ore-text))}:root[data-theme-mode="light"] .ore .ore-option .ore-platform{--ore-mark:color-mix(in srgb,var(--c,var(--ore-accent)) var(--kl,60%),var(--ore-text))}
+.ore .ore-option .ore-platform svg{color:var(--ore-mark)}.ore-letter text{fill:var(--ore-mark,currentColor);font-family:system-ui,sans-serif}.ore #dest-near select{min-height:44px}
 .ore .nf-links{list-style:none;margin:22px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:10px}
 .ore .nf-links a{display:inline-block;padding:9px 16px;border-radius:999px;border:1px solid var(--ore-line);background:var(--ore-panel);color:var(--ore-text);text-decoration:none;font-weight:600}
 .ore .nf-links a:hover,.ore .nf-links a:focus-visible{border-color:var(--ore-accent);outline:0}

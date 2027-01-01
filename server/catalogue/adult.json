@@ -1,0 +1,616 @@
+{
+ "group": "adult",
+ "title": "18+",
+ "platforms": [
+  {
+   "id": "chaturbate",
+   "name": "Chaturbate",
+   "aka": [],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Chaturbate chooses)",
+     "area": "auto",
+     "url": "rtmp://global.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Mumbai",
+     "area": "as",
+     "url": "rtmp://bom.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://sin.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Taiwan",
+     "area": "as",
+     "url": "rtmp://tsa.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Tokyo",
+     "area": "as",
+     "url": "rtmp://nrt.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmp://syd.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Sofia",
+     "area": "eu",
+     "url": "rtmp://sof.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Warsaw",
+     "area": "eu",
+     "url": "rtmp://waw.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Helsinki",
+     "area": "eu",
+     "url": "rtmp://hel.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmp://ams.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmp://fra.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Madrid",
+     "area": "eu",
+     "url": "rtmp://mad.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Milan",
+     "area": "eu",
+     "url": "rtmp://mxp.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Rotterdam",
+     "area": "eu",
+     "url": "rtmp://rtm.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Bogotá",
+     "area": "sa",
+     "url": "rtmp://bog.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "São Paulo",
+     "area": "sa",
+     "url": "rtmp://gru.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Austin, US",
+     "area": "na",
+     "url": "rtmp://aus.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Chicago, US",
+     "area": "na",
+     "url": "rtmp://chi.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Ashburn, US",
+     "area": "na",
+     "url": "rtmp://ash.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Atlanta, US",
+     "area": "na",
+     "url": "rtmp://atl.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://mia.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Los Angeles, US",
+     "area": "na",
+     "url": "rtmp://lax.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Phoenix, US",
+     "area": "na",
+     "url": "rtmp://phx.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Salt Lake City, US",
+     "area": "na",
+     "url": "rtmp://slc.live.mmcdn.com/live-origin"
+    },
+    {
+     "region": "Seattle, US",
+     "area": "na",
+     "url": "rtmp://sea.live.mmcdn.com/live-origin"
+    }
+   ],
+   "key_page": "https://chaturbate.com/b/?useExternalSoftware=true",
+   "limits": {
+    "bitrate_kbps": 50000,
+    "resolution": "3840x2160",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": true,
+   "docs": "https://support.chaturbate.com/hc/en-us/articles/360037971952-How-do-I-set-up-OBS",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "stripchat",
+   "name": "Stripchat",
+   "aka": [],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Stripchat chooses)",
+     "area": "auto",
+     "url": "rtmp://live.doppiocdn.com/ext"
+    }
+   ],
+   "key_page": "https://stripchat.com/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": true,
+   "docs": "https://stripchat.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "bongacams",
+   "name": "BongaCams",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (BongaCams chooses)",
+     "area": "auto",
+     "url": "rtmp://auto.origin.gnsbc.com:1934/live"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://z-eu.origin.gnsbc.com:1934/live"
+    },
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmp://z-us.origin.gnsbc.com:1934/live"
+    }
+   ],
+   "key_page": "https://bongacams.com/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": true,
+   "docs": "https://bongacams.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "cam4",
+   "name": "CAM4",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://origin.cam4.com/cam4-origin-live"
+    }
+   ],
+   "key_page": "https://www.cam4.com/",
+   "limits": {
+    "bitrate_kbps": 3000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": true,
+   "docs": "https://www.cam4.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "camsoda",
+   "name": "CamSoda",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmp://obs-ingest-na.livemediahost.com/cam_obs"
+    },
+    {
+     "region": "South America",
+     "area": "sa",
+     "url": "rtmp://obs-ingest-sa.livemediahost.com/cam_obs"
+    },
+    {
+     "region": "Asia",
+     "area": "as",
+     "url": "rtmp://obs-ingest-as.livemediahost.com/cam_obs"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://obs-ingest-eu.livemediahost.com/cam_obs"
+    },
+    {
+     "region": "Oceania",
+     "area": "oc",
+     "url": "rtmp://obs-ingest-oc.livemediahost.com/cam_obs"
+    }
+   ],
+   "key_page": "https://www.camsoda.com/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": true,
+   "docs": "https://www.camsoda.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "myfreecams",
+   "name": "MyFreeCams",
+   "aka": [
+    "MFC"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (MyFreeCams chooses)",
+     "area": "auto",
+     "url": "rtmp://publish.myfreecams.com/NxServer"
+    },
+    {
+     "region": "Australia",
+     "area": "oc",
+     "url": "rtmp://publish-syd.myfreecams.com/NxServer"
+    },
+    {
+     "region": "East Asia",
+     "area": "as",
+     "url": "rtmp://publish-tyo.myfreecams.com/NxServer"
+    },
+    {
+     "region": "Europe East",
+     "area": "eu",
+     "url": "rtmp://publish-buh.myfreecams.com/NxServer"
+    },
+    {
+     "region": "Europe West",
+     "area": "eu",
+     "url": "rtmp://publish-ams.myfreecams.com/NxServer"
+    },
+    {
+     "region": "North America East",
+     "area": "na",
+     "url": "rtmp://publish-ord.myfreecams.com/NxServer"
+    },
+    {
+     "region": "North America West",
+     "area": "na",
+     "url": "rtmp://publish-tuk.myfreecams.com/NxServer"
+    },
+    {
+     "region": "South America",
+     "area": "sa",
+     "url": "rtmp://publish-sao.myfreecams.com/NxServer"
+    }
+   ],
+   "key_page": "https://www.myfreecams.com/",
+   "limits": {
+    "bitrate_kbps": 10000,
+    "resolution": null,
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": true,
+   "docs": "https://www.myfreecams.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "onlyfans",
+   "name": "OnlyFans",
+   "aka": [
+    "OnlyFans.com",
+    "OF"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://cloudbetastreaming.onlyfans.com/live"
+    }
+   ],
+   "key_page": "https://onlyfans.com/my/settings/other",
+   "limits": {
+    "bitrate_kbps": 2500,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": true,
+   "docs": "https://onlyfans.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "xlovecam",
+   "name": "XLoveCam",
+   "aka": [
+    "XLoveCam.com",
+    "xlove"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://nl.eu.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "Romania",
+     "area": "eu",
+     "url": "rtmp://ro.eu.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "US East",
+     "area": "na",
+     "url": "rtmp://usec.na.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "US West",
+     "area": "na",
+     "url": "rtmp://uswc.na.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "Canada",
+     "area": "na",
+     "url": "rtmp://ca.na.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "South America",
+     "area": "sa",
+     "url": "rtmp://co.sa.stream.xlove.com/performer-origin"
+    },
+    {
+     "region": "Asia",
+     "area": "as",
+     "url": "rtmp://sg.as.stream.xlove.com/performer-origin"
+    }
+   ],
+   "key_page": "https://www.xlovecam.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "fr",
+    "es",
+    "de",
+    "it"
+   ],
+   "adult": true,
+   "docs": "https://www.xlovecam.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "joystick-tv",
+   "name": "Joystick.TV",
+   "aka": [
+    "Joystick"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps",
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmps://ingest.playbackhost.com:1937/live/"
+    },
+    {
+     "region": "North America, plain",
+     "area": "na",
+     "url": "rtmp://ingest.playbackhost.com/live/"
+    },
+    {
+     "region": "North America Southeast",
+     "area": "na",
+     "url": "rtmps://ingest-na-se.playbackhost.com:1937/live/"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmps://ingest-eu.playbackhost.com:1937/live/"
+    }
+   ],
+   "key_page": "https://joystick.tv/stream-settings",
+   "limits": {
+    "bitrate_kbps": 7500,
+    "resolution": null,
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": true,
+   "docs": "https://support.joystick.tv/live_streaming/",
+   "checked": "2026-12-31"
+  }
+ ]
+}
