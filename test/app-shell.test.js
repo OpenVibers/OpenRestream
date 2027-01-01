@@ -41,4 +41,16 @@ t('session cards escape content and distinguish missing measurements', () => {
     assert.ok(h.includes('data-ovk-sheet') && h.includes('<dialog') && h.includes('/sessions/s_test'));
     assert.ok(h.includes('Twitch') && h.includes('<svg'));
 });
+t('session cards name a custom destination by its place, never by its id', () => {
+    // The rows sessionTable passes are store.outputs.getDestination rows: they carry their own dst_ id.
+    const h = cards.session({ id: 's_custom', state: 'ended', created_at: 1700000000000, ended_at: 1700003600000 }, { title: 'Mixed' }, [{ state: 'stopped' }], [
+        { id: 'dst_01OWNSERVER', platform: 'custom', server_url: 'rtmp://ingest.example.com/live' },
+        { id: 'dst_02CASTR', platform: 'custom', server_url: 'rtmp://ny.castr.io/static' },
+        { id: 'dst_03TWITCH', platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app' },
+    ]);
+    const marks = h.slice(h.indexOf('ore-session-destinations'), h.indexOf('</div>', h.indexOf('ore-session-destinations')));
+    assert.ok(!marks.includes('dst_'), 'no destination id shown as a platform');
+    assert.ok(marks.includes('<span>custom</span>'), 'your own server shows as custom, with the link mark');
+    assert.ok(marks.includes('<span>Castr</span>') && marks.includes('<span>Twitch</span>'), 'a custom server of a known place, and a platform, by name');
+});
 void t.run();

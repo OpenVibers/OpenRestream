@@ -13,6 +13,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
   is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
   and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
+  The public page "Everywhere you can stream" (`server/ui/places.js`, `/platforms` and `/platforms/<id>`) counts the
+  places with `catalogue.placeCount()` (never a number by hand), searches as the picker does, and is in the sitemap
+  (18+ pages are noindex and left out).
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
