@@ -5,7 +5,7 @@
 // by the worker; a new API process starts and serves the same live session.
 const assert = require('assert');
 const path = require('path');
-const { tmpDir, testEnv, child, waitFor, request, userToken, freePort, sleep, suite, OWNER, multiProcess } = require('./helpers');
+const { tmpDir, testEnv, child, waitFor, request, userToken, apiChild, sleep, suite, OWNER, multiProcess } = require('./helpers');
 const { load } = require('../server/config');
 const { openRuntime } = require('../server/store');
 
@@ -22,23 +22,17 @@ let sessionId;
 let workerId;
 const token = userToken({ subjectId: OWNER });
 
-async function startApi() {
-    const p = child('server/index.js', env);
-    const base = `http://127.0.0.1:${env.PORT}`;
-    await waitFor(async () => { try { return (await request(base, 'GET', '/api/ready')).status === 200; } catch { return false; } }, { what: 'openre-api ready' });
-    return { proc: p, base };
-}
-
 t('setup: API process + fake worker process holding a live session', async () => {
-    env = await testEnv(dir, { PORT: String(await freePort()), OPENRE_WORKER_HEARTBEAT_MS: '200', OPENRE_WORKER_LEASE_MS: '1500' });
+    env = await testEnv(dir, { OPENRE_WORKER_HEARTBEAT_MS: '200', OPENRE_WORKER_LEASE_MS: '1500' });
     const rt = await openRuntime({ config: load(env), log: { log() {}, warn() {}, error() {} } });
     const { definition } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'Restart test' });
     rt.db.close();
-    api = await startApi();
+    api = await apiChild(env);
     fake = child(path.join('test', 'fixtures', 'fake-worker.js'), { ...env, FAKE_STREAM_ID: definition.id });
     await waitFor(() => /SESSION (ses_\S+) WORKER (wrk_\S+)/.test(fake.output), { what: 'fake worker session' });
     [, sessionId, workerId] = /SESSION (ses_\S+) WORKER (wrk_\S+)/.exec(fake.output);
     const r = await request(api.base, 'GET', `/api/v1/sessions/${sessionId}`, { token });
+    assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.session.state, 'live');
 });
 
@@ -59,7 +53,7 @@ t('stopping the API (SIGTERM) leaves the worker process and its session alone', 
 });
 
 t('a new API process serves the same live session', async () => {
-    api = await startApi();
+    api = await apiChild(env);
     const r = await request(api.base, 'GET', `/api/v1/sessions/${sessionId}`, { token });
     assert.strictEqual(r.status, 200);
     assert.strictEqual(r.body.session.state, 'live');

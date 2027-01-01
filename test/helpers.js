@@ -144,6 +144,29 @@ function child(script, env, { onLine } = {}) {
     return proc;
 }
 
+/**
+ * openre-api as its own process, on a port the kernel gives it when it listens. Never a port picked earlier with
+ * freePort(): between that pick and the API's listen (a second or more under CI load) another test's API can take it,
+ * this API then fails to start (EADDRINUSE) and the other one answers /api/ready and 401s our tokens. The base comes from this process's own "listening on" line, so nothing else can answer for it.
+ */
+async function apiChild(env) {
+    const proc = child('server/index.js', { ...env, PORT: '0' });
+    try {
+        const port = await waitFor(() => {
+            const m = /\[openre-api\] listening on http:\/\/[^\s:]+:(\d+)/.exec(proc.output);
+            if (m) return Number(m[1]);
+            if (proc.exitCode !== null) throw new Error(`openre-api exited ${proc.exitCode} before it listened:\n${proc.output.slice(-2000)}`);
+            return null;
+        }, { what: 'openre-api listening' });
+        const base = `http://127.0.0.1:${port}`;
+        await waitFor(async () => { try { return (await request(base, 'GET', '/api/ready')).status === 200; } catch { return false; } }, { what: 'openre-api ready' });
+        return { proc, base };
+    } catch (err) {
+        proc.kill('SIGKILL');
+        throw err;
+    }
+}
+
 async function waitFor(pred, { timeoutMs = 10000, intervalMs = 50, what = 'condition' } = {}) {
     const until = Date.now() + timeoutMs;
     for (;;) {
@@ -203,6 +226,6 @@ async function outboxEnvelopes(db) {
 }
 
 module.exports = {
-    ROOT, ISSUER, privateKey, publicKey, SECRETS_KEY, OWNER, OTHER, silent, serviceToken, userToken, manualClock, tmpDir, testEnv, testDb, multiProcess, keepOpen,
+    ROOT, ISSUER, privateKey, publicKey, SECRETS_KEY, OWNER, OTHER, silent, serviceToken, userToken, manualClock, tmpDir, testEnv, testDb, multiProcess, keepOpen, apiChild,
     runtime, bootApi, request, freePort, child, waitFor, sleep, hasFfmpeg, publish, rtmpSink, suite, outboxTypes, outboxEnvelopes,
 };

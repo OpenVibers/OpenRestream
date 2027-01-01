@@ -14,7 +14,7 @@ const http = require('http');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
 const {
-    tmpDir, testEnv, multiProcess, child, waitFor, request, userToken, freePort, sleep, suite, hasFfmpeg, rtmpSink, OWNER,
+    tmpDir, testEnv, multiProcess, child, waitFor, request, userToken, freePort, apiChild, sleep, suite, hasFfmpeg, rtmpSink, OWNER,
 } = require('./helpers');
 
 if (!hasFfmpeg()) {
@@ -55,9 +55,10 @@ function startChild(script, extra = {}) {
     return p;
 }
 async function startApi() {
-    const p = startChild('server/index.js');
-    await waitFor(async () => { try { return (await request(base, 'GET', '/api/ready')).status === 200; } catch { return false; } }, { what: 'api ready' });
-    return p;
+    const started = await apiChild(env);
+    procs.push(started.proc);
+    base = started.base;
+    return started.proc;
 }
 
 /** ffmpeg POSTs MPEG-TS to http://127.0.0.1:<port>/<key>/<w>/<h>/ — Live's JSMPEG broadcaster command. */
@@ -109,7 +110,6 @@ t('setup: stubs and the four OpenRestream processes', async () => {
     jsmpegPort = await freePort();
     const dir = tmpDir();
     env = await testEnv(dir, {
-        PORT: String(await freePort()),
         OPENRE_JSMPEG_PORT: String(jsmpegPort),
         OPENRE_JSMPEG_BIND: '127.0.0.1',
         OPENRE_JSMPEG_INTERNAL_PORT_MIN: String(22000 + Math.floor(Math.random() * 20000)),
@@ -128,7 +128,6 @@ t('setup: stubs and the four OpenRestream processes', async () => {
         OPENRE_MAX_RESTARTS: '3',
     });
     env.OPENRE_JSMPEG_INTERNAL_PORT_MAX = String(Number(env.OPENRE_JSMPEG_INTERNAL_PORT_MIN) + 20);
-    base = `http://127.0.0.1:${env.PORT}`;
     coordinator = startChild('workers/coordinator.js');
     ingest1 = startChild('workers/jsmpeg.js');
     startChild('workers/restream-worker.js');
