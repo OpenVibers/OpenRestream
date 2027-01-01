@@ -11,6 +11,9 @@
  *   GET    /api/v1/streams/:id/keys             openre.stream.read     key metadata (never a key)
  *   POST   /api/v1/streams/:id/keys/rotate      openre.key.rotate      { grace_seconds, end_sessions } → new key, shown once
  *   GET    /api/v1/streams/:id/destinations     openre.output.read
+ *   GET    /api/v1/streams/:id/route            openre.output.read     which device carries each place and why, in plain
+ *                                  words (server/routing/plan.js); ?device=&kbps=&places= also answers what would change
+ *                                  with that device's limits (a dry run with the same function; nothing moves)
  *   POST   /api/v1/streams/:id/destinations     openre.output.write
  *   PATCH  /api/v1/destinations/:id             openre.output.write    stream_key / srt_passphrase are write-only
  *   DELETE /api/v1/destinations/:id             openre.output.write
@@ -48,6 +51,8 @@ const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
+const { plan: routePlan, say } = require('../routing/plan');
+const { worldOf } = require('../routing/world');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -254,6 +259,42 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.get('/streams/:id/destinations', guard('openre.output.read'), handle(async (req, res) => {
         const d = await loadDefinition(req, res, req.params.id);
         if (d) res.json({ destinations: await store.outputs.destinations(d.id) });
+    }));
+
+    router.get('/streams/:id/route', guard('openre.output.read'), handle(async (req, res) => {
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        const world = await worldOf(rt, d);
+        const shown = (p, w) => p.places.map((x) => {
+            const pl = w.places.find((y) => y.id === x.id);
+            const dev = w.devices.find((y) => y.id === x.device);
+            return { ...x, name: pl.name, platform: pl.platform, kbps: pl.kbps, device: dev ? { id: dev.id, name: dev.name } : null, words: say(x, w) };
+        });
+        const now = routePlan(world);
+        const q = req.query || {};
+        let whatIf = null;
+        if (q.device !== undefined) {
+            const target = world.devices.find((x) => x.id === q.device);
+            if (!target) return fail(req, res, 400, 'openre.invalid_field', 'device is one of this stream\'s devices');
+            const limits = { ...target.limits };
+            for (const k of ['kbps', 'places']) {
+                if (q[k] === undefined) continue;
+                const n = Number(q[k]);
+                if (!Number.isSafeInteger(n) || n < 0 || n > 10_000_000) return fail(req, res, 400, 'openre.invalid_field', `${k} is a whole number`);
+                limits[k] = n;
+            }
+            // The same world with other limits, planned from what runs now: only the places that would change.
+            const other = { ...world, devices: world.devices.map((x) => (x.id === target.id ? { ...x, limits } : x)), current: { ...world.current } };
+            for (const x of now.places) if (x.device) other.current[x.id] = { ...(world.current[x.id] || {}), device: x.device };
+            const next = shown(routePlan(other), other);
+            const before = new Map(now.places.map((x) => [x.id, x.device]));
+            whatIf = { device: target.id, limits, places: next.filter((x) => (x.device && x.device.id) !== before.get(x.id)) };
+        }
+        res.set('Cache-Control', 'no-store').json({
+            stream_id: d.id, where: d.run_where || 'server', at: iso(now.at), places: shown(now, world),
+            devices: world.devices.map((x) => ({ id: x.id, name: x.name, kind: x.kind, up: x.up, ...now.devices.find((y) => y.id === x.id) })),
+            relays: now.relays, what_if: whatIf,
+        });
     }));
 
     router.post('/streams/:id/destinations', guard('openre.output.write'), handle(async (req, res) => {
