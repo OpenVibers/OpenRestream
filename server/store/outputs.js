@@ -17,9 +17,10 @@ const { watchAddress } = require('../chat/peertube');
 const { channelKey } = require('../chat/goodgame');
 const { rumbleUrl, ROOM: RUMBLE_ROOM } = require('../chat/rumble');
 const { zapRoom } = require('../chat/zapstream');
+const { userRef } = require('../chat/twitcasting');
 const { OWNCAST_TOKEN } = require('../chat/writers');
 
-const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'rumble', 'zap-stream', 'custom']);
+const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'rumble', 'zap-stream', 'twitcasting', 'custom']);
 // What a server a person typed the address of keeps as its channel_ref, in the form it is saved (null: not one).
 const OWN_REF = { owncast: ownAddress, peertube: watchAddress };
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
@@ -214,6 +215,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             else if (platform === 'goodgame' && channelKey(raw)) f.channel_ref = channelKey(raw);
             // zap.stream: the stream's naddr, saved again with the public wss relays it names that fit 200 (server/chat/zapstream.js).
             else if (platform === 'zap-stream' && zapRoom(raw)) f.channel_ref = zapRoom(raw);
+            else if (platform === 'twitcasting' && userRef(raw)) f.channel_ref = userRef(raw);
             else throw new StoreError(400, 'openre.invalid_channel_ref',
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
                 : platform === 'twitch' ? 'channel_ref for twitch is the channel login (letters, digits, _), or empty'
@@ -222,6 +224,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 : platform === 'peertube' ? 'channel_ref for peertube is the watch address of your live (https://your-server/w/…, a public server), or empty'
                 : platform === 'goodgame' ? 'channel_ref for goodgame is the channel name from its address (goodgame.ru/<name>), or empty'
                 : platform === 'zap-stream' ? 'channel_ref for zap-stream is the stream\'s address (naddr1… or https://zap.stream/naddr1…) naming a public wss relay, or empty'
+                : platform === 'twitcasting' ? 'channel_ref for twitcasting is your user id from its address (twitcasting.tv/<id>), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {
             // A platform change without a new channel: the old platform's channel names nobody on the new one (a Twitch

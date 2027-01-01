@@ -43,7 +43,8 @@
         "goodgame",
         "telegram",
         "rumble",
-        "zap-stream"
+        "zap-stream",
+        "twitcasting"
       ],
       "description": "The platform the line was born on."
     },
