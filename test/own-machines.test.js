@@ -206,6 +206,31 @@ t('the same Link signing in again (a retry whose reply was lost) ends its earlie
     } finally { await api.close(); }
 });
 
+t('each machine says which Link it is and how many places its own upload test says it carries', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' } });
+    try {
+        const me = userToken();
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        const b = await register(api, LINK_B, OWNER, 'Laptop');
+        const list = async () => (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.machines.map((m) => [m.name, m.link_id, m.fits]);
+        assert.deepStrictEqual(await list(), [['Home PC', LINK_A, null], ['Laptop', LINK_B, null]], 'no upload test said yet');
+        const beat = async (m, body) => {
+            const r = await request(api.base, 'POST', `/api/v1/own-machine/${m.id}/heartbeat`, { token: m.token, body });
+            assert.strictEqual(r.status, 200, r.text);
+            return r.body.machine;
+        };
+        assert.strictEqual((await beat(a, { fits: 7 })).fits, 7);
+        assert.strictEqual((await beat(a, undefined)).fits, 7, 'a heartbeat without it keeps the last one');
+        // Not a whole number from 0 to 1000: not kept, and the heartbeat (the lease) still counts.
+        for (const bad of [1001, -1, 2.5, '7', null, true]) assert.strictEqual((await beat(a, { fits: bad })).fits, 7, JSON.stringify(bad));
+        assert.strictEqual((await beat(b, { fits: 0 })).fits, 0, 'an upload that carries no place says so');
+        assert.deepStrictEqual(await list(), [['Home PC', LINK_A, 7], ['Laptop', LINK_B, 0]]);
+        // Only for the person's machines: our restream worker's heartbeat keeps no fits.
+        const server = await api.rt.store.workers.register({ kind: 'restream' });
+        assert.strictEqual((await api.rt.store.workers.heartbeat(server.id, { fits: 3 })).fits, null);
+    } finally { await api.close(); }
+});
+
 t('a seal key no secret comes of (a low-order X25519 point) is refused at sign-in', async () => {
     const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' } });
     try {
@@ -496,6 +521,11 @@ t('the machine goes away: after the wait our server takes the first 10 places ov
         const places = (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.places;
         assert.deepStrictEqual(places.map((p) => p.runs_on), [...Array(10).fill('server'), 'own', 'own']);
         assert.ok(places.every((p) => p.stream_id === id && p.machine === null));
+        // The route shows where they really run: our restream worker, beside the person's machine that is away.
+        const route = (await request(api.base, 'GET', `/api/v1/streams/${id}/route`, { token: me })).body;
+        assert.deepStrictEqual(route.devices.map((x) => [x.id, x.kind, x.up]), [[server.id, 'server', true]]);
+        assert.deepStrictEqual(route.places.map((x) => (x.device ? x.device.id : null)), [...Array(10).fill(server.id), null, null]);
+        assert.strictEqual(route.places[0].words, 'Place 0 stays on OpenVibe\'s server.');
         // Our restream worker runs them as any of its own.
         assert.strictEqual(await count(rt, server.id), 10);
 

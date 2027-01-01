@@ -34,6 +34,7 @@ function createWorkers({ db, config, clock }) {
             VALUES (@id, @kind, @generation, @release, @pid, @host, 'starting', @endpoints, @now, @now)`),
         get: db.prepare('SELECT * FROM workers WHERE id = ?'),
         heartbeat: db.prepare(`UPDATE workers SET heartbeat_at = ? WHERE id = ? AND state IN ${ALIVE}`),
+        setFits: db.prepare(`UPDATE workers SET fits = ? WHERE id = ? AND kind = '${OWN_KIND}' AND state IN ${ALIVE}`),
         renewLeases: db.prepare("UPDATE ingest_sessions SET lease_expires_at = ? WHERE worker_id = ? AND state IN ('starting', 'live', 'ending')"),
         setReady: db.prepare("UPDATE workers SET state = 'ready', ready_at = ?, heartbeat_at = ? WHERE id = ? AND state = 'starting'"),
         setEndpoints: db.prepare('UPDATE workers SET endpoints = ? WHERE id = ?'),
@@ -90,11 +91,15 @@ function createWorkers({ db, config, clock }) {
         get: async (id) => shape(await q.get.get(id)),
         ready: async (id) => (await q.setReady.run(now(), now(), id)).changes > 0,
         setEndpoints: async (id, endpoints) => await q.setEndpoints.run(JSON.stringify(endpoints), id),
-        /** Heartbeat + renew the leases of every session this worker owns, in one transaction. */
-        async heartbeat(id) {
+        /**
+         * Heartbeat + renew the leases of every session this worker owns, in one transaction. A person's machine may say
+         * how many places it carries by its own upload test (fits); left out, the last one it said stays.
+         */
+        async heartbeat(id, { fits } = {}) {
             return await db.tx(async () => {
                 const alive = (await q.heartbeat.run(now(), id)).changes > 0;
                 if (alive) await q.renewLeases.run(now() + config.workers.leaseMs, id);
+                if (alive && fits !== undefined) await q.setFits.run(fits, id);
                 return shape(await q.get.get(id));
             });
         },

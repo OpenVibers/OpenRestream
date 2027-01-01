@@ -105,7 +105,7 @@ const FILES = [
     ['chat_status.json', 'SELECT * FROM chat_status WHERE stream_id = ANY($2) ORDER BY updated_at DESC'],
     ['connected_accounts.json', `SELECT platform, account_id, login, name, scopes, expires_at, state, error, source, created_at, updated_at,
         access_enc IS NOT NULL AS has_sign_in FROM connected_accounts WHERE owner_subject = ANY($1) ORDER BY created_at DESC`],
-    ['own_machines.json', `SELECT id, kind, link_id, host, release, state, started_at, ready_at, heartbeat_at, stopped_at, stop_reason
+    ['own_machines.json', `SELECT id, kind, link_id, host, release, fits, state, started_at, ready_at, heartbeat_at, stopped_at, stop_reason
         FROM workers WHERE owner_subject = ANY($1) ORDER BY started_at DESC`],
     ['live_post_places.json', `SELECT place, server, account_id, handle, name, state, error, on_live, on_at, words, end_words, at_end,
         created_at, updated_at, secret_enc IS NOT NULL AS has_sign_in FROM live_post_places WHERE owner_subject = ANY($1) ORDER BY created_at DESC`],

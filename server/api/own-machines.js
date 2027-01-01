@@ -6,13 +6,15 @@
  * this Link's, of this person, and still alive, and it only ever sees outputs of that person's streams.
  *
  *   POST /api/v1/own-machine/register                   { seal_key, name?, release? } → { machine, heartbeat_ms, lease_ms }
- *   POST /api/v1/own-machine/:id/heartbeat              → { machine, outputs: [{ id, epoch, desired, destination, sealed, feed }] }
+ *   POST /api/v1/own-machine/:id/heartbeat              { fits? } → { machine, outputs: [{ id, epoch, desired, destination, sealed, feed }] }
+ *        fits = how many places it carries by its own upload test (0 to 1000, Link's restream.Fits); the last one is kept
  *        destination.shape = { picture, crop_x, width, height, fps, video_kbps, audio_kbps, encoder_preset, keyframe_frames }
  *        (ffmpeg-args shapeOf: what our server encodes for that place); an empty server_url is the platform's usual one
  *   GET  /api/v1/own-machine/:id/sessions/:session/feed the one feed of a live session this machine carries (video/x-flv)
  *   POST /api/v1/own-machine/:id/outputs/:output/report { epoch, state?, last_error?, progress? } → { applied }
  *   POST /api/v1/own-machine/:id/stop                   the machine says stop: its outputs go back (new epoch)
- *   GET  /api/v1/own-machines                           the person's machines and what each carries, and where each
+ *   GET  /api/v1/own-machines                           the person's machines (each with its Link's link_id, what it
+ *                                                       carries and the fits it last said, null before one) and where each
  *                                                       place of their where: own streams runs now (openre.output.read)
  *   POST /api/v1/own-workers/upload-test                Link's upload test: any bytes, at most 64 MB → 204, nothing kept
  *
@@ -36,6 +38,7 @@ const SESSION_ID = /^ses_[0-9A-HJKMNP-TV-Z]{26}$/;
 const UPLOAD_TEST_MAX = 64 * 1024 * 1024;
 const UPLOAD_TESTS_AT_ONCE = 4;
 const UPLOAD_TEST_MS = 30000;
+const MAX_FITS = 1000;
 
 /**
  * The feeds open now, counted per machine: one pull a session (a newer pull of the same session ends the older, so a
@@ -118,8 +121,9 @@ function createOwnMachinesRouter({ rt, auth }) {
     // its first. Never by this host's OPENRE_INGEST_AREA: the machine may be anywhere.
     const usualServer = (d) => { const s = catalogue.nearestServer(catalogue.entry(d.platform), ''); return s ? s.url : null; };
     const machine = (w) => ({
-        id: w.id, kind: w.kind, name: w.host || null, state: w.state, release: w.release || null,
+        id: w.id, kind: w.kind, link_id: w.link_id || null, name: w.host || null, state: w.state, release: w.release || null,
         started_at: iso(w.started_at), heartbeat_at: iso(w.heartbeat_at), carries: w.carries == null ? undefined : Number(w.carries),
+        fits: w.fits == null ? null : Number(w.fits),
     });
 
     /** This Link's machine of this person, alive; else 404 (the machine signs in again). */
@@ -187,7 +191,10 @@ function createOwnMachinesRouter({ rt, auth }) {
     router.post('/own-machine/:id/heartbeat', switchedOn, machineOnly, handle(async (req, res) => {
         const w = await loadMachine(req, res);
         if (!w) return;
-        const now = await store.workers.heartbeat(w.id);
+        // The heartbeat is the lease: a fits that is not a whole number from 0 to 1000 is not kept, and never refuses it.
+        const f = (req.body || {}).fits;
+        const fits = Number.isSafeInteger(f) && f >= 0 && f <= MAX_FITS ? f : undefined;
+        const now = await store.workers.heartbeat(w.id, { fits });
         if (!now || now.state !== 'ready') return fail(req, res, 404, 'openre.machine_not_found', 'this machine was let go; sign in again');
         // What this machine was told to stop last time has stopped by now (Link stops an output before it asks again):
         // closed here, only while it is still this machine's at that epoch. Never in the heartbeat that told it.
