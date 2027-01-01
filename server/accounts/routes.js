@@ -77,7 +77,11 @@ function createAccountRoutes({ config, auth, accounts, providers }) {
             await accounts.connect(me, platform, tokens, who);
             return res.redirect(withParam(back, 'connected', platform));
         } catch (err) {
-            if (err && err.plain) return failed(502, `${name} isn't connected`, `${err.message} Start it again; nothing changed.`);
+            // Not a 502: Cloudflare puts its own "Bad gateway" page over those, and the person never reads ours.
+            if (err && err.plain) {
+                console.warn(`[accounts] ${platform} sign-in not finished: ${err.message}`);
+                return failed(400, `${name} isn't connected`, `${err.message} Start it again; nothing changed.`);
+            }
             return next(err);
         }
     });

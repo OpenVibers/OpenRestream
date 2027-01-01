@@ -20,6 +20,7 @@
  *   DELETE /api/v1/destinations/:id             openre.output.write
  *   POST   /api/v1/destinations/:id/test        openre.output.write    URL rules + DNS + TCP reachability
  *   POST   /api/v1/destinations/:id/start|stop  openre.output.write    for the stream's live session
+ *   GET    /api/v1/destinations/:id             openre.output.read     one destination, as in the stream's list
  *   GET    /api/v1/destinations/:id/logs        openre.output.read
  *   GET    /api/v1/streams/:id/destination-viewers openre.session.read (services only) per-active-destination
  *                                  live viewer counts from the platforms ({platform, viewers, at};
@@ -44,7 +45,15 @@
  *                                  a running Live stream { live_slot_id, live_stream_id, codecs: { video?, audio? } }
  *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
- *                                  destination is on. Ended like any session: POST /sessions/:id/end
+ *                                  destination is on. Or { live_slot_id, live_stream_id, source: { kind: 'flv' | 'mpegts', url } }: Live's
+ *                                  loopback copy of an RTMP or JSMPEG stream, only on OPENRE_LIVE_FEED_SOURCES
+ *                                  (404 openre.feed_source_off while empty, 400 openre.feed_source_refused elsewhere);
+ *                                  the same copy under a new live_stream_id goes on in its session (201, resumed).
+ *                                  Ended like any session: POST /sessions/:id/end. With the hold
+ *                                  (OPENRE_HOLD), a feed that stops without an end keeps its session on the card for
+ *                                  the stream's minutes, and an announce from a new sender (a studio back) with the
+ *                                  same kinds and codecs goes on in it: 201 { feed: { …, resumed: true } } with new
+ *                                  ports; other kinds or codecs start a new session (the held one ends source_changed).
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
@@ -73,6 +82,7 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { checkSource } = require('../feed-source');
 const { createDestinationViewers } = require('../destination-viewers');
 const alwaysOn = require('../always-on');
 const { holdOf } = require('../hold');
@@ -337,6 +347,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (d) res.status(201).json({ destination: await store.outputs.createDestination(d.id, req.body || {}) });
     }));
 
+    router.get('/destinations/:id', guard('openre.output.read'), handle(async (req, res) => {
+        const dest = await loadDestination(req, res, req.params.id);
+        if (dest) res.json({ destination: await store.outputs.getDestination(dest.id) });
+    }));
+
     router.patch('/destinations/:id', guard('openre.output.write'), handle(async (req, res) => {
         const dest = await loadDestination(req, res, req.params.id);
         if (dest) res.json({ destination: await store.outputs.updateDestination(dest.id, req.body || {}) });
@@ -569,10 +584,18 @@ function createV1Router({ rt, auth, liveLink = null }) {
         }
         const b = req.body || {};
         if (!liveId(b.live_slot_id) || !liveId(b.live_stream_id)) return fail(req, res, 400, 'openre.invalid_request', 'live_slot_id and live_stream_id: Live ids, as strings');
+        // A stream that came to Live by RTMP (OBS) or JSMPEG: Live's own loopback copy of it, on a source named here.
+        let source = null;
+        if (b.source !== undefined) {
+            if (b.codecs !== undefined) return fail(req, res, 400, 'openre.invalid_request', 'codecs or source, not both');
+            const s = checkSource(b.source, config.liveFeed.sources);
+            if (!s.ok) return fail(req, res, s.off ? 404 : 400, s.off ? 'openre.feed_source_off' : 'openre.feed_source_refused', s.error);
+            source = { kind: s.kind, url: s.url };
+        }
         const codecs = b.codecs && typeof b.codecs === 'object' ? b.codecs : {};
         const kinds = ['video', 'audio'].filter(k => codecs[k]);
-        if (!kinds.length || !kinds.every(k => rtpParameters(codecs[k]))) {
-            return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with');
+        if (!source && (!kinds.length || !kinds.every(k => rtpParameters(codecs[k])))) {
+            return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with, or source');
         }
         const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
         // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
@@ -582,7 +605,12 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (!(await store.outputs.canSend(d.id))) {
             return fail(req, res, 409, 'openre.feed_no_destination', 'no destination is on: nothing is sent');
         }
-        const w = await store.workers.newestReady('webrtc');
+        // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
+        // anything else to the newest. A feed of Live's copy of an OBS or JSMPEG stream is recorded as rtmp or jsmpeg, on
+        // a WebRTC worker all the same.
+        const open = (await store.sessions.openFor(d.id)).find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
+        const holder = open && await store.workers.get(open.worker_id);
+        const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;
         if (!port) return fail(req, res, 503, 'openre.worker_unavailable', 'no WebRTC worker is ready');
         const pick = (p) => ({ mid: p.mid, codecs: p.codecs, headerExtensions: p.headerExtensions || [], encodings: p.encodings, rtcp: p.rtcp });
@@ -590,7 +618,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         try {
             r = await fetch(`http://127.0.0.1:${port}/feed`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
-                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id, codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }),
+                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id,
+                    ...(source ? { source } : { codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }) }),
             });
         } catch (err) {
             // Gone or slow: Live asks again, and a worker that did admit it answers the same session then.
@@ -627,7 +656,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         return res.json({ accounts: ACCOUNT_PLATFORMS.map((platform) => ({
             platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
             ...(mine.find((a) => a.platform === platform) || {}),
-            connect_url: `${config.baseUrl}/accounts/${platform}/connect`,
+            // Only where that platform's sign-in is set up (TWITCH_CLIENT_ID, KICK_…, GOOGLE_…): nobody is offered a dead button.
+            connect_url: config.accounts[platform].clientId && config.accounts[platform].clientSecret ? `${config.baseUrl}/accounts/${platform}/connect` : null,
         })) });
     }));
     router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {

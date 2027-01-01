@@ -52,10 +52,11 @@ const isKeyframe = (t) => t.type === VIDEO && (t.data[0] >> 4) === 1 && !isVideo
 const isEndOfSequence = (t) => t.type === VIDEO && (t.data[0] & 0x0f) === 7 && t.data[1] === 2;
 
 /**
- * The card encoder's arguments: the source's size, rate and sound, a few hundred kbit/s of a still picture, in the
- * streamer's colours (server/hold.js; each #rrggbb, checked when it was saved, and checked again here).
+ * The card's picture and sound, for any encoder: the source's size and rate, in the streamer's colours (server/hold.js;
+ * each #rrggbb, checked when it was saved, and checked again here). → { inputs, vf, r, ar, mono }: two lavfi inputs (a
+ * still colour with the words and a clock, quiet sound) and the filter that draws the words.
  */
-function cardArgs({ width, height, fps, sampleRate, channels, background, text: ink }) {
+function cardPicture({ width, height, fps, sampleRate, channels, background, text: ink }) {
     const colour = (c, d) => (/^#[0-9a-f]{6}$/.test(String(c)) ? `0x${String(c).slice(1)}` : d);
     const bg = colour(background, '0x1d2433');
     const fg = colour(ink, '0xf3f4f6');
@@ -63,23 +64,33 @@ function cardArgs({ width, height, fps, sampleRate, channels, background, text: 
     const h = height > 0 ? height + (height % 2) : 720;
     const r = fps > 0 && fps <= 120 ? Math.round(fps) : 30;
     const ar = [8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000].includes(sampleRate) ? sampleRate : 48000;
-    const text = `drawtext=text='Back in a moment':fontcolor=${fg}:fontsize=h/12:x=(w-tw)/2:y=h/2-th,`
+    const mono = channels === 1;
+    const vf = `drawtext=text='Back in a moment':fontcolor=${fg}:fontsize=h/12:x=(w-tw)/2:y=h/2-th,`
         + `drawtext=text='%{eif\\:t/60\\:d\\:2}\\:%{eif\\:mod(t\\,60)\\:d\\:2}':fontcolor=${fg}@0.7:fontsize=h/18:x=(w-tw)/2:y=h/2+th`;
-    return ['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:r=${r}`,
-        '-re', '-f', 'lavfi', '-i', `anullsrc=r=${ar}:cl=${channels === 1 ? 'mono' : 'stereo'}`, '-vf', text,
+    const inputs = ['-re', '-f', 'lavfi', '-i', `color=c=${bg}:s=${w}x${h}:r=${r}`, '-re', '-f', 'lavfi', '-i', `anullsrc=r=${ar}:cl=${mono ? 'mono' : 'stereo'}`];
+    return { inputs, vf, r, ar, mono };
+}
+
+/** The RTMP card encoder's arguments: cardPicture as H.264 + AAC FLV, a few hundred kbit/s of a still picture. */
+function cardArgs(params) {
+    const { inputs, vf, r, ar, mono } = cardPicture(params);
+    return ['-hide_banner', '-loglevel', 'error', ...inputs, '-vf', vf,
         '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', String(r), '-pix_fmt', 'yuv420p',
-        '-b:v', '300k', '-maxrate', '300k', '-bufsize', '600k', '-c:a', 'aac', '-b:a', '64k', '-ar', String(ar), '-ac', channels === 1 ? '1' : '2',
+        '-b:v', '300k', '-maxrate', '300k', '-bufsize', '600k', '-c:a', 'aac', '-b:a', '64k', '-ar', String(ar), '-ac', mono ? '1' : '2',
         '-f', 'flv', 'pipe:1'];
 }
 
 /**
- * createHoldRelay({ sessionId, rawUrl, params, config, log, spawnImpl, now }) -> { attach, subscribe, state, close }
- * rawUrl: node-media-server's own FLV of the publisher; attach() (again after a reconnect) starts reading it.
- * params(): the source's last known { width, height, fps, sampleRate, channels } for the card, with the streamer's
- * { background, text } colours. onLost(): the card starts (the source left, or sends nothing); onBack(): its pictures go out
- * again. Between the two the streamer's hold time runs, once.
+ * createHoldRelay({ sessionId, rawUrl, params, config, log, spawnImpl, now, card, cardFirst, onLost, onBack }) -> { attach,
+ * subscribe, state, close, lastSourceAt, reading }
+ * rawUrl: node-media-server's own FLV of the publisher (or Live's, for Live's one feed); attach() (again after a
+ * reconnect) starts reading it, never through a redirect. params(): the source's last known { width, height, fps,
+ * sampleRate, channels } for the card, with the streamer's { background, text } colours. onLost(): the card starts (the
+ * source left, or sends nothing); onBack(): its pictures go out again. Between the two the streamer's hold time runs,
+ * once. card: false keeps readers waiting for the source with no card; cardFirst: false shows no card for a source that
+ * never sent (Live's one feed, which ends such a source itself).
  */
-function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, onLost = () => {}, onBack = () => {} }) {
+function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, card = true, cardFirst = true, onLost = () => {}, onBack = () => {} }) {
     const subs = new Set(); // { res, started }
     const feeds = { source: null, card: null }; // { heads: { meta, video, audio }, seen, req|proc }
     let active = null; // the feed whose tags go out
@@ -87,6 +98,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
     let lastOut = null; // { ts, at }
     let stallTimer = null;
     let closed = false;
+    let sourceAt = 0; // the last media tag from the source
 
     function write(buf) { for (const s of subs) if (s.started) s.res.write(buf); }
     function heads(feed, ts, s = null) {
@@ -104,7 +116,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         if (t.type === SCRIPT) { feed.heads.meta = t; return; }
         if (isVideoHeader(t)) { feed.heads.video = t; if (active === feed) heads(feed, lastOut ? lastOut.ts : 0); return; }
         if (isAudioHeader(t)) { feed.heads.audio = t; if (active === feed) heads(feed, lastOut ? lastOut.ts : 0); return; }
-        if (name === 'source') { feed.seen = now(); armStall(); }
+        if (name === 'source') { feed.seen = sourceAt = now(); armStall(); }
         // The source is wanted whenever it sends; the card only while the source is away. Switch at a keyframe.
         const wanted = feeds.source && feeds.source.seen && !feeds.source.stalled ? feeds.source : feeds.card;
         if (wanted === feed && active !== feed && isKeyframe(t)) {
@@ -136,7 +148,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         clearTimeout(stallTimer);
         if (closed) return;
         if (feeds.source) feeds.source.stalled = true;
-        if (feeds.card) return;
+        if (feeds.card || !card || (!sourceAt && !cardFirst)) return;
         log.log(`[hold] ${sessionId}: source stopped (${why}); starting the card`);
         onLost();
         const proc = spawnImpl(config.outputs.ffmpegPath, cardArgs(params() || {}), { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -159,15 +171,16 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
     function attach() {
         if (closed) return;
         if (feeds.source && feeds.source.req) feeds.source.req.destroy();
-        const feed = { heads: {}, seen: 0, stalled: false, req: null };
+        const feed = { heads: {}, seen: 0, stalled: false, req: null, done: false };
         feeds.source = feed;
         const parse = flvParser((t) => { if (feeds.source === feed) onTag('source', t); });
         feed.req = http.get(rawUrl, (res) => {
-            if (res.statusCode !== 200) { res.resume(); return lost(`HTTP ${res.statusCode}`); }
+            if (res.statusCode !== 200) { res.resume(); feed.done = true; return lost(`HTTP ${res.statusCode}`); }
             res.on('data', parse);
-            res.on('end', () => { if (feeds.source === feed) lost('publisher left'); });
+            res.on('end', () => { feed.done = true; if (feeds.source === feed) lost('publisher left'); });
+            res.on('close', () => { feed.done = true; });   // also when cut off, which has no 'end'
         });
-        feed.req.on('error', () => { if (feeds.source === feed) lost('publisher left'); });
+        feed.req.on('error', () => { feed.done = true; if (feeds.source === feed) lost('publisher left'); });
         armStall();
     }
 
@@ -188,7 +201,8 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         subs.clear();
     }
 
-    return { attach, subscribe, close, state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size };
+    return { attach, subscribe, close, state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size,
+        lastSourceAt: () => sourceAt, reading: () => Boolean(feeds.source && !feeds.source.done) };
 }
 
-module.exports = { createHoldRelay, flvParser, flvTag, cardArgs };
+module.exports = { createHoldRelay, flvParser, flvTag, cardArgs, cardPicture };

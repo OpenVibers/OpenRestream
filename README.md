@@ -70,7 +70,7 @@ openre-api (4500)            openre-session-coordinator        openre-rtmp-inges
 - **No process depends on another at runtime.** Workers need only the database. The API owns no transport; restarting it never touches a session (`test/api-restart.test.js`, `test/rtmp-e2e.test.js`).
 - **Generations.** Each worker process registers as generation N+1 of its kind. When a newer generation is `ready`, the coordinator marks older ones `draining` (deadline `OPENRE_DRAIN_MAX_MS`, default 24 h). A draining RTMP worker closes its public listener (the kernel sends new encoder connections to the new generation through the shared port) and keeps its publishers; a draining restream worker keeps its outputs. Idle → the process exits 0 by itself. At the deadline, remaining sessions are ended (encoders reconnect to the newest generation) and remaining outputs are handed over.
 - **Leases.** Every heartbeat (2 s) renews the worker and the lease of every session it owns in one transaction. A worker silent for `OPENRE_WORKER_LEASE_MS` (15 s) is `lost`: its sessions fail (`openre.session.failed`), its outputs go back to `pending` for another worker. A lost worker that wakes up drops its transports and exits.
-- **Isolation.** An output only ever changes its own row. A dead destination fails (`openre.output.failed`, destination cooldown 15 min → 24 h) and the session stays live (`test/rtmp-e2e.test.js`, `test/sessions.test.js`, `test/coordinator.test.js`).
+- **Isolation.** An output only ever changes its own row. A dead destination fails (`openre.output.failed`, destination cooldown 15 min → 24 h, started over when its owner saves a new key, passphrase or address or turns it on again) and the session stays live (`test/rtmp-e2e.test.js`, `test/sessions.test.js`, `test/coordinator.test.js`).
 - **Store.** PostgreSQL 18 through PgBouncer (`ov_openre` on the host's data role, ADR-035; schema in [migrations/](migrations/)), shared by every OpenRestream process. Every transaction is SERIALIZABLE (`server/store/index.js`): an ingest worker admitting a publish and the coordinator failing a lost worker's session conflict, and PostgreSQL makes one of them retry. Admission is async, so the RTMP worker admits a publish before node-media-server's own publish handling runs. Valkey holds the API's per-actor limit counters.
 - **Telemetry.** Each HTTP request is aggregated by route template, method and status class, never by raw URL; `/shared`, static assets, health, readiness and `/metrics` are not counted. Once a minute one `http.request` sample per key, plus the active-requests, p95 latency and event-loop-lag gauges, is written to this service's own `telemetry_samples` table (openvibe-sdk 0.46 telemetry, the `platform.telemetry-sample@1` shape); rows older than 14 days are deleted daily. `server/app.js` mounts openvibe-sdk's `telemetryMiddleware` (a no-op until init) and `server/index.js` calls `telemetry.init()` at production start, runs the retention and flushes on stop. The table is created by migration `migrations/0005_telemetry.sql`.
 
@@ -116,7 +116,7 @@ Services call with an OpenVibe.Network client-credentials token (audience `openv
 | `openre.key.rotate` | `POST /api/v1/streams/:id/keys/rotate {grace_seconds, end_sessions}` (new key, shown once) |
 | `openre.session.read` | `GET /api/v1/sessions`, `GET /api/v1/sessions/:id`, `GET /api/v1/sessions/:id/playback`, `GET /api/v1/workers` |
 | `openre.session.end` | `POST /api/v1/sessions/:id/end` |
-| `openre.output.read` | `GET /api/v1/streams/:id/destinations`, `GET /api/v1/sessions/:id/outputs`, `GET /api/v1/destinations/:id/logs`, `GET /api/v1/outputs/:id/logs` |
+| `openre.output.read` | `GET /api/v1/streams/:id/destinations`, `GET /api/v1/sessions/:id/outputs`, `GET /api/v1/destinations/:id`, `GET /api/v1/destinations/:id/logs`, `GET /api/v1/outputs/:id/logs` |
 | `openre.output.write` | `POST /api/v1/streams/:id/destinations`, `PATCH`/`DELETE /api/v1/destinations/:id`, `POST /api/v1/destinations/:id/test|start|stop` |
 | `openre.resource.read` | `GET /api/v1/resources`, `GET /api/v1/resources/:ovrn` (service tokens only, loopback; kind `openre.stream`) |
 | `openre.chat.write` (proposed) | `POST /api/v1/chat/lines {lines, deleted}` (services only: OpenVibe.Chat passes what it cleared, `may_go_out: true`, and what OpenVibe deleted, each `{id, stream_id}`, an id alone only from a service acting for no one; a line more than a minute old when the coordinator takes it is dropped; 202 with counts), `POST /api/v1/streams/:id/chat {text, as: 'streamer' or a name, to?: [twitch, kick, youtube]}` (each platform: `sent: true` with the platform's `id`, or `sent: false` with `why`; `sent: null` when no answer came in time) |
@@ -263,9 +263,27 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   draining one until one is ready or the drain deadline.
 - **Stops** when no RTP came for `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`), when Live ends the session
   (`POST /api/v1/sessions/:id/end`), or when no destination is on (`no_destination`).
+- **A stream that came to Live by RTMP (OBS) or JSMPEG:** Live sends
+  `{ live_slot_id, live_stream_id, source: { kind: 'flv' | 'mpegts', url } }` instead of `codecs`: the loopback address
+  where Live already serves it (its HTTP-FLV, its MPEG-TS tap). The url is taken only from `svc:live`, only on a
+  loopback `host:port` named in `OPENRE_LIVE_FEED_SOURCES` (off while empty: 404 `openre.feed_source_off`; elsewhere
+  400 `openre.feed_source_refused`), http only, never through a redirect; the worker checks it again. The WebRTC
+  worker reads it once (`workers/hold-relay.js` for FLV, `workers/webrtc/ts-relay.js` for MPEG-TS) and hands it on at
+  `GET /feed/<session>.flv|.ts` on its loopback egress port, the session's playback (protocol `rtmp` or `jsmpeg`, no
+  public `/play`). The restream worker copies the FLV (encoded for another shape) and encodes the MPEG-TS, as for our
+  own ingests. The url carries Live's stream key: it stays in the worker's memory, never in the store, a log, an event
+  or an ffmpeg command line. Live once the source sends; a source that stops without an end is held as an RTMP
+  ingest's is (`OPENRE_HOLD`: the FLV card in the streamer's colours, `source_lost_at`, asked for again every 2 s,
+  `source_lost` when the stream's own hold time from the first loss is over), else, or when the streamer chose no hold,
+  it ends after `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`). A hand-over takes it to
+  the newer generation like an RTP feed, with nothing to ask of Live.
 - **Tests:** `test/live-feed.test.js` (real ffmpeg as the plane), `test/live-feed-e2e.test.js` (mediasoup, a fake
   destination and a dead one), `test/live-feed-faults.test.js` (two announces at once, the destination rule, a disabled
-  stream, an older or absent worker, no second recording, the hand-over and Live answering 5xx).
+  stream, an older or absent worker, no second recording, the hand-over and Live answering 5xx),
+  `test/live-feed-source.test.js` (a real ffmpeg publishing into a local node-media-server, two destinations, a worker
+  handed over while it runs, addresses outside the named sources refused), `test/ts-relay.test.js` (whole packets, no
+  redirect, a JSMPEG feed held and back, held for the stream's own time, ended without a hold or when the streamer chose
+  none), `test/live-feed-hold.test.js` (the FLV card in the streamer's colours, no card when they chose no hold).
 
 ## Live integration
 
@@ -356,5 +374,5 @@ Part of the [OpenVibe network](https://openvibe.network). Built in the open by [
 <!-- versions:start -->
 - openvibe-contracts: v0.525.0
 - openvibe-sdk: v0.272.0
-- openvibe-shared: v4.598.0
+- openvibe-shared: v4.599.0
 <!-- versions:end -->

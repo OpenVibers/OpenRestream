@@ -16,6 +16,7 @@ const int = (v, d) => {
 const bool = (v, d) => (v == null || v === '' ? d : /^(1|true|yes|on)$/i.test(String(v)));
 const list = (v, d) => (v == null || v === '' ? d : String(v).split(',').map(s => s.trim()).filter(Boolean));
 const trim = (v) => String(v || '').replace(/\/+$/, '');
+const { parseSources } = require('./feed-source');
 
 function load(env = process.env) {
     const nodeEnv = env.NODE_ENV || 'development';
@@ -43,9 +44,12 @@ function load(env = process.env) {
         // Live hands a running stream's media to the WebRTC worker here as plain RTP from its media plane
         // (POST /api/v1/live-feeds). Off by default: Live keeps restreaming itself until both halves are there.
         // liveUrl: where a new worker generation asks Live to send the feed to it (PUT /internal/openre/feeds/:id).
+        // sources: the loopback host:port list where Live serves an RTMP stream's HTTP-FLV or a JSMPEG stream's
+        // MPEG-TS tap (server/feed-source.js); a feed from a url is taken only there. Empty (the default): none.
         liveFeed: {
             enabled: bool(env.OPENRE_LIVE_FEED, false),
             liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
+            sources: parseSources(env.OPENRE_LIVE_FEED_SOURCES),
         },
 
         // ── Identity: OpenVibe.Network ──────────────────────────
@@ -103,7 +107,7 @@ function load(env = process.env) {
             maxPublishersPerWorker: int(env.OPENRE_RTMP_MAX_PUBLISHERS, 64),
         },
 
-        // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
+        // ── The stream that never drops (RTMP: workers/hold-relay.js; Live's one feed: workers/webrtc/rtp-hold.js) ──
         // Off by default. On: a source that stops without a proper end keeps every reader connected to a
         // "Back in a moment" card for as long as the streamer chose for the stream (server/hold.js: off, 2, 5, 15
         // or 60 minutes, 5 to begin with), in their colours, and a reconnect with the stream's key goes on in the

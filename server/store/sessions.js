@@ -215,7 +215,16 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
             jsmpeg: null,
             hls: null,
         };
-        if (session.protocol === 'jsmpeg' && ep.publicPort) {
+        // Live's one feed from its FLV or MPEG-TS copy of a stream: the WebRTC worker holding it hands it on over
+        // loopback (workers/webrtc/live-feed.js). Only our own readers take it; /play does not (no public_url).
+        const relayed = session.worker_kind === 'webrtc' && session.protocol !== 'webrtc' && ep.egressPort;
+        if (relayed && session.protocol === 'rtmp') {
+            descriptor.flv = { internal_url: `http://127.0.0.1:${ep.egressPort}/feed/${session.id}.flv`, public_url: null, content_type: 'video/x-flv' };
+        }
+        if (relayed && session.protocol === 'jsmpeg') {
+            descriptor.jsmpeg = { ws_url: null, width: null, height: null, tap_internal_url: `http://127.0.0.1:${ep.egressPort}/feed/${session.id}.ts` };
+        }
+        if (!relayed && session.protocol === 'jsmpeg' && ep.publicPort) {
             const mi = session.media_info || {};
             descriptor.jsmpeg = {
                 // Viewers connect over WebSocket to the worker that holds the session, by playback
