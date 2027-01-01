@@ -101,4 +101,4 @@ function decide({ plan, definition, recordings, places: where, open, busy, room,
     return { plays: true, why: `Up next: “${next.title}” on ${n === 1 ? 'one place' : `${n} places`}.`, next };
 }
 
-module.exports = { OFF, checkPlan, inHours, label, places, decide };
+module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, label, places, decide };

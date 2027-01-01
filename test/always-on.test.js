@@ -121,4 +121,37 @@ t('private recordings are never played; a record-only stream has no reruns', asy
     } finally { await api.close(); }
 });
 
+t('selection-beyond-first-page: a chosen recording stays chosen however many newer ones come after it', async () => {
+    const api = await bootApi({ clock: manualClock(MONDAY_NIGHT), env: { OPENRE_ALWAYS_ON: 'on' } });
+    try {
+        const { definition: d } = await api.rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true });
+        const day = Date.parse('2026-01-01T19:00:00Z');
+        await session(api, d.id, { liveAt: day - 2 * 86400000, recording: { id: 'rec_old_failed', state: 'failed' } });
+        await session(api, d.id, { liveAt: day - 86400000, recording: { id: 'rec_best', vod: '902' } });
+        let newer = 0;
+        const add = async (n) => {
+            for (const end = newer + n; newer < end; newer++) await session(api, d.id, { liveAt: day + newer * 3600000, recording: { id: `rec_n${newer}`, vod: String(1000 + newer) } });
+        };
+        const url = `/api/v1/streams/${d.id}/always-on`;
+        const plan = { on: true, recordings: ['rec_best'], hours: [], time_zone: 'UTC' };
+        assert.strictEqual((await request(api.base, 'PUT', url, { token: owner, body: plan })).status, 200);
+        // rec_best is number 99, 100 and then 101 of the stream's recordings, newest first; the picker shows 100.
+        for (const [n, rank] of [[98, 99], [1, 100], [1, 101]]) {
+            await add(n);
+            const get = await request(api.base, 'GET', url, { token: owner });
+            assert.strictEqual(get.status, 200);
+            assert.strictEqual(get.body.recordings.length, Math.min(rank, 100), 'the picker is still the newest 100');
+            assert.strictEqual(get.body.now.plays, true, `rank ${rank}: ${get.body.now.why}`);
+            assert.strictEqual(get.body.now.next.recording_id, 'rec_best', `rank ${rank}`);
+            const again = await request(api.base, 'PUT', url, { token: owner, body: plan });
+            assert.strictEqual(again.status, 200, `rank ${rank}: the same plan saves again`);
+            assert.deepStrictEqual(again.body.always_on.recordings, ['rec_best']);
+            assert.strictEqual(again.body.now.next.recording_id, 'rec_best');
+        }
+        const failed = await request(api.base, 'PUT', url, { token: owner, body: { ...plan, recordings: ['rec_best', 'rec_old_failed'] } });
+        assert.strictEqual(failed.status, 400, 'a failed recording is refused, however old');
+        assert.match(failed.body.detail, /rec_old_failed is not a finished recording/);
+    } finally { await api.close(); }
+});
+
 t.run();

@@ -369,6 +369,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
             a.get(d.id), a.recordings(d.id), store.outputs.destinations(d.id), store.sessions.openFor(d.id), a.openSessions(),
         ]);
         const p = plan || alwaysOn.OFF;
+        // What plays is the plan's own recordings looked up by id, not the picker's newest 100 (an old favourite stays).
+        const chosen = await a.eligible(d.id, p.recordings);
         const where = alwaysOn.places(d, destinations);
         return {
             stream_id: d.id,
@@ -378,7 +380,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
                 media: { app: r.media_app, vod_id: r.media_vod_id }, title: alwaysOn.label(d.title, r, p.time_zone),
             })),
             places: where,
-            now: alwaysOn.decide({ plan: p, definition: d, recordings, places: where, open, busy, room: config.alwaysOn.room, now: rt.clock.now() }),
+            now: alwaysOn.decide({ plan: p, definition: d, recordings: chosen, places: where, open, busy, room: config.alwaysOn.room, now: rt.clock.now() }),
         };
     }
     const alwaysOnOff = (req, res) => !config.alwaysOn.enabled && (fail(req, res, 404, 'openre.always_on_off', 'always on is not switched on here'), true);
@@ -394,8 +396,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const d = await loadDefinition(req, res, req.params.id);
         if (!d) return;
         if (d.record_to === 'videos') return fail(req, res, 409, 'openre.record_only', 'a record-only stream never goes out, so it has no reruns');
-        const own = (await store.alwaysOn.recordings(d.id)).map((r) => r.id);
-        await store.alwaysOn.put(d.id, alwaysOn.checkPlan(req.body || {}, own));
+        // Checked against the recordings asked for, looked up by id, so one older than the picker's newest 100 still saves.
+        const body = req.body || {};
+        const asked = Array.isArray(body.recordings) && body.recordings.length <= alwaysOn.MAX_RECORDINGS ? body.recordings : [];
+        const own = (await store.alwaysOn.eligible(d.id, asked)).map((r) => r.id);
+        await store.alwaysOn.put(d.id, alwaysOn.checkPlan(body, own));
         res.json(await alwaysOnView(d));
     }));
 
