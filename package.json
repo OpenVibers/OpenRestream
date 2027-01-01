@@ -25,6 +25,7 @@
   "license": "AGPL-3.0-only",
   "repository": "github:OpenVibers/OpenRestream",
   "dependencies": {
+    "@noble/curves": "^1.9.7",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

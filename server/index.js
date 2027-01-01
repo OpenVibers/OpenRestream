@@ -17,12 +17,12 @@ const { createNetworkKeys } = require('openvibe-sdk/auth');
 const { createAuth } = require('./auth');
 const { createApp } = require('./app');
 
-async function start({ config, clock, fetchImpl = globalThis.fetch, log = console, listen = true, db } = {}) {
+async function start({ config, clock, fetchImpl = globalThis.fetch, log = console, listen = true, db, livePostDrivers } = {}) {
     config = config || load();
     const rt = await openRuntime({ config, clock, fetchImpl, log, db });
     const keys = createNetworkKeys({ network: config.networkInternalUrl, publicKey: config.networkPublicKey, fetch: fetchImpl, log });
     const auth = createAuth({ config, keys });
-    const app = createApp({ rt, auth, keys, log, fetchImpl });
+    const app = createApp({ rt, auth, keys, log, fetchImpl, livePostDrivers });
     const keyLoaded = keys.start().catch(() => null);
 
     let server = null;
