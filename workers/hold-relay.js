@@ -76,9 +76,10 @@ function cardArgs({ width, height, fps, sampleRate, channels, background, text: 
  * createHoldRelay({ sessionId, rawUrl, params, config, log, spawnImpl, now }) -> { attach, subscribe, state, close }
  * rawUrl: node-media-server's own FLV of the publisher; attach() (again after a reconnect) starts reading it.
  * params(): the source's last known { width, height, fps, sampleRate, channels } for the card, with the streamer's
- * { background, text } colours.
+ * { background, text } colours. onLost(): the card starts (the source left, or sends nothing); onBack(): its pictures go out
+ * again. Between the two the streamer's hold time runs, once.
  */
-function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now }) {
+function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, onLost = () => {}, onBack = () => {} }) {
     const subs = new Set(); // { res, started }
     const feeds = { source: null, card: null }; // { heads: { meta, video, audio }, seen, req|proc }
     let active = null; // the feed whose tags go out
@@ -112,7 +113,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
             seg = { inBase: t.ts, outBase };
             heads(feed, outBase);
             log.log(`[hold] ${sessionId}: ${name === 'card' ? 'source lost, the card is on' : 'source is back'}`);
-            if (name === 'source') stopCard();
+            if (name === 'source') { stopCard(); onBack(); }
         }
         if (active !== feed || t.ts < seg.inBase) return;
         const ts = seg.outBase + (t.ts - seg.inBase);
@@ -137,6 +138,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         if (feeds.source) feeds.source.stalled = true;
         if (feeds.card) return;
         log.log(`[hold] ${sessionId}: source stopped (${why}); starting the card`);
+        onLost();
         const proc = spawnImpl(config.outputs.ffmpegPath, cardArgs(params() || {}), { stdio: ['ignore', 'pipe', 'pipe'] });
         const feed = { heads: {}, proc };
         feeds.card = feed;
