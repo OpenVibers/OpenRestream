@@ -86,6 +86,17 @@ const platformOf = (id, outputs = {}) => {
 };
 // The catalogue id a saved destination shows as: its platform, or for a custom one the entry its server belongs to.
 const shownId = (d) => (catalogue.entryOfDestination(d) || { id: d.platform }).id;
+// A Rumble destination saved before Rumble had a platform of its own (migration 0027) is custom, and the catalogue lists
+// no Rumble server to know it by: a server on rumble.com, or the name "Rumble" the picker gave it, says it is one. It is
+// only asked to pick Rumble again (then it can take a Live Stream API address), never moved without its owner.
+function oldRumble(d) {
+    if (!d || d.platform !== 'custom') return false;
+    let host = '';
+    // "rtmp.rumble.com." (the root's dot at the end) is the same host.
+    try { host = new URL(String(d.server_url || '')).hostname.toLowerCase().replace(/\.$/, ''); } catch { /* no address */ }
+    return host === 'rumble.com' || host.endsWith('.rumble.com') || String(d.name || '').trim().toLowerCase() === 'rumble';
+}
+const OLD_RUMBLE = 'Saved before Rumble had its own place here: edit it and pick Rumble to show its chat on OpenVibe.';
 // Whether a platform takes a server's transport (the catalogue's protocols: Kick only RTMPS, no SRT but on your own
 // server). A platform not in the catalogue is not judged here.
 const takesServer = (id, url) => {
@@ -536,7 +547,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}</td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -640,6 +651,7 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
 <p class="muted" id="dest-chat-token-hint">Owncast only: make one in its admin under Integrations, Access tokens, allowed to send chat messages. Other chats' lines then go there.</p>
 <label for="dest-chat-url">Rumble Live Stream API address (optional, to read its chat${x.has_chat_url ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-url" name="chat_url" autocomplete="off" maxlength="2000" aria-describedby="dest-chat-url-hint">
 <p class="muted" id="dest-chat-url-hint">Rumble only: make one on rumble.com/account/livestream-api and paste it here. It is kept secret and used only to read your chat.</p>
+${x.has_chat_url ? '<div class="ore-options"><label class="ore-option"><input type="checkbox" name="chat_url_remove" value="1"><span><strong>Remove the saved address</strong><span class="muted">Its chat is then no longer read here. A new address pasted above wins.</span></span></label></div>' : ''}
 ${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
@@ -723,8 +735,10 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         if (!editing || b.srt_passphrase) out.srt_passphrase = b.srt_passphrase || '';
         // An Owncast token as the key: empty keeps the stored one; only an Owncast destination keeps one.
         if (String(b.chat_token || '').trim() && out.platform === 'owncast') out.chat_token = b.chat_token;
-        // Rumble's Live Stream API address the same way: empty keeps it; only a Rumble destination keeps one.
+        // Rumble's Live Stream API address the same way: empty keeps it; only a Rumble destination keeps one. "Remove
+        // the saved address" clears it, unless a new one is pasted in the same save.
         if (String(b.chat_url || '').trim() && out.platform === 'rumble') out.chat_url = b.chat_url;
+        else if (b.chat_url_remove === '1' && editing && out.platform === 'rumble') out.chat_url = null;
         const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
         if (out.enabled && !hasKey) {
             throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');
@@ -793,6 +807,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         page(req, res, {
             title: `Destination ${x.name || x.platform}`, canonicalPath: `/destinations/${x.id}`,
             body: `${kit.pageHead({ title: x.name || x.platform, icon: 'link', back: { href: '/streams/' + own.definition.id, label: own.definition.title }, lede: 'Connection settings and delivery history.' })}
+${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</strong> It was saved before Rumble had its own place here. Pick Rumble below and save: then you can paste its Live Stream API address, and its chat shows on OpenVibe.</div>' : ''}
 <div class="card">${form(req, `/destinations/${x.id}`, destinationFields(x))}</div>
 <h2 class="ovk-titled">${kit.icon('list', { cls: 'ovk-heading-icon' })}Log</h2>${logs.length ? `<table data-ovk-scroll><tr><th>When</th><th>Level</th><th>Message</th></tr>${logs.map(l => `<tr><td>${esc(iso(l.at))}</td><td>${pill(l.level === 'error' ? 'failed' : l.level === 'warn' ? 'error' : 'ok')}</td><td class="mono">${esc(l.message)}</td></tr>`).join('')}</table>` : '<p class="muted">Nothing logged yet.</p>'}`,
         });
