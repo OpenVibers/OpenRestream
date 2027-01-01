@@ -11,6 +11,7 @@
 const path = require('path');
 const { gracefulStop, telemetry } = require('openvibe-sdk/service');
 const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk/telemetry');
+const { startSubscriptions } = require('openvibe-sdk/account-data');
 const { load } = require('./config');
 const { openRuntime } = require('./store');
 const { createNetworkKeys } = require('openvibe-sdk/auth');
@@ -60,10 +61,15 @@ if (require.main === module) {
         // class each minute, stored in this service's telemetry_samples table; rows older than 14 days go daily.
         telemetry.init({ service: 'openre', sink: createPgTelemetrySink({ db: h.rt.db, log: console }), skipPrefixes: ['/shared'], intervalMs: 60_000 });
         const telemetryRetention = startTelemetryRetention({ db: h.rt.db, log: console, olderThanDays: 14 });
+        // Network's account export and deletion requests, subscribed at boot when missing (server/account-data.js).
+        const accountEvents = h.config.events.secrets.length ? startSubscriptions({
+            eventsUrl: h.config.events.url, endpoint: `http://127.0.0.1:${h.config.port}/internal/events`, secret: h.config.events.secrets[0],
+            networkInternalUrl: h.config.networkInternalUrl, clientId: h.config.oauth.clientId, clientSecret: h.config.oauth.clientSecret, log: console,
+        }) : null;
         gracefulStop({
             name: 'openre-api',
             server: h.server,
-            stop: [() => h.keys.stop(), async () => { if (telemetryRetention) await telemetryRetention.stop(); await telemetry.stop(); }],
+            stop: [() => h.keys.stop(), () => accountEvents && accountEvents.stop(), async () => { if (telemetryRetention) await telemetryRetention.stop(); await telemetry.stop(); }],
             close: [() => h.app.locals.valkey && h.app.locals.valkey.close()],
             handles: [() => h.rt.db.close()],
             drainMs: 8000,
