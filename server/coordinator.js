@@ -11,7 +11,7 @@
  *   4. generations   per kind, every ready worker older than the newest ready generation drains
  *                    (deadline = now + drainMaxMs). New sessions then only reach the newest one.
  *   5. outputs       live sessions get their auto-start outputs; pending outputs are assigned to
- *                    the newest ready restream generation
+ *                    the newest ready restream generation, or (where: own) to one of the owner's machines
  *   6. keys          grace periods that ended become revocations
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
  * The event relay (outbox → OpenVibe.Events) runs in this process too.
@@ -81,6 +81,8 @@ function createCoordinator({ rt, media, lineage = null, log = console, holder = 
         out.outputsCreated = await store.outputs.ensureAutoOutputs();
         const restream = await store.workers.newestReady('restream');
         if (restream) out.outputsAssigned = await store.outputs.assignPending(restream);
+        // Outputs of streams with where: own go to their owner's own machines only (OpenVibe.Link, kind restream-own).
+        out.outputsAssigned += await store.outputs.assignOwn((owner) => store.workers.ownReady(owner));
         await store.outputs.stopOrphans();
         // 6. keys
         out.keysRevoked = await store.definitions.expireGraceKeys();
