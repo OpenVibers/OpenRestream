@@ -135,4 +135,20 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
     } finally { await api.close(); }
 });
 
+t('a form from before from_* keeps a Castr server on custom as it is, name and all', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const made = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { platform: 'castr', stream_key: 'castr_key_1111', enabled: '1', auto_start: '1', quality_preset: 'auto', name: '', server_url: '', channel_ref: '', _csrf: csrf } });
+        assert.strictEqual(made.status, 303);
+        const [castr] = await api.rt.store.outputs.destinations(def.id);
+        assert.deepStrictEqual([castr.platform, castr.name], ['custom', 'Castr']);
+        // A tab from a release without the catalogue or from_*: it showed the "custom" tile and posts it back unchanged.
+        const saved = await request(api.base, 'POST', `/destinations/${castr.id}`, { cookie, form: { platform: 'custom', server_url: castr.server_url, name: 'Castr', stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf } });
+        assert.strictEqual(saved.status, 303);
+        const after = await api.rt.store.outputs.getDestination(castr.id);
+        assert.deepStrictEqual([after.platform, after.server_url, after.name], ['custom', castr.server_url, 'Castr'], 'no switch: the name stays');
+    } finally { await api.close(); }
+});
+
 t.run();

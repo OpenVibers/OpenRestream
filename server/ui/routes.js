@@ -612,7 +612,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
-            : { platform: shownId(stored), server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+            // A form without from_* is from a release before the catalogue: it showed the stored platform (twitch, youtube,
+            // kick or custom), never the place a custom server belongs to, so a Castr server kept on "custom" is no switch.
+            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
         const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
         let server = String(b.server_url || '').trim();
         // The old server is dropped on a switch only when it is the old platform's (not your own server's), another
