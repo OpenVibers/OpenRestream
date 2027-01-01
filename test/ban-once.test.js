@@ -128,9 +128,12 @@ t('who may: the streamer, or a service naming the streamer; never staff by thems
     assert.strictEqual((await act(body, { as: `ov_token=${userToken({ subjectId: OTHER })}` })).status, 404);
     assert.strictEqual((await act(body, { as: `ov_token=${userToken({ subjectId: 'usr_01STAFF0000000000000000000', role: 'admin' })}` })).status, 404);
     assert.strictEqual((await act(body, { token: serviceToken('chat', ['openre.stream.write']), headers: { 'X-OV-Subject': OWNER } })).status, 403);
-    // openre.chat.moderate is a proposal (docs/capabilities-proposal) until openvibe-contracts registers it.
-    assert.strictEqual((await act(body, { token: serviceToken('chat', ['openre.chat.moderate']), headers: { 'X-OV-Subject': OWNER } })).status, 403);
+    const chat = serviceToken('chat', ['openre.chat.moderate']);
+    assert.strictEqual((await act(body, { token: chat })).status, 404, 'a service naming nobody is nobody');
+    assert.strictEqual((await act(body, { token: chat, headers: { 'X-OV-Subject': OTHER } })).status, 404);
     assert.strictEqual(moderationCalls(fake).length, 0);
+    assert.strictEqual((await act(body, { token: chat, headers: { 'X-OV-Subject': OWNER } })).status, 200);
+    assert.strictEqual(moderationCalls(fake).length, 1);
     assert.strictEqual((await act(body)).status, 200);
     await api.close();
 });
