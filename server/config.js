@@ -247,6 +247,9 @@ function load(env = process.env) {
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+            // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
+            // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
+            moderation: bool(env.OPENRE_CHAT_MODERATION, false),
         },
 
         // ── Connected accounts (server/accounts) ────────────────

@@ -51,6 +51,13 @@ the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `us
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+Ban once (`server/chat/moderation.js`, `OPENRE_CHAT_MODERATION`, off by default, needs `OPENRE_ACCOUNTS`): `POST
+/api/v1/streams/:id/moderation` carries a ban, time-out or lift to every platform where the streamer's account was
+connected `for=moderate` (Twitch moderator:manage:banned_users + chat_messages, Kick moderation:ban +
+chat_message:manage), in their own channel only; the person is the accounts the caller knows are theirs, a same name
+elsewhere is only a suggestion; the answer lists each platform (done, or why not) and the undo. The streamer, or a
+service naming them (`openre.chat.moderate`, a proposal until openvibe-contracts has it); staff alone never. With the
+moderate right `forDestination` may delete our copies (`can_delete`).
 RobotStreamer robots are destinations too (`server/robotstreamer.js`, `OPENRE_ROBOTSTREAMER`, off by default): a robot
 id and its RobotStreamer token, checked once and sealed as every key. No chat, ever: nothing of RobotStreamer's chat,
 names, viewers or buttons is read, sent or stored (`test/robotstreamer-destination.test.js`).

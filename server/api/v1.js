@@ -45,6 +45,11 @@
  *                                                                      not_connected, each with its connect_url
  *   DELETE /api/v1/accounts/:platform           openre.stream.write    disconnect (OPENRE_ACCOUNTS; a service names
  *                                                                      the person in X-OV-Subject)
+ *   POST   /api/v1/streams/:id/moderation       openre.chat.moderate   ban once (OPENRE_CHAT_MODERATION + OPENRE_ACCOUNTS):
+ *                                  { act: ban|timeout|lift, minutes?, reason?, person: [{ platform, id?, login? }] } →
+ *                                  what was done on each platform and why not, same-name suggestions, and the undo. The
+ *                                  streamer, or a service naming the streamer (Chat, for the moderators they chose);
+ *                                  staff by themselves never (server/chat/moderation.js)
  */
 const express = require('express');
 const { http } = require('openvibe-contracts');
@@ -53,6 +58,7 @@ const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
+const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -556,6 +562,33 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (!owner) return undefined;
         if (!['twitch', 'kick'].includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
         return res.json({ platform: req.params.platform, removed: await store.accounts.remove(owner, req.params.platform) });
+    }));
+
+    // Ban once: the streamer's own channels only, as their connected accounts; never staff acting for them.
+    const moderation = createModeration({ accounts: store.accounts,
+        moderators: createModerators({ fetchImpl: rt.fetchImpl || globalThis.fetch, clientId: config.accounts.twitch.clientId }) });
+    const ACTS = ['ban', 'timeout', 'lift'];
+    const accountOf = (p) => {
+        if (!p || typeof p !== 'object' || !MODERATED.includes(p.platform)) return null;
+        const id = p.id == null ? null : String(p.id);
+        const login = p.login == null ? null : String(p.login);
+        if ((id === null && login === null) || (id !== null && !/^[0-9]{1,20}$/.test(id)) || (login !== null && !/^[A-Za-z0-9_.-]{1,40}$/.test(login))) return null;
+        return { platform: p.platform, id, login: login && login.toLowerCase() };
+    };
+    const personOf = (list) => (Array.isArray(list) && list.length >= 1 && list.length <= 10 ? list.map(accountOf) : null);
+    router.post('/streams/:id/moderation', guard('openre.chat.moderate'), handle(async (req, res) => {
+        if (!config.chat.moderation || !config.accounts.enabled) return fail(req, res, 404, 'openre.not_found', 'ban once is off (OPENRE_CHAT_MODERATION)');
+        const d = await store.definitions.get(req.params.id);
+        // A service acts for one person (X-OV-Subject), a person for themselves: staff alone are never the streamer.
+        if (!d || d.state === 'archived' || !req.caller.subject || req.caller.subject !== d.owner_subject) return fail(req, res, 404, 'openre.stream_not_found', 'no such stream definition');
+        const b = req.body || {};
+        const person = personOf(b.person);
+        const minutes = Number(b.minutes);
+        if (!ACTS.includes(b.act)) return fail(req, res, 400, 'validation.act', 'act is ban, timeout or lift');
+        if (b.act === 'timeout' && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 20160)) return fail(req, res, 400, 'validation.minutes', 'a time-out is 1 to 20160 minutes');
+        if (b.reason !== undefined && (typeof b.reason !== 'string' || b.reason.length > 500)) return fail(req, res, 400, 'validation.reason', 'reason is text of at most 500 characters');
+        if (!person || person.includes(null)) return fail(req, res, 400, 'validation.person', 'person is 1 to 10 accounts { platform, id or login }');
+        return res.json(await moderation.act(d.owner_subject, { act: b.act, minutes: b.act === 'timeout' ? minutes : null, reason: b.reason || '', person }));
     }));
 
     router.get('/workers', guard('openre.session.read'), handle(async (req, res) => {
