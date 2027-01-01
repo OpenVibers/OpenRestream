@@ -94,6 +94,16 @@ function load(env = process.env) {
             maxPublishersPerWorker: int(env.OPENRE_RTMP_MAX_PUBLISHERS, 64),
         },
 
+        // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
+        // Off by default. On: a source that stops without a proper end keeps every reader connected to a
+        // "Back in a moment" card for `minutes` (0 = off), and a reconnect with the stream's key goes on in the
+        // same session. stallMs: no media for this long counts as gone even while the connection hangs.
+        hold: {
+            enabled: bool(env.OPENRE_HOLD, false) && int(env.OPENRE_HOLD_MINUTES, 5) > 0,
+            minutes: Math.min(Math.max(int(env.OPENRE_HOLD_MINUTES, 5), 0), 60),
+            stallMs: Math.max(int(env.OPENRE_HOLD_STALL_MS, 3000), 500),
+        },
+
         // ── Ingest (JSMPEG) ─────────────────────────────────────
         jsmpeg: {
             // Public port for both the MPEG-TS HTTP POST from the broadcaster's ffmpeg and the

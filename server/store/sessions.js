@@ -34,6 +34,8 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         // The live frame the owning worker uploaded to Media (decision 4): merged, like viewers, so
         // the width/height a protocol reported survive.
         thumbnail: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{thumbnail_url}', to_jsonb(?::text), true)::text WHERE id = ? AND state IN ${OPEN}`),
+        // The stream that never drops: when the source went away (ms) or null once it is back; merged like viewers.
+        sourceLost: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{source_lost_at}', COALESCE(to_jsonb(?::bigint), 'null'::jsonb), true)::text WHERE id = ? AND state = 'live'`),
         requestEnd: db.prepare(`UPDATE ingest_sessions SET desired_state = 'end', end_requested_by = ?, updated_at = ? WHERE id = ? AND state IN ${OPEN}`),
         endRequests: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND desired_state = 'end' AND state IN ${OPEN}`),
         ofWorker: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND state IN ${OPEN}`),
@@ -272,6 +274,19 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
             const session = shape(await q.get.get(id));
             const definition = await definitions.row(session.definition_id);
             await events.enqueue(await envelopeFor(TYPES.sessionUpdated, session, definition, { thumbnail_url: url || null }));
+            return true;
+        }),
+        /**
+         * The source of a live session stopped without a proper end (lost) or is back: recorded in media_info
+         * (source_lost_at) and told as openre.session.updated { source: 'lost' | 'live' }, so Live can say "reconnecting".
+         */
+        setSourceLost: async (id, lost) => await db.tx(async () => {
+            if (!(await q.sourceLost.run(lost ? now() : null, id)).changes) return false;
+            const session = shape(await q.get.get(id));
+            const definition = await definitions.row(session.definition_id);
+            await events.enqueue(await envelopeFor(TYPES.sessionUpdated, session, definition, {
+                thumbnail_url: session.thumbnail_url || null, source: lost ? 'lost' : 'live', source_lost_at: iso(session.media_info && session.media_info.source_lost_at),
+            }));
             return true;
         }),
         transitions: async (id) => await q.transitions.all(id),
