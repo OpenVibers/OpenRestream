@@ -291,6 +291,9 @@ t('an old custom Rumble is asked to pick Rumble again; the saved Live Stream API
         const ASK = /Is this Rumble\?<\/strong> It was saved before Rumble had its own place here\. Pick Rumble below and save/;
         assert.match((await request(api.base, 'GET', `/destinations/${old.id}`, { cookie })).text, ASK);
         assert.doesNotMatch((await request(api.base, 'GET', `/destinations/${other.id}`, { cookie })).text, ASK, 'your own server is not asked');
+        const dotted = await api.rt.store.outputs.createDestination(def.id, { platform: 'custom', name: 'Live', server_url: 'rtmp://live.rumble.com./app', stream_key: 'c_dot_7777' });
+        assert.match((await request(api.base, 'GET', `/destinations/${dotted.id}`, { cookie })).text, ASK, 'a Rumble server written with the root\'s dot at the end is Rumble too');
+        await api.rt.store.outputs.deleteDestination(dotted.id);
         const stream = (await request(api.base, 'GET', `/streams/${def.id}`, { cookie })).text;
         assert.strictEqual(stream.split('Saved before Rumble had its own place here: edit it and pick Rumble').length - 1, 1, 'the stream page says it once, on that row');
 

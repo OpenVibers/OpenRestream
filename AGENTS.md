@@ -66,8 +66,8 @@ every request to a server a person typed goes through `server/own-server.js`; Go
 Rumble: `rumble.js`, `chat.recent_messages` of the Live Stream API address the streamer pasted (`chat_url`, sealed like the key,
 `has_chat_url`, never in an event: the room is `live-stream-api`), polled every 5 s through openvibe-shared/egress, rumble.com only; lines
 have no id there, so each is a hash of its livestream, writer, time and text; `chat.recent_rants` (paid) are lines too, their text
-starting "Rant $5: " and a first badge `{ id: 'rant', version: '<cents>' }` (the events have no amount field yet), and `watching_now`
-of the live ones is the relay's viewer count; a `custom` destination on a rumble.com server or named "Rumble" (saved before 0027)
+starting "Rant $5: " and a first badge `{ id: 'rant', version: '<cents>' }` (the events have no amount field yet), its plain copy in `recent_messages` is left out and kept as seen (so not
+sent once the rant expires), and `watching_now` of the live ones is the relay's viewer count (null when one does not say it); a `custom` destination on a rumble.com server (a trailing dot too) or named "Rumble" (saved before 0027)
 is asked on its page and the stream page to pick Rumble again; the form's "Remove the saved address" clears `chat_url`;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
 that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away; one naming more than 100 lines goes out

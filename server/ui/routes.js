@@ -92,7 +92,8 @@ const shownId = (d) => (catalogue.entryOfDestination(d) || { id: d.platform }).i
 function oldRumble(d) {
     if (!d || d.platform !== 'custom') return false;
     let host = '';
-    try { host = new URL(String(d.server_url || '')).hostname.toLowerCase(); } catch { /* no address */ }
+    // "rtmp.rumble.com." (the root's dot at the end) is the same host.
+    try { host = new URL(String(d.server_url || '')).hostname.toLowerCase().replace(/\.$/, ''); } catch { /* no address */ }
     return host === 'rumble.com' || host.endsWith('.rumble.com') || String(d.name || '').trim().toLowerCase() === 'rumble';
 }
 const OLD_RUMBLE = 'Saved before Rumble had its own place here: edit it and pick Rumble to show its chat on OpenVibe.';

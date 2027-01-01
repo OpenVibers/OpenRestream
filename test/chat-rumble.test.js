@@ -85,6 +85,22 @@ t('a rant is a line marked with its amount, once, apart from plain lines; the vi
     assert.deepStrictEqual(viewersOf([{ is_live: true, watching_now: 3 }, { is_live: true, watching_now: 2 }, { is_live: false, watching_now: 9 }]), { count: 5, live: true }, 'every live one, summed');
     assert.deepStrictEqual(viewersOf([]), { count: 0, live: false }, 'nothing live: 0');
     assert.strictEqual(viewersOf([{ is_live: true }]), null, 'not said: not known');
+    assert.strictEqual(viewersOf([{ is_live: true, watching_now: 3 }, { is_live: true }]), null, 'one live one not said: not known, never a sum without it');
+    assert.strictEqual(viewersOf([{ is_live: true, watching_now: 3 }, { is_live: true, watching_now: null }]), null, 'null is not 0 watching');
+});
+
+t('a rant that expires while its words stay in recent_messages is not sent again as a plain line', async () => {
+    const words = said('B_Viewer', 1, 'paid words', ['premium']);
+    const answer = (rants) => ({ now: NOW + 2, livestreams: [{ id: 'v1', is_live: true, watching_now: 3, chat: { recent_messages: [words, said('A_Viewer', 2, 'hi')], recent_rants: rants } }] });
+    const answers = [answer([rant('B_Viewer', 1, 'paid words', 500)]), answer([])];
+    let polls = 0;
+    const got = [];
+    const driver = createRumbleDriver({ urlOf: async () => 'https://rumble.com/-livestream-api/get-data?key=k', net, pollMs: 1,
+        request: async () => ({ status: 200, json: answers[Math.min(polls++, answers.length - 1)] }) });
+    const h = driver.connect('live-stream-api', { open() {}, line: (l) => got.push(l.text), deleted() {}, viewers() {}, closed: (w) => got.push(`closed: ${w}`) }, { destination_id: 'dst_expired' });
+    await waitFor(() => polls >= 4, { what: 'polls after the rant expired' });
+    h.close();
+    assert.deepStrictEqual(got, ['Rant $5: paid words', 'hi'], 'the rant once, its copy never');
 });
 
 t('the address is sealed on a Rumble destination, never shown, kept on an edit, only for Rumble, and the room says only that one is saved', async () => {

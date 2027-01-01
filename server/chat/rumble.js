@@ -77,8 +77,12 @@ function lineOf(m, id, cents) {
     };
 }
 
-/** Every livestream's chat.recent_messages and recent_rants of an answer, oldest first, each with its id. */
-function linesOf(body) {
+/**
+ * Every livestream's chat.recent_messages and recent_rants of an answer, oldest first, each with its id. The ids of the
+ * plain copies left out for being a rant go in `twins` (a Set) when one is given: a rant leaves recent_rants when it
+ * expires while its copy can stay in recent_messages, and that copy is the rant again, never a new line.
+ */
+function linesOf(body, twins = null) {
     const out = [];
     const hash = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('base64url').slice(0, 24);
     for (const s of Array.isArray(body && body.livestreams) ? body.livestreams : []) {
@@ -95,19 +99,25 @@ function linesOf(body) {
             out.push(lineOf(m, once(`r${hash(['rant', ...said(m), cents]).slice(0, 23)}`), cents));
         }
         for (const m of Array.isArray(chat.recent_messages) ? chat.recent_messages : []) {
-            if (!m || !str(m.username) || !str(m.text) || ranted.has(JSON.stringify(said(m)))) continue;
-            out.push(lineOf(m, once(hash(said(m)))));
+            if (!m || !str(m.username) || !str(m.text)) continue;
+            const id = once(hash(said(m)));
+            if (!ranted.has(JSON.stringify(said(m)))) out.push(lineOf(m, id));
+            else if (twins) twins.add(id);
         }
     }
     return out.sort((a, b) => (a.born_at || 0) - (b.born_at || 0));
 }
 
-/** The viewers of an answer: the sum of watching_now of its live livestreams; none live is 0, not live; null when unsaid. */
+/**
+ * The viewers of an answer: the sum of watching_now of its live livestreams; none live is 0, not live; null when one of
+ * the live ones does not say its number (a sum without it would be too few, said as if known).
+ */
 function viewersOf(list) {
     const live = list.filter((s) => s && s.is_live !== false);
     if (!live.length) return { count: 0, live: false };
-    const counts = live.map((s) => Number(s.watching_now)).filter((n) => Number.isInteger(n) && n >= 0);
-    return counts.length ? { count: counts.reduce((a, b) => a + b, 0), live: true } : null;
+    const w = (v) => (typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN);
+    const counts = live.map((s) => w(s.watching_now));
+    return counts.every((n) => Number.isInteger(n) && n >= 0) ? { count: counts.reduce((a, b) => a + b, 0), live: true } : null;
 }
 
 /**
@@ -157,10 +167,14 @@ function createRumbleDriver({ urlOf = async () => null, request = ownRequest, ne
             const since = (Number.isFinite(nowS) && nowS > 0 ? nowS * 1000 : clock.now()) - BACKLOG_S * 1000;
             if (!open) { open = true; on.open(); }
             if (on.viewers) on.viewers(viewersOf(body.livestreams));
-            for (const l of linesOf(body)) {
+            const twins = new Set();
+            const lines = linesOf(body, twins);
+            // A rant's plain copy is that rant: seen with it, so it is not a new line once the rant has expired.
+            const see = (id) => { r.seen.set(id, true); if (r.seen.size > SEEN_MAX) r.seen.delete(r.seen.keys().next().value); };
+            for (const id of twins) if (!r.seen.has(id)) see(id);
+            for (const l of lines) {
                 if (r.seen.has(l.id)) continue;
-                r.seen.set(l.id, true);
-                if (r.seen.size > SEEN_MAX) r.seen.delete(r.seen.keys().next().value);
+                see(l.id);
                 if (r.primed || (l.born_at !== null && l.born_at >= since)) on.line(l);
                 if (done) return;
             }
