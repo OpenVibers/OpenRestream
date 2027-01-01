@@ -152,7 +152,7 @@ t("an app's line keeps each platform's own rules: no link on Twitch, no lines wh
     // What is read follows OPENRE_CHAT_PLATFORMS, what is written every writer the one list allows (catalogue.can).
     assert.deepStrictEqual(readsFor(load({})), ['twitch']);
     assert.deepStrictEqual(readsFor(load({ OPENRE_CHAT_PLATFORMS: 'twitch,kick,youtube' })), ['twitch', 'kick', 'youtube']);
-    assert.deepStrictEqual(WRITES, ['twitch', 'kick', 'youtube']);
+    assert.deepStrictEqual(WRITES, ['twitch', 'kick', 'youtube', 'owncast']);
     const clock = manualClock();
     const tw = { ...fakeWriter(), plain: true };
     tw.limits = () => ({ lines: 15, perMs: 30000 });

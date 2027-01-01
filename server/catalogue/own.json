@@ -54,7 +54,7 @@
    "can": {
     "video": true,
     "chat_read": true,
-    "chat_write": false,
+    "chat_write": true,
     "log": true,
     "controls": false,
     "link": false
@@ -75,7 +75,7 @@
      "aac"
     ],
     "simulcast": "allowed",
-    "note": "Your own Owncast server: rtmp://your-server:1935/live and the key from its admin page; its web address brings its chat into the one chat."
+    "note": "Your own Owncast server: rtmp://your-server:1935/live and the key from its admin page; its web address brings its chat into the one chat, and an access token from its admin lets the other chats answer there."
    },
    "languages": [
     "any"
@@ -92,9 +92,9 @@
    ],
    "can": {
     "video": true,
-    "chat_read": false,
+    "chat_read": true,
     "chat_write": false,
-    "log": false,
+    "log": true,
     "controls": false,
     "link": false
    },
@@ -115,7 +115,7 @@
      "aac"
     ],
     "simulcast": "allowed",
-    "note": "A PeerTube instance that allows lives: make a live, then copy its address and key."
+    "note": "A PeerTube instance that allows lives: make a live, then copy its address and key; its watch address brings its chat (the livechat plugin) into the one chat."
    },
    "languages": [
     "any"

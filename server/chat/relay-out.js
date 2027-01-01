@@ -55,6 +55,8 @@ const NEED = {
     no_right: (p) => `Connect ${p} again in Go live and allow chat: the account was connected without it.`,
     connect_again: (p) => `${p} took the sign-in back: connect ${p} again in Go live.`,
     other_channel: (p) => `The connected ${p} account is not the channel this destination names: connect that channel's account in Go live.`,
+    // Owncast has no account to connect: the streamer pastes an access token on the destination (not a Go live account).
+    no_token: (p) => `Paste an access token from ${p}'s admin (Integrations, Access tokens, allowed to send chat messages) on the destination, so OpenVibe can write your chat there.`,
 };
 
 /**
@@ -62,7 +64,7 @@ const NEED = {
  * accounts to connect so that OpenVibe can write the chat there, or null when none is missing.
  */
 function connectLine(statuses) {
-    const need = (statuses || []).filter((s) => s && NEED[s.connect]);
+    const need = (statuses || []).filter((s) => s && NEED[s.connect] && s.connect !== 'no_token');
     if (!need.length) return null;
     const names = [...new Set(need.map((s) => placeName(s.platform)))];
     if (need.every((s) => s.connect === 'other_channel')) return `Connect the ${and(names)} account${names.length > 1 ? 's' : ''} of the channel${names.length > 1 ? 's' : ''} your destinations name, in Go live, so OpenVibe can write your chat there.`;
@@ -226,7 +228,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             const lines = d.queue.splice(0, batch.used);
             d.sent.push(t);
             // Known before the platform answers: a slow answer can come after the copy was already read back.
-            const echo = { text: batch.text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t };
+            const echo = { text: batch.text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), bot: account.bot_echo === true, at: t };
             d.echoes.push(echo);
             let res;
             try {
@@ -305,7 +307,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         const name = as === 'streamer' ? null : clip(oneLine(as), NAME_MAX);
         const text = cut(!name || writer.names ? words : `${name}: ${words}`, Math.min(writer.max, READ_MAX));
         d.sent.push(t);
-        const echo = { text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t };
+        const echo = { text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), bot: account.bot_echo === true, at: t };
         d.echoes.push(echo);
         let res;
         try {
@@ -390,7 +392,9 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         }
         const w = line.writer || {};
         const i = d.echoes.findIndex((e) => e.text === line.text
-            && ((e.sender && String(w.id ?? '') === e.sender) || (e.login && String(w.login || '').toLowerCase() === e.login)));
+            && ((e.sender && String(w.id ?? '') === e.sender) || (e.login && String(w.login || '').toLowerCase() === e.login)
+                // Owncast gives no id and no login for our token's user: the same text from a bot, within the minute, once.
+                || (e.bot && Array.isArray(w.badges) && w.badges.some((b) => b && b.id === 'bot'))));
         if (i < 0) return false;
         d.echoes.splice(i, 1);
         return true;

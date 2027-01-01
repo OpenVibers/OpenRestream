@@ -70,6 +70,7 @@ const DESTINATIONS = [
     { id: 'youtube', name: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2', channel: 'channel ID (UC…)', text: 'The RTMP or RTMPS URL and stream key from YouTube Studio\'s Go live page.' },
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
     { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
+    { id: 'peertube', name: 'PeerTube', server: '', channel: 'watch address of the live (https://…/w/…)', text: 'A PeerTube live: its RTMP address and key, and its watch address to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
@@ -586,7 +587,9 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
                     // Listed for OpenVibe's own lines alone: "Writing" once lines went there, not before.
                     : s.write && (x.chat_write || s.write.written > 0) ? ['ok', 'Writing'] : ['pending', 'Not connected'];
             const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-            const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.' : 'Lines from other chats go here, as your account.';
+            const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.'
+                : x.platform === 'owncast' ? (x.has_chat_token ? 'Lines from other chats go here, with the access token you pasted on this destination.' : 'Lines from other chats go here once you paste an access token from Owncast\'s admin on this destination.')
+                    : 'Lines from other chats go here, as your account.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
 ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
 ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
@@ -629,6 +632,8 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
 <div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
 <label for="dest-channel">Channel (optional, for viewer counts and chat)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="200" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
+<label for="dest-chat-token">Owncast access token (optional, to write in its chat${x.has_chat_token ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-token" name="chat_token" autocomplete="off" maxlength="200" aria-describedby="dest-chat-token-hint">
+<p class="muted" id="dest-chat-token-hint">Owncast only: make one in its admin under Integrations, Access tokens, allowed to send chat messages. Other chats' lines then go there.</p>
 ${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
@@ -710,6 +715,8 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         // is no key, and passing it on would let the store trim it to nothing and erase the stored key.
         if (!editing || String(b.stream_key || '').trim()) out.stream_key = b.stream_key || '';
         if (!editing || b.srt_passphrase) out.srt_passphrase = b.srt_passphrase || '';
+        // An Owncast token as the key: empty keeps the stored one; only an Owncast destination keeps one.
+        if (String(b.chat_token || '').trim() && out.platform === 'owncast') out.chat_token = b.chat_token;
         const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
         if (out.enabled && !hasKey) {
             throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');

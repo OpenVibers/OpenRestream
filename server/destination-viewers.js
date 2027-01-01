@@ -13,6 +13,8 @@
  *            search runs once per channel (retrying at most every 10 minutes until a broadcast is found),
  *            the found id is cached and only videos.list polls each minute, and the id is dropped (back
  *            to the 10-minute search retry) when the video reports itself ended.
+ *   owncast  the server's own public GET /api/status viewerCount (channel_ref is its web address, offline = 0), through
+ *            the address check of every server a person types (server/own-server.js: public https only, no redirect)
  * Without a channel reference, without the platform credentials, or on a custom destination there is no
  * honest number, so the answer is viewers:null with a reason (no_channel / no_credentials /
  * unsupported_platform / unavailable) — never a guessed zero. A platform saying "not live" IS a zero.
@@ -26,8 +28,11 @@
 const CACHE_MS = 60_000;
 const FETCH_TIMEOUT_MS = 5000;
 const YT_SEARCH_RETRY_MS = 10 * 60_000;
+const { ownRequest } = require('./own-server');
+const { ownAddress } = require('./chat/owncast');
 
-function createDestinationViewers({ fetchImpl = null, env = process.env, now = () => Date.now() } = {}) {
+/** `own`: { lookup, isAllowed, tls } for the tests' fake Owncast; the real address check otherwise. */
+function createDestinationViewers({ fetchImpl = null, env = process.env, now = () => Date.now(), own = {} } = {}) {
     const cache = new Map();        // `${destination id}@${session id}` -> { until, value }
     const ytVideo = new Map();      // `${channel id}@${session id}` -> { until, videoId }
     // Entries from a previous broadcast of the same destination/channel are dropped as the new one is
@@ -132,6 +137,17 @@ function createDestinationViewers({ fetchImpl = null, env = process.env, now = (
         return await pollVideo(channelId, videoId, key, ytKey);
     }
 
+    async function owncast(address) {
+        const room = ownAddress(address, own);
+        if (!room) return { viewers: null, reason: 'unavailable' };
+        const r = await ownRequest(`${room}/api/status`, { ...own, timeoutMs: FETCH_TIMEOUT_MS, max: 16384 });
+        const j = r.status === 200 && r.json && typeof r.json === 'object' ? r.json : null;
+        if (!j) return { viewers: null, reason: 'unavailable' };
+        if (j.online === false) return { viewers: 0 };
+        const v = num(j.viewerCount);
+        return v == null ? { viewers: null, reason: 'unavailable' } : { viewers: v };
+    }
+
     async function viewersFor(dest, sessionKey = null) {
         if (!dest) return null;
         const t = now();
@@ -146,6 +162,7 @@ function createDestinationViewers({ fetchImpl = null, env = process.env, now = (
             if (dest.platform === 'twitch' && dest.channel_ref) value = { platform: 'twitch', ...(await twitch(dest.channel_ref)), at };
             else if (dest.platform === 'kick' && dest.channel_ref) value = { platform: 'kick', ...(await kick(dest.channel_ref)), at };
             else if (dest.platform === 'youtube' && dest.channel_ref) value = { platform: 'youtube', ...(await youtube(dest.channel_ref, sessionKey)), at };
+            else if (dest.platform === 'owncast' && dest.channel_ref) value = { platform: 'owncast', ...(await owncast(dest.channel_ref)), at };
             else if (dest.channel_ref || dest.platform === 'custom') value = { platform: dest.platform, viewers: null, at, reason: 'unsupported_platform' };
             else value = { platform: dest.platform, viewers: null, at, reason: 'no_channel' };
         } catch {
