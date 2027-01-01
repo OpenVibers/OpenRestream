@@ -96,6 +96,16 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 1, 'counted from the data');
 });
 
+t('a session card names a place by the catalogue, and your own server as custom, never by its row id', () => {
+    const cards = require('../server/ui/cards');
+    const html = cards.session({ id: 'ses_1', state: 'live', created_at: 1 }, null, [], [
+        { id: 'dst_01OWNSERVER', platform: 'custom', server_url: 'rtmp://my.own.example/live' },
+        { id: 'dst_01CASTR', platform: 'custom', server_url: 'rtmp://ny.castr.io/static' },
+    ]);
+    assert.ok(!html.includes('dst_01'), 'no row id on the card');
+    assert.ok(html.includes(cards.platform('custom')) && html.includes(cards.platform('castr')), 'both are named');
+});
+
 t('the picker offers every place, 18+ closed, and saves one as the store allows', async () => {
     const api = await bootApi();
     try {
