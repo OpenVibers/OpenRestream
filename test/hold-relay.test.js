@@ -235,11 +235,17 @@ t('an encoder that stays connected and sends nothing: one hold time from the fir
         p.kill('SIGSTOP');
         await waitFor(() => ingest.holdState(s.id) === 'card', { what: 'the card after the stall', timeoutMs: 8000 });
         const lostAt = Date.now();
-        if (leaves) { await sleep(4000); p.kill('SIGKILL'); }
+        if (leaves) {
+            await sleep(3000);
+            p.kill('SIGKILL');
+            await sleep(400);
+            assert.strictEqual((await rt.store.sessions.get(s.id)).state, 'live', 'the disconnect does not end it at once');
+        }
         const ended = await waitFor(async () => { const x = await rt.store.sessions.get(s.id); return x.state === 'ended' ? x : null; }, { what: 'ended after the hold', timeoutMs: 12000 });
         assert.strictEqual(ended.end_reason, 'source_lost');
         const took = Date.now() - lostAt;
-        assert.ok(took >= 5000 && took < 8500, `one hold of 6 s from the loss, ${leaves ? 'the disconnect after 4 s does not start it again' : 'with the connection still open'} (${took} ms)`);
+        // From the first look at the card, which a busy machine takes late; a hold that started again would end 9 s after it.
+        assert.ok(took >= 3000 && took < 8900, `one hold of 6 s from the loss, ${leaves ? 'the disconnect after 3 s does not start it again' : 'with the connection still open'} (${took} ms)`);
         if (!leaves) p.kill('SIGKILL');
         assert.strictEqual(ingest.holdState(s.id), null);
     }

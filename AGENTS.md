@@ -28,7 +28,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
   relay), `rtmp-ingest.js`, `restream-worker.js`, `jsmpeg.js`, `webrtc.js` (WHIP + mediasoup SFU),
   `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default; how long, off, 2, 5, 15 or 60 minutes, and
-  the card's colours are each stream's own, `server/hold.js`, set on the stream page or `PATCH /api/v1/streams/:id` `hold`).
+  the card's colours are each stream's own, `server/hold.js`, set on the stream page or `PATCH /api/v1/streams/:id` `hold`);
+  `webrtc/rtp-hold.js` is the same hold for Live's one feed: between each output's RTP consumers and its ffmpeg, it renumbers
+  the source's packets (no encode) or, while no RTP comes, sends one VP8/H.264 + Opus card for the session; Live announcing a
+  new sender for a held stream with the same kinds and codecs goes on in the same session (`201 { feed: { resumed: true } }`, new
+  ports); other kinds or codecs end it `source_changed` and start a new one (the outputs' legs are per kind). As for RTMP, the
+  stream's hold time runs once, from the loss until an output shows the source again (RTP alone is not yet back). JSMPEG, WHIP
+  and browser sessions are not held yet.
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
@@ -42,7 +48,7 @@ entities (`live:managed_stream:12`, `live:user:45`); ingest keys (SHA-256 only, 
 with immediate or grace revocation); ingest sessions (`starting → live → ending → ended | failed`, with
 worker, generation and lease); transport workers and generations; destinations (URL + key sealed with
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
-circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
+circuit breaker (its pause starts over on a new key or address, or when turned on again); recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
 `openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube and Owncast read, each only when
 `OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,
