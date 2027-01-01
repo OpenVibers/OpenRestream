@@ -65,10 +65,12 @@ function inHours(plan, ms) {
     });
 }
 
+/** The day a recording was made, as the title and the picture's mark say it: "20 December 2026". */
+const recordedDay = (ms, tz) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(ms));
+
 /** What a rerun is called everywhere it plays: never taken for live, with the day it was recorded. */
 function label(title, recording, tz) {
-    const day = new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(recording.live_at));
-    return `Rerun · recorded ${day} · ${title}`.slice(0, 140);
+    return `Rerun · recorded ${recordedDay(recording.live_at, tz)} · ${title}`.slice(0, 140);
 }
 
 /** The places a rerun of this stream would go, and for each whether it does and why. */
@@ -101,4 +103,4 @@ function decide({ plan, definition, recordings, places: where, open, busy, room,
     return { plays: true, why: `Up next: “${next.title}” on ${n === 1 ? 'one place' : `${n} places`}.`, next };
 }
 
-module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, label, places, decide };
+module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, recordedDay, label, places, decide };

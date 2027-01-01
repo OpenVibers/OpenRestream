@@ -11,6 +11,7 @@
  * jumps back or ahead, and each reader keeps its one connection (to the platform: the same stream).
  */
 const http = require('http');
+const os = require('os');
 const { spawn } = require('child_process');
 
 const VIDEO = 9;
@@ -89,8 +90,12 @@ function cardArgs(params) {
  * source left, or sends nothing); onBack(): its pictures go out again. Between the two the streamer's hold time runs,
  * once. card: false keeps readers waiting for the source with no card; cardFirst: false shows no card for a source that
  * never sent (Live's one feed, which ends such a source itself).
+ * Always on (workers/rerun.js) plays a recording as the card: cardArgsOf(params) is its encoder's arguments (the card's
+ * own by default), cardNice its priority (19: after every live stream), onCardEnd(exit code) when it ends by itself (0: the
+ * file is over), and play() starts it with no source at all. The hand-over to a live source is the card's: at its first keyframe.
  */
-function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, card = true, cardFirst = true, onLost = () => {}, onBack = () => {} }) {
+function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, card = true, cardFirst = true, onLost = () => {}, onBack = () => {},
+    cardArgsOf = cardArgs, cardNice = 0, onCardEnd = () => {} }) {
     const subs = new Set(); // { res, started }
     const feeds = { source: null, card: null }; // { heads: { meta, video, audio }, seen, req|proc }
     let active = null; // the feed whose tags go out
@@ -151,14 +156,19 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         if (feeds.card || !card || (!sourceAt && !cardFirst)) return;
         log.log(`[hold] ${sessionId}: source stopped (${why}); starting the card`);
         onLost();
-        const proc = spawnImpl(config.outputs.ffmpegPath, cardArgs(params() || {}), { stdio: ['ignore', 'pipe', 'pipe'] });
+        const proc = spawnImpl(config.outputs.ffmpegPath, cardArgsOf(params() || {}), { stdio: ['ignore', 'pipe', 'pipe'] });
+        if (cardNice && proc.pid) { try { os.setPriority(proc.pid, cardNice); } catch { /* gone already, or not allowed: it runs as it is */ } }
         const feed = { heads: {}, proc };
         feeds.card = feed;
         const parse = flvParser((t) => onTag('card', t));
         proc.stdout.on('data', (c) => { if (feeds.card === feed) parse(c); });
         proc.stderr.on('data', () => {});
         proc.on('error', (err) => log.error(`[hold] ${sessionId}: card failed: ${err.message}`));
-        proc.on('close', () => { if (feeds.card === feed) feeds.card = null; });
+        proc.on('close', (code) => {
+            if (feeds.card !== feed) return; // stopped by us: the source is back, or the relay closed
+            feeds.card = null;
+            if (!closed) onCardEnd(code);
+        });
     }
 
     function stopCard() {
@@ -201,7 +211,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         subs.clear();
     }
 
-    return { attach, subscribe, close, state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size,
+    return { attach, subscribe, close, play: () => lost('playing a recording'), state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size,
         lastSourceAt: () => sourceAt, reading: () => Boolean(feeds.source && !feeds.source.done) };
 }
 
