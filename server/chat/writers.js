@@ -25,7 +25,8 @@
  * Telegram (Bot API sendMessage; account { token } of the streamer's own bot, room = the chat id or @channel): a bot
  * has no name for each line, so "alex (Twitch): hello"; silent, no preview. Telegram takes about 20 lines a minute in
  * a group: we write 15.
- * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one.
+ * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one. A sign-in the
+ * platform no longer takes (401) is `signInGone`: the relay marks that account "connect again" at once.
  */
 const TIMEOUT_MS = 5000;
 const tooFast = (place) => Object.assign(new Error(`${place} says we wrote too fast. We write less for a while.`), { rateLimited: true });
@@ -224,7 +225,7 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
             const mine = explain(res.status, await Promise.resolve().then(() => res.json()).catch(() => null) || {});
             if (mine) throw mine;
         }
-        if (res.status === 401) throw new Error(`${place} no longer accepts the sign-in. Connect ${place} again in Go live.`);
+        if (res.status === 401) throw Object.assign(new Error(`${place} no longer accepts the sign-in. Connect ${place} again in Go live.`), { signInGone: true });
         if (res.status === 403) throw new Error(`${place} does not let this account write in that chat.`);
         // Refused, so not posted: the relay waits a whole window and then tries the line again.
         if (res.status === 429) throw tooFast(place);

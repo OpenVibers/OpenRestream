@@ -44,7 +44,7 @@
  *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
  *                                  destination is on. Ended like any session: POST /sessions/:id/end
- *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch and Kick: connected,
+ *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
  *   DELETE /api/v1/accounts/:platform           openre.stream.write    disconnect (OPENRE_ACCOUNTS; a service names
@@ -598,6 +598,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
     }));
 
     // Connected accounts (server/accounts): for the person only, never a token.
+    const ACCOUNT_PLATFORMS = ['twitch', 'kick', 'youtube'];
     const accountsFor = (req, res) => {
         if (!config.accounts.enabled) { fail(req, res, 404, 'openre.not_found', 'connected accounts are off (OPENRE_ACCOUNTS)'); return null; }
         if (!req.caller.subject) { fail(req, res, 403, 'subject.missing', 'name the person (X-OV-Subject: usr_…)'); return null; }
@@ -607,7 +608,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const owner = accountsFor(req, res);
         if (!owner) return undefined;
         const mine = await store.accounts.list(owner);
-        return res.json({ accounts: ['twitch', 'kick'].map((platform) => ({
+        return res.json({ accounts: ACCOUNT_PLATFORMS.map((platform) => ({
             platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
             ...(mine.find((a) => a.platform === platform) || {}),
             connect_url: `${config.baseUrl}/accounts/${platform}/connect`,
@@ -616,7 +617,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {
         const owner = accountsFor(req, res);
         if (!owner) return undefined;
-        if (!['twitch', 'kick'].includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
+        if (!ACCOUNT_PLATFORMS.includes(req.params.platform)) return fail(req, res, 404, 'openre.not_found', 'no such platform');
         return res.json({ platform: req.params.platform, removed: await store.accounts.remove(owner, req.params.platform) });
     }));
 

@@ -261,12 +261,14 @@ function load(env = process.env) {
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
         // own sign-in, and the chat relay writes as that account. Each app's redirect URI is
-        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch and Kick apps, so the accounts brought over
-        // from Live (scripts/accounts-from-live.js) keep renewing.
+        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch, Kick and Google apps, so the accounts brought
+        // over from Live (scripts/accounts-from-live.js) keep renewing. The Google app's consent screen must list
+        // youtube.force-ssl and youtube.readonly beside Live's youtube.
         accounts: {
             enabled: bool(env.OPENRE_ACCOUNTS, false),
             twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
             kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
+            youtube: { clientId: env.GOOGLE_CLIENT_ID || '', clientSecret: env.GOOGLE_CLIENT_SECRET || '' },
         },
         // One title everywhere (server/channel/info.js): the title, category and tags set once in Live's Go live panel
         // go to the streamer's connected Twitch and Kick. Off until Live's switch calls it and Live's own Keep title is

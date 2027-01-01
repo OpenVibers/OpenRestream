@@ -3,9 +3,9 @@
  * Connecting an account (OPENRE_ACCOUNTS): Live's Go live panel links here, the person signs in on the platform,
  * and comes back to where they started.
  *
- *   GET /accounts/:platform/connect?for=chat,video,moderate,channel&next=<Live or this site>
+ *   GET /accounts/:platform/connect?for=chat,read,video,moderate,channel&next=<Live or this site>
  *       signed in on OpenVibe (else /auth/login first) → the platform's sign-in, asking for what `for` names (chat
- *       if none) and what the account could already do
+ *       if none) and what the account could already do; a purpose the platform has no right for is left out
  *   GET /accounts/:platform/callback
  *       the state must match this browser's and the same person must still be signed in; the code is exchanged
  *       here, never in the browser; back to `next` with ?connected=<platform>, or ?connect=cancelled when the
@@ -45,7 +45,7 @@ function createAccountRoutes({ config, auth, accounts, providers }) {
             const back = safeNext(req.query.next);
             const me = req.caller && req.caller.kind === 'user' ? req.caller.subject : null;
             if (!me) return res.redirect(`/auth/login?next=${encodeURIComponent(req.originalUrl)}`);
-            const asked = String(req.query.for || 'chat').split(',').filter((p) => PURPOSES.includes(p));
+            const asked = String(req.query.for || 'chat').split(',').filter((p) => PURPOSES.includes(p) && PROVIDERS[platform].rights[p]);
             const had = await accounts.get(me, platform);
             const purposes = [...new Set([...(asked.length ? asked : ['chat']), ...(had ? had.can : [])])];
             const state = crypto.randomBytes(32).toString('base64url');
