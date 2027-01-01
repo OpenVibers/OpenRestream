@@ -33,7 +33,8 @@
         "kick",
         "youtube",
         "owncast",
-        "peertube"
+        "peertube",
+        "goodgame"
       ],
       "description": "The platform the line was born on."
     },

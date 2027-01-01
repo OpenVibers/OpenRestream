@@ -62,10 +62,11 @@ function nearestServer(p, area = process.env.OPENRE_INGEST_AREA || '') {
     return p.servers.find((s) => s.area === 'auto') || (area && p.servers.find((s) => s.area === area)) || p.servers[0];
 }
 
-// The places saved as custom, by their servers' hosts (the first entry wins where two share a host).
+// The places saved as custom, by their servers' hosts (the first entry wins where two share a host). GoodGame was saved
+// as custom before it had a platform of its own: such a destination still shows as GoodGame, and saves as it.
 const BY_HOST = new Map();
 for (const p of CATALOGUE) {
-    if (p.store_platform !== 'custom') continue;
+    if (p.store_platform !== 'custom' && p.id !== 'goodgame') continue;
     for (const s of p.servers) { const h = new URL(s.url).hostname.toLowerCase(); if (!BY_HOST.has(h)) BY_HOST.set(h, p); }
 }
 /**
