@@ -8,9 +8,9 @@
   "port": 4500,
   "rtmpPort": 1936,
   "domain": "openre.stream",
-  "contracts": "openvibe-contracts v0.522.0",
-  "sdk": "openvibe-sdk v0.267.0",
-  "shared": "openvibe-shared v4.590.0",
+  "contracts": "openvibe-contracts v0.523.0",
+  "sdk": "openvibe-sdk v0.270.0",
+  "shared": "openvibe-shared v4.598.0",
   "protocols": {
     "rtmp": "ingest ported (openre-rtmp-ingest)",
     "restream": "RTMP source to RTMP/RTMPS/SRT destinations ported (openre-restream-worker)",
@@ -47,8 +47,11 @@
     "migration from Live without importing old keys",
     "restore-drill read-only mode",
     "per-actor limits (openvibe-sdk/limits)",
-    "Twitch chat read for destinations with chat_read on, as openre.chat.* events (OPENRE_CHAT_RELAY, off by default)",
-    "one chat everywhere core: cleared lines written to Twitch and Kick for destinations with chat_write on, echoes marked, limits with gathering (OPENRE_CHAT_RELAY_OUT, off by default)"
+    "Twitch, Kick and YouTube chat read for destinations with chat_read on, as openre.chat.* events (OPENRE_CHAT_RELAY, off by default; Kick and YouTube only when OPENRE_CHAT_PLATFORMS names them)",
+    "one chat everywhere core: cleared lines written to Twitch and Kick for destinations with chat_write on, echoes marked, limits with gathering (OPENRE_CHAT_RELAY_OUT, off by default)",
+    "chat writers for Discord (webhook, each line as the person), YouTube (daily quota counted, gathering harder as it runs low) and Telegram (the streamer's bot); not yet reachable: no Discord or Telegram place and no YouTube sign-in",
+    "ban once: a ban, time-out or lift carried to the streamer's Twitch and Kick as their connected account, the same name only as a suggestion, with an undo (OPENRE_CHAT_MODERATION, off by default)",
+    "one title everywhere: one title, category (our one map) and tags sent to the connected Twitch and Kick (OPENRE_CHANNEL_INFO, off by default)"
   ],
   "updated": "2027-01-01"
 }

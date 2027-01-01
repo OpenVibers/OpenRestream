@@ -14,6 +14,10 @@
  *       verifyUserToken, which refuses service principals and typed tokens such as a realtime ticket
  *       or a FedCM assertion). Owners act on their own streams; Network role admin is staff (read
  *       everything, end sessions).
+ *   { kind: 'machine', sub: 'link:lnk_…', link: 'lnk_…', subject: 'usr_…', claims }
+ *       A person's own machine: OpenVibe.Link's Network node token (actor_type link, audience openvibe.openre) that
+ *       names its owner in on_behalf_of. Network tells who owns the machine; OpenRestream holds no secret of its own
+ *       for it. It opens only the own-machine routes (server/api/own-machines.js), never a stream or a destination.
  *   { kind: 'anonymous' }
  *
  * Every openre.* capability id is defined in openvibe-contracts, so a service's grant is decided by
@@ -29,6 +33,7 @@ const sdkAuth = require('openvibe-sdk/auth');
 const { capabilities, http, ids } = contracts;
 
 const PRINCIPAL_SUB = /^(svc|app|mod):/;
+const LINK_SUB = /^link:(lnk_[0-9A-HJKMNP-TV-Z]{26})$/;
 const STAFF_ROLES = new Set(['admin']);
 
 // ── Capabilities ───────────────────────────────────────────────
@@ -102,6 +107,17 @@ function createAuth({ config, keys }) {
                 }
                 return { kind: 'service', sub: r.claims.sub, claims: r.claims, subject };
             }
+            const link = payload && LINK_SUB.exec(String(payload.sub));
+            if (link) {
+                if (!services) return { kind: 'anonymous' };
+                const r = await verifyService(token);
+                if (!r.ok) throw new AuthError(r.code === 'token.unavailable' ? 503 : 401, r.code, r.reason);
+                const verified = LINK_SUB.exec(String(r.claims.sub));
+                if (!verified || r.claims.actor_type !== 'link' || !ids.isSubjectId('user', r.claims.on_behalf_of)) {
+                    throw new AuthError(403, 'openre.machine_no_owner', 'this machine\'s token names no owner');
+                }
+                return { kind: 'machine', sub: r.claims.sub, link: verified[1], subject: r.claims.on_behalf_of, claims: r.claims };
+            }
             const claims = await verifyUser(token);
             if (claims) return userCaller(claims, token);
             if (!keys.loaded()) throw new AuthError(503, 'token.unavailable', 'signing key not loaded yet');
@@ -132,6 +148,7 @@ function createAuth({ config, keys }) {
     function guard(capabilityId) {
         return function capGuard(req, res, next) {
             const c = req.caller || { kind: 'anonymous' };
+            if (c.kind === 'machine') return http.sendProblem(res, 403, 'openre.machine_only', { detail: 'a machine reaches only its own-machine routes', ctx: req.ov });
             if (c.kind === 'service') {
                 const r = capabilities.check(c.claims, capabilityId);
                 if (!r.allowed) return http.sendProblem(res, 403, r.code, { detail: r.reason, ctx: req.ov });

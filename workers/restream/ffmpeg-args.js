@@ -21,6 +21,9 @@ const QUALITY_PRESETS = {
 };
 const PLATFORM_DEFAULT_PRESET = { twitch: 'medium', youtube: 'high', kick: 'medium', custom: 'medium' };
 const ENCODER_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'];
+// The picture each place gets (01-01, the owner: "the right version for each place"): as it is, upright 9:16 (TikTok,
+// Shorts, Reels) or square. Not as it is means a re-encode, also from RTMP, which is otherwise a codec copy.
+const SHAPES = Object.freeze(['as_is', 'upright', 'square']);
 
 function isSrtUrl(url) { return /^srt:\/\//i.test(String(url || '')); }
 
@@ -89,15 +92,44 @@ function rtmpCopyArgs(flvUrl, destUrl) {
     ];
 }
 
+/**
+ * The crop and size for a shape, or null for as it is. The crop takes the whole height of a wide source (the whole
+ * width of a taller one) and sits where the streamer placed it: cropX 0 is the left edge, 100 the right, 50 (or none)
+ * the middle. Sizes stay even for H.264; 720 wide for the 720p presets, 1080 for ultra and source.
+ */
+function shapeFilter(shape, cropX, preset) {
+    if (shape !== 'upright' && shape !== 'square') return null;
+    const short = preset && preset.scale ? 720 : 1080;
+    const upright = shape === 'upright';
+    const n = cropX == null || cropX === '' ? NaN : Number(cropX);
+    const at = Number.isInteger(n) && n >= 0 && n <= 100 ? n / 100 : 0.5;
+    const w = upright ? 'min(iw,ih*9/16)' : 'min(iw,ih)';
+    const h = upright ? 'min(ih,iw*16/9)' : 'min(iw,ih)';
+    return `crop=w='2*trunc(${w}/2)':h='2*trunc(${h}/2)':x='(iw-ow)*${at}':y='(ih-oh)/2',scale=${short}:${upright ? short * 16 / 9 : short},setsar=1`;
+}
+
+/** RTMP source in another shape than it has: the same pull as rtmpCopyArgs, re-encoded through the shape's crop. */
+function rtmpShapeArgs(flvUrl, destUrl, preset, { shape, cropX = null, overrides = {} } = {}) {
+    return [
+        '-hide_banner',
+        '-loglevel', 'warning',
+        '-rw_timeout', '10000000',
+        '-fflags', '+nobuffer+discardcorrupt',
+        '-i', flvUrl,
+        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX }),
+        ...outputArgs(destUrl),
+    ];
+}
+
 /** MPEG-TS source (JSMPEG data tap) → destination, re-encoded (Live's _startJsmpegRestream). */
-function jsmpegArgs(tsUrl, destUrl, preset, { overrides = {} } = {}) {
+function jsmpegArgs(tsUrl, destUrl, preset, { overrides = {}, shape = 'as_is', cropX = null } = {}) {
     return [
         '-hide_banner',
         '-loglevel', 'warning',
         '-thread_queue_size', '1024',
         '-f', 'mpegts',
         '-i', tsUrl,
-        ...encodingArgs(preset, { hasAudio: true, overrides }),
+        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX }),
         ...outputArgs(destUrl),
     ];
 }
@@ -131,8 +163,8 @@ function rtpInputArgs(sdpPath) {
 }
 
 /** WebRTC (mediasoup PlainRTP → SDP file) → destination, re-encoded (VP8/Opus → H.264/AAC). */
-function webrtcArgs(sdpPath, destUrl, preset, { hasAudio = true, overrides = {} } = {}) {
-    return ['-hide_banner', '-loglevel', 'warning', ...rtpInputArgs(sdpPath), ...encodingArgs(preset, { hasAudio, overrides }), ...outputArgs(destUrl)];
+function webrtcArgs(sdpPath, destUrl, preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null } = {}) {
+    return ['-hide_banner', '-loglevel', 'warning', ...rtpInputArgs(sdpPath), ...encodingArgs(preset, { hasAudio, overrides, shape, cropX }), ...outputArgs(destUrl)];
 }
 
 function resolvePreset(destination) {
@@ -151,7 +183,7 @@ function customOverrides(d) {
 }
 
 /** H.264/AAC CBR encode args (Live's _getEncodingArgs), for re-encoding sources. */
-function encodingArgs(preset, { hasAudio = true, overrides = {} } = {}) {
+function encodingArgs(preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null } = {}) {
     const videoBitrate = overrides.videoBitrate || preset.videoBitrate;
     const audioBitrate = overrides.audioBitrate || preset.audioBitrate;
     const fps = overrides.fps || preset.fps;
@@ -162,7 +194,9 @@ function encodingArgs(preset, { hasAudio = true, overrides = {} } = {}) {
     const args = ['-map', '0:v:0', '-c:v', 'libx264', '-preset', encoderPreset, '-tune', 'zerolatency', '-b:v', videoBitrate,
         '-minrate', videoBitrate, '-maxrate', maxrate, '-bufsize', bufsize, '-g', String(preset.gop), '-keyint_min', String(preset.gop),
         '-sc_threshold', '0', '-flags', '+cgop', '-pix_fmt', 'yuv420p', '-threads', '2', '-x264-params', 'nal-hrd=cbr:force-cfr=1'];
-    if (preset.scale) args.push('-vf', `scale=${preset.scale}:force_original_aspect_ratio=decrease,pad=${preset.scale}:(ow-iw)/2:(oh-ih)/2`);
+    const shaped = shapeFilter(shape, cropX, preset);
+    if (shaped) args.push('-vf', shaped);
+    else if (preset.scale) args.push('-vf', `scale=${preset.scale}:force_original_aspect_ratio=decrease,pad=${preset.scale}:(ow-iw)/2:(oh-ih)/2`);
     if (fps > 0) args.push('-r', String(fps), '-fps_mode', 'cfr');
     // The trailing '?' keeps a video-only source (a jsmpeg tap without audio) restreamable.
     if (hasAudio) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', audioBitrate, '-ar', '48000', '-ac', '2');
@@ -209,6 +243,6 @@ function redactUrl(value) {
 }
 
 module.exports = {
-    QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS,
-    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, encodingArgs, friendlyError, redactUrl, redactText,
+    QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES,
+    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, encodingArgs, friendlyError, redactUrl, redactText,
 };

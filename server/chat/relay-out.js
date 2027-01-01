@@ -4,63 +4,93 @@
  * goes to every OTHER platform of the same stream whose destination has chat_write on, once.
  *
  *   offer(line)   { id: '<born platform>:<its id>', stream_id, born_on: 'openvibe' | platform, text,
- *                   writer: { id, name, bot }, emotes: [{ name, start, end }], reply_to_name, picture_url,
+ *                   writer: { id, name, bot, picture }, emotes: [{ name, start, end }], reply_to_name, picture_url,
  *                   may_go_out, echo }
  *     Chat's answer decides: without may_go_out === true nothing goes (held, hidden, deleted, slurs and what the
  *     platform forbids, whatever the streamer's own nudge says). Commands (! or /) and bot lines stay home. A line
  *     never goes back to the platform it was born on, and an id offered twice (Live or Chat restarted) goes once.
  *   deleted(ids)  a line waiting is dropped; a copy already out is deleted where the platform and the right allow.
+ *   deletedFrom({ stream_id, platform, writer_id, writer_login } | { stream_id, platform, all: true })
+ *                 the platform took a person's lines away (a ban or timeout) or all of them (a clear): the same for
+ *                 every line of theirs born there for that stream, waiting or out.
  *   isEcho(target, line)  the reader asks: is this our own copy coming back? Known by the id the platform gave us,
  *                 else by our account plus the exact text within a minute; each copy is recognised once, so
  *                 somebody typing the same words is a real line. The reader marks it echo: Chat hides it and it
  *                 is never offered again.
  *
- * Names: Twitch and Kick take no name for each line, so one line from the streamer's connected account,
- * "alex (Twitch): hello", emotes as their names, a reply as "→ name". Limits are each platform's own with room to
+ * Names: Twitch, Kick, YouTube and Telegram take no name for each line, so one line from the streamer's connected account,
+ * "alex (Twitch): hello", emotes as their names, a reply as "→ name". Where a platform takes a name and picture for each
+ * line (Discord's webhooks), the line goes as the person, "alex · Twitch" with their picture; a gathered line goes
+ * under the place's own name. Limits are each platform's own with room to
  * spare; when more waits than fits, the lines are gathered into one ("3 people: …") instead of lost, and
  * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
  * says "Not connected" and nothing is written. Lines are never logged.
  */
-const { PLATFORMS } = require('../platforms');
+const catalogue = require('../catalogue');
 
 const ECHO_MS = 60_000;
 const COPY_MS = 10 * 60_000;
 const QUEUE_MAX = 200;
+const ACCOUNT_RETRY_MS = 5000;
 const SEEN_MAX = 5000;
 const NAME_MAX = 25;
+// What the reader keeps of a line (server/chat/relay.js TEXT_MAX, UTF-16 units): a longer copy would come back cut and
+// no longer be known as ours by its text.
+const READ_MAX = 500;
 
-const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (PLATFORMS.find((x) => x.id === p) || {}).name || p);
+const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) || {}).name || p);
 const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+const clip = (s, n) => [...s].slice(0, n).join('');
+const writerName = (l) => (l.writer && typeof l.writer === 'object' ? l.writer.name : null);
+const picture = (l) => (l.writer && typeof l.writer === 'object' && /^https:\/\/\S+$/.test(l.writer.picture || '') ? l.writer.picture : null);
 
 /** The text with each emote as its name (places count code points), a reply as "→ name", a picture only as a link. */
 function render(line, links) {
     const chars = [...String(line.text || '')];
-    for (const e of [...(line.emotes || [])].sort((a, b) => b.start - a.start)) {
+    const emotes = (Array.isArray(line.emotes) ? line.emotes : []).filter((e) => e && typeof e === 'object');
+    for (const e of [...emotes].sort((a, b) => b.start - a.start)) {
         if (Number.isInteger(e.start) && Number.isInteger(e.end) && e.end >= e.start && e.name) chars.splice(e.start, e.end - e.start + 1, e.name);
     }
     let text = oneLine(chars.join(''));
-    if (line.reply_to_name) text = `→ ${oneLine(line.reply_to_name).slice(0, NAME_MAX)} ${text}`;
+    if (line.reply_to_name) text = `→ ${clip(oneLine(line.reply_to_name), NAME_MAX)} ${text}`;
     if (links && /^https:\/\//.test(line.picture_url || '')) text += ` ${line.picture_url}`;
     return text;
 }
 
-const named = (line, links) => `${oneLine(line.writer.name).slice(0, NAME_MAX) || 'someone'} (${placeName(line.born_on)}): ${render(line, links)}`;
-const cut = (s, max) => ([...s].length > max ? `${[...s].slice(0, max - 1).join('')}…` : s);
+// `plain` (Twitch: its simulcast rules want no other service named or linked in a chat there): the name alone, and a link
+// in the text becomes "[link]".
+const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|tv|gg|io|live|chat|stream|video|me|co|app|dev|be|link|ly)\b(?:\/\S*)?/gi;
+const named = (line, { links, plain }) => {
+    const text = render(line, links && !plain);
+    return `${clip(oneLine(writerName(line)), NAME_MAX) || 'someone'}${plain ? '' : ` (${placeName(line.born_on)})`}: ${plain ? text.replace(LINK, '[link]') : text}`;
+};
+/** At most `max` UTF-16 units (never more code points either), a pair never split, "…" when cut. */
+function cut(s, max) {
+    if (s.length <= max) return s;
+    let out = '';
+    for (const c of s) { if (out.length + c.length > max - 1) break; out += c; }
+    return `${out}…`;
+}
 
-/** As many waiting lines as fit in one platform line: { text, used }. */
+/** As many waiting lines as fit in one platform line: { text, used, as } (as: the person, where the platform takes names). */
 function gather(queue, writer) {
-    if (queue.length === 1) return { text: cut(named(queue[0], writer.links), writer.max), used: 1 };
+    const max = Math.min(writer.max, READ_MAX);
+    const one = (l) => (writer.names
+        ? { text: cut(render(l, writer.links), max), used: 1, as: { name: `${clip(oneLine(writerName(l)), NAME_MAX) || 'someone'} · ${placeName(l.born_on)}`, picture: picture(l) } }
+        : { text: cut(named(l, writer), max), used: 1 });
+    if (queue.length === 1) return one(queue[0]);
     let used = 0;
     let body = '';
     for (const l of queue) {
-        const next = body ? `${body} · ${named(l, writer.links)}` : named(l, writer.links);
-        const people = new Set(queue.slice(0, used + 1).map((x) => x.writer.name)).size;
-        if (used && [...`${people} people: ${next}`].length > writer.max) break;
+        const next = body ? `${body} · ${named(l, writer)}` : named(l, writer);
+        const people = new Set(queue.slice(0, used + 1).map(writerName)).size;
+        if (used && `${people} people: ${next}`.length > max) break;
         body = next;
         used++;
     }
-    const people = new Set(queue.slice(0, used).map((x) => x.writer.name)).size;
-    return { text: cut(people > 1 ? `${people} people: ${body}` : body, writer.max), used };
+    if (used === 1) return one(queue[0]);
+    const people = new Set(queue.slice(0, used).map(writerName)).size;
+    return { text: cut(people > 1 ? `${people} people: ${body}` : body, max), used };
 }
 
 function createRelayOut({ writers = {}, accounts = { forDestination: async () => null }, clock = { now: () => Date.now() }, log = console }) {
@@ -80,7 +110,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
 
     function sync(targets) {
         const want = new Map();
-        for (const t of targets) if (writers[t.platform] && t.platform !== 'robotstreamer' && t.room) want.set(t.destination_id, t);
+        for (const t of targets) if (writers[t.platform] && catalogue.can(t.platform, 'chat_write') && t.room) want.set(t.destination_id, t);
         for (const [id, d] of dests) if (!want.has(id) || want.get(id).room !== d.target.room) dests.delete(id);
         for (const [id, target] of want) {
             if (dests.has(id)) { dests.get(id).target = target; continue; }
@@ -123,33 +153,56 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     async function send(d) {
         const writer = writers[d.target.platform];
         while (d.queue.length && dests.get(d.target.destination_id) === d) {
-            const account = await accounts.forDestination(d.target);
+            let account;
+            try {
+                account = await accounts.forDestination(d.target);
+            } catch {
+                // Not "not connected" and not fine either: the lines wait and we ask again shortly.
+                setError(d, `Could not check the connected ${placeName(d.target.platform)} account; the lines wait and we try again.`);
+                later(d, ACCOUNT_RETRY_MS);
+                return;
+            }
             if (!account) {
                 setError(d, `Not connected: sign in to ${placeName(d.target.platform)} from Go live to let OpenVibe write in that chat.`);
                 d.dropped += d.queue.length;
                 d.queue.length = 0;
                 return;
             }
-            const { lines: limit, perMs } = writer.limits(account);
+            const { lines: limit, perMs, why } = writer.limits(account);
+            if (!(limit > 0)) {
+                // Nothing may go there now (YouTube's day is used up): said plainly, and nothing kept for hours.
+                setError(d, why || `${placeName(d.target.platform)} takes no lines now.`);
+                d.dropped += d.queue.length;
+                d.queue.length = 0;
+                return;
+            }
             const t = now();
             d.sent = d.sent.filter((x) => t - x < perMs);
             if (d.sent.length >= limit) {
-                clearTimeout(d.timer);
-                d.timer = setTimeout(() => pump(d), Math.max(50, perMs - (t - d.sent[0])));
-                if (d.timer.unref) d.timer.unref();
+                later(d, Math.max(50, perMs - (t - d.sent[0])));
                 return;
             }
             const batch = d.queue.length > limit - d.sent.length ? gather(d.queue, writer) : gather(d.queue.slice(0, 1), writer);
             const lines = d.queue.splice(0, batch.used);
             d.sent.push(t);
             // Known before the platform answers: a slow answer can come after the copy was already read back.
-            d.echoes.push({ text: batch.text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t });
+            const echo = { text: batch.text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t };
+            d.echoes.push(echo);
             let res;
             try {
-                res = await writer.write(d.target, batch.text, account);
+                res = await writer.write(d.target, batch.text, account, batch.as);
             } catch (err) {
+                setError(d, String((err && err.message) || 'The line was not written.').slice(0, 300));
+                if (err && err.rateLimited) {
+                    // The platform refused it (429), so it was not posted: it waits again, unless it was deleted
+                    // meanwhile, and nothing more is written until the whole window has passed.
+                    d.echoes = d.echoes.filter((e) => e !== echo);
+                    d.queue.unshift(...lines.filter((l) => !gone.has(l.id)));
+                    d.sent = Array(limit).fill(now());
+                    continue;
+                }
                 // Not tried again: a timeout may have posted it, and a second copy is worse than one line missing.
-                setError(d,String((err && err.message) || 'The line was not written.').slice(0, 300));
+                d.dropped += lines.length;
                 continue;
             }
             d.error = null;
@@ -157,16 +210,23 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             if (lines.length > 1) d.gathered += lines.length;
             if (!res || !res.id) continue;
             d.ids.set(String(res.id), now());
-            for (const l of lines) copies.set(l.id, { at: now(), list: [...((copies.get(l.id) || {}).list || []), { d, id: String(res.id) }] });
+            for (const l of lines) copies.set(l.id, { at: now(), line: l, list: [...((copies.get(l.id) || {}).list || []), { d, id: String(res.id) }] });
             if (lines.some((l) => gone.has(l.id))) removeCopy(d, String(res.id));
         }
+    }
+
+    function later(d, ms) {
+        clearTimeout(d.timer);
+        d.timer = setTimeout(() => pump(d), ms);
+        if (d.timer.unref) d.timer.unref();
     }
 
     /**
      * An app's own line (POST /api/v1/streams/:id/chat) in each writable chat of the stream, now or not at all:
      * { text, as: 'streamer' | a name, to: [platform] } -> [{ platform, destination_id, sent: true, id } | { …, sent: false, why }].
      * It shares each platform's limit with the relayed lines, is never queued (the app asked now), and its copy coming
-     * back is an echo like theirs.
+     * back is an echo like theirs. The platform's own rules hold as for relayed lines: no link where it is `plain`
+     * (Twitch), a name of its own where it takes `names`, nothing when its limit says no lines now.
      */
     async function say({ stream_id: streamId, text, as, to = null }) {
         const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && (!to || to.includes(d.target.platform)));
@@ -178,21 +238,35 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         const base = { platform: d.target.platform, destination_id: d.target.destination_id };
         const held = (why) => ({ ...base, sent: false, why });
         const writer = writers[d.target.platform];
-        const account = await accounts.forDestination(d.target);
+        let account;
+        try {
+            account = await accounts.forDestination(d.target);
+        } catch {
+            return held(`Could not check the connected ${place} account; try again in a few seconds.`);
+        }
         if (!account) return held(`Not connected: sign in to ${place} from Go live to let OpenVibe write in that chat.`);
-        const { lines: limit, perMs } = writer.limits(account);
+        const { lines: limit, perMs, why: none } = writer.limits(account);
+        if (!(limit > 0)) return held(none || `${place} takes no lines now.`);
         const t = now();
         d.sent = d.sent.filter((x) => t - x < perMs);
         if (d.sent.length >= limit) return held(`${place} is busy: too many lines in the last ${perMs / 1000} s. Try again in ${Math.ceil((perMs - (t - d.sent[0])) / 1000)} s.`);
-        const text = cut(as === 'streamer' ? body : `${oneLine(as).slice(0, NAME_MAX)}: ${body}`, writer.max);
+        const words = writer.plain ? body.replace(LINK, '[link]') : body;
+        const name = as === 'streamer' ? null : clip(oneLine(as), NAME_MAX);
+        const text = cut(!name || writer.names ? words : `${name}: ${words}`, Math.min(writer.max, READ_MAX));
         d.sent.push(t);
-        d.echoes.push({ text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t });
+        const echo = { text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t };
+        d.echoes.push(echo);
         let res;
         try {
-            res = await writer.write(d.target, text, account);
+            res = await writer.write(d.target, text, account, name && writer.names ? { name, picture: null } : undefined);
         } catch (err) {
             const why = String((err && err.message) || 'The line was not written.').slice(0, 300);
             setError(d, why);
+            if (err && err.rateLimited) {
+                // Refused, so not posted: no echo to wait for, and nothing more goes there until the window has passed.
+                d.echoes = d.echoes.filter((e) => e !== echo);
+                d.sent = Array(limit).fill(now());
+            }
             return held(why);
         }
         d.error = null;
@@ -222,6 +296,21 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         prune(copies, COPY_MS);
     }
 
+    /** The platform took a person's lines (writer_id / writer_login) or all lines (all) of a stream away. */
+    function deletedFrom(what) {
+        if (!what || !what.stream_id || !what.platform) return;
+        const id = what.writer_id ? String(what.writer_id) : null;
+        const login = what.writer_login ? String(what.writer_login).toLowerCase() : null;
+        if (what.all !== true && !id && !login) return;
+        const theirs = (l) => l && l.stream_id === what.stream_id && l.born_on === what.platform && (what.all === true
+            || (id && l.writer && String(l.writer.id ?? '') === id)
+            || (login && l.writer && String(l.writer.login || '').toLowerCase() === login));
+        const ids = new Set();
+        for (const d of dests.values()) for (const l of d.queue) if (theirs(l)) ids.add(l.id);
+        for (const [lineId, c] of copies) if (theirs(c.line)) ids.add(lineId);
+        if (ids.size) deleted([...ids]);
+    }
+
     function isEcho(target, line) {
         const d = target && dests.get(target.destination_id);
         if (!d || !line) return false;
@@ -247,6 +336,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         offer,
         say,
         deleted,
+        deletedFrom,
         isEcho,
         pumpAll: () => { for (const d of dests.values()) pump(d); },
         stopAll: () => { for (const d of dests.values()) clearTimeout(d.timer); dests.clear(); },
@@ -256,6 +346,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             state: d.error ? 'error' : 'ready', error: d.error,
             last_error: d.lastError && { text: d.lastError.text, at: new Date(d.lastError.at).toISOString() },
             waiting: d.queue.length, written: d.written, gathered: d.gathered, dropped: d.dropped,
+            ...(writers[d.target.platform].quota ? { quota: writers[d.target.platform].quota() } : {}),
         })),
     };
 }

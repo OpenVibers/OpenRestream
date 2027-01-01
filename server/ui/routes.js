@@ -31,7 +31,7 @@ const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createChatQueue } = require('../chat/queue');
-const { CHAT_PLATFORMS, READS, WRITES } = require('../chat');
+const { CHAT_PLATFORMS, readsFor, WRITES } = require('../chat');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -51,7 +51,7 @@ const SHARE_ALT = 'OpenRe.Stream: go live once, stream everywhere. One stream go
 // The front page's questions, answered from what OpenRestream does today (README): shown as a list and as FAQPage JSON-LD.
 const FRONT_FAQ = [
     { q: 'Is OpenRe.Stream free?', a: 'Yes. Any OpenVibe account can restream from the first minute, with no follower, subscriber or eligibility minimum. The code is open source (AGPL-3.0).' },
-    { q: 'Which platforms can I stream to?', a: 'Any platform that takes RTMP, RTMPS or SRT: Twitch, YouTube, Kick and others. Add each destination\'s server and key once; every destination has its own health, logs and retries.' },
+    { q: 'Which platforms can I stream to?', a: `Any platform that takes RTMP, RTMPS or SRT: Twitch, YouTube, Kick and others, ${catalogue.placeCount()} places in all, each with where its key is (openre.stream/platforms). Add each destination\'s server and key once; every destination has its own health, logs and retries.` },
     { q: 'Does OpenRe.Stream re-encode my stream?', a: 'Not for a stream sent from OBS or another RTMP encoder: it is copied to every destination as it arrives, so each platform gets the quality you sent.' },
     { q: 'Can I go live without OBS?', a: 'Yes. On OpenVibe.Live you can go live from your browser, with nothing to install and no follower minimum.' },
     { q: 'Are my keys safe?', a: 'Your OpenRe.Stream stream key is shown once and stored only as a hash; rotate it any time. Destination keys and SRT passphrases are encrypted (AES-256-GCM), the API only ever shows their last four characters, and logged command lines are redacted.' },
@@ -71,9 +71,9 @@ const DESTINATIONS = [
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
 // custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
-const platformOf = (id) => {
+const platformOf = (id, outputs = {}) => {
     const p = catalogue.entry(id);
-    if (!p) return null;
+    if (!p || (p.setting && !outputs[p.setting])) return null;   // a place that waits for its setting is not offered
     const near = catalogue.nearestServer(p);
     return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: (DESTINATIONS.find((x) => x.id === id) || {}).channel || null };
 };
@@ -96,7 +96,9 @@ const othersServer = (id, url) => catalogue.CATALOGUE.some((p) => p.id !== id &&
  * name, id and other spellings, folded as catalogue.fold does), the key's page follows the choice, and "Server near"
  * offers the platform's servers, the nearest chosen, writing the one picked into the server field.
  */
-function platformPicker(cur) {
+function platformPicker(cur, outputs = {}) {
+    // The offered places, and the one a saved destination already is even where its setting is now off.
+    const offered = catalogue.CATALOGUE.filter((p) => !p.setting || outputs[p.setting] || p.id === cur);
     const tile = (p) => {
         const m = catalogueMark(p);
         const near = catalogue.nearestServer(p);
@@ -104,18 +106,20 @@ function platformPicker(cur) {
         return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
     };
     const chosen = catalogue.entry(cur) || catalogue.entry('custom');
-    const first = catalogue.CATALOGUE.filter((p) => p.tier === 1 && !p.adult);
+    const first = offered.filter((p) => p.tier === 1 && !p.adult);
     const fold = (title, list, cls = '') => `<details class="ore-group${cls}"${list.some((p) => p.id === cur) ? ' open' : ''}><summary>${esc(title)} <span class="muted">${list.length}</span></summary><div class="ore-options ore-tiles">${list.map(tile).join('')}</div></details>`;
     const groups = catalogue.GROUPS.map((g) => {
-        const list = catalogue.CATALOGUE.filter((p) => p.group === g.group && !first.includes(p));
+        const list = offered.filter((p) => p.group === g.group && !first.includes(p));
         return list.length ? fold(g.title, list, g.group === 'adult' ? ' ore-adult' : '') : '';
     }).join('');
     return `<fieldset class="ore-choice ore-picker"><legend>Platform</legend>
-<label for="dest-find">Find a platform (${catalogue.placeCount()} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
+<label for="dest-find">Find a platform (${catalogue.placeCount(outputs)} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
 <p class="muted" id="dest-find-none" aria-live="polite"></p>
 <div class="ore-options ore-tiles">${first.map(tile).join('')}</div>${groups}
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
 }
+const SHAPE_WORDS = { upright: 'upright 9:16', square: 'square 1:1' };
+const CROP_SCRIPT = "(function(){var f=document.currentScript.closest('form'),r=f&&f.querySelector('#dest-crop'),b=f&&f.querySelector('.ore-crop-frame');if(!r||!b)return;r.addEventListener('input',function(){b.style.setProperty('--x',r.value);});})();";
 const PICKER_SCRIPT = "(function(){var form=document.currentScript.closest('form'),f=form&&form.querySelector('.ore-picker');if(!f)return;var q=f.querySelector('#dest-find'),none=f.querySelector('#dest-find-none'),where=f.querySelector('#dest-key-where a'),lim=f.querySelector('#dest-limits');var url=form.querySelector('#dest-server'),box=form.querySelector('#dest-near'),sel=form.querySelector('#dest-region');"
     + "var all=[].slice.call(f.querySelectorAll('.ore-option'));function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
     + "var known={};all.forEach(function(l){JSON.parse(l.querySelector('input').dataset.servers).forEach(function(s){known[s[1]]=1;});});"
@@ -233,6 +237,8 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
 
     // What shipped on OpenRestream: the shared update log every OpenVibe site has.
     router.get('/updates', (req, res) => page(req, res, { canonicalPath: '/updates', robots: 'index,follow', title: 'What shipped on OpenRe.Stream', body: frame.updatesBody({ service: 'openre', siteName: 'OpenRe.Stream' }) + `<script src="${ovServe.url('shipped.js')}" defer></script>` }));
+    // Everywhere you can stream: every place in the catalogue, the count from it, one page a place (server/ui/places.js).
+    require('./places').mount(router, page, config);
     // The front page's real figures, read at most once a minute: streams set up, destinations by platform, sessions run
     // and the ones live now. A figure that is 0 is not shown, and a failed read shows none.
     let figuresCache = { at: 0, value: null };
@@ -369,7 +375,9 @@ ${stats.length ? `<dl data-ovk-scroll class="ore-stats ore-stats-strip">${stats.
             id: 'destinations',
             title: 'Where it can stream',
             lede: 'Add each destination once, test it, and it goes live with you every time.',
-            items: DESTINATIONS.map((d) => ({ title: d.name, text: d.text })),
+            // The last card opens every place there is, its count read from the catalogue.
+            items: [...DESTINATIONS.map((d) => ({ title: d.name, text: d.text })),
+                { title: `All ${catalogue.placeCount()} places`, text: 'Every platform, with where its key is, its servers and its limits.', href: '/platforms' }],
         }) + showcase.steps({
             id: 'how-it-works', title: 'Restream with OBS',
             items: [
@@ -521,7 +529,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span></td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -561,7 +569,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
             const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.' : 'Lines from other chats go here, as your account.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
 ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
-${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', READS.includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
+${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
         });
         const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
         return `<div class="card ore-chat"><h2 class="ovk-titled" id="chat">${kit.icon('chat', { cls: 'ovk-heading-icon' })}Chat</h2>
@@ -586,7 +594,7 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
     function destinationFields(x) {
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
-        const picker = platformPicker(cur);
+        const picker = platformPicker(cur, config.outputs);
         const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
@@ -600,6 +608,7 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
 <div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
 <label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
+${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
 <div><label for="dest-srt-pass">SRT passphrase ${x.id ? '(empty = keep)' : ''}</label><input type="password" id="dest-srt-pass" name="srt_passphrase" autocomplete="off" maxlength="79"></div></div>` })}
@@ -608,6 +617,21 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
 <p class="muted">An enabled destination needs its stream key. To save one without a key, untick enabled: it is kept as a draft and never starts.</p>
 <p class="muted">Recording and visibility on Twitch, YouTube and Kick follow your settings there: OpenRe.Stream sends the video and does not change them.</p>
 <button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button><script>${PICKER_SCRIPT}</script>`;
+    }
+
+    /**
+     * The picture this place gets (01-01, "the right version for each place"): as it is, upright or square, and for the
+     * two cut ones where the crop sits, moved once with the slider over a picture of the frame. As it is hides the
+     * slider (CSS only); the little script only moves the frame while the slider is dragged.
+     */
+    function shapeFields(x) {
+        const cur = SHAPE_WORDS[x.shape] ? x.shape : 'as_is';
+        const at = x.crop_x != null && Number.isInteger(Number(x.crop_x)) ? Number(x.crop_x) : 50;
+        const options = [['as_is', 'As it is', 'The picture you send, untouched.'], ['upright', 'Upright 9:16', 'For TikTok, Shorts and Reels.'], ['square', 'Square 1:1', 'For feeds that show squares.']];
+        return `<fieldset class="ore-choice ore-shape"><legend>Picture</legend><div class="ore-options">${options.map(([v, name, hint]) => `<label class="ore-option"><input type="radio" name="shape" value="${v}"${v === cur ? ' checked' : ''}><span><strong>${name}</strong><span class="muted">${hint}</span></span></label>`).join('')}</div>
+<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
+<input type="range" id="dest-crop" name="crop_x" min="0" max="100" step="1" value="${at}" aria-describedby="dest-crop-hint">
+<p class="muted" id="dest-crop-hint">Drag it over what matters, like your camera. Upright and square are encoded again on our server.</p></div></fieldset><script>${CROP_SCRIPT}</script>`;
     }
 
     /**
@@ -632,11 +656,13 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
-        const p = platformOf(platform);
+        const p = platformOf(platform, config.outputs);
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
-            : { platform: shownId(stored), server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+            // A form without from_* is from a release before the catalogue: it showed the stored platform (twitch, youtube,
+            // kick or custom), never the place a custom server belongs to, so a Castr server kept on "custom" is no switch.
+            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
         const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
         let server = String(b.server_url || '').trim();
         // The old server is dropped on a switch only when it is the old platform's (not your own server's), another
@@ -654,6 +680,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
             enabled: b.enabled === '1', auto_start: b.auto_start === '1',
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };
+        // A form from before shapes posts neither: the stored shape stays.
+        if (b.shape !== undefined) out.shape = b.shape;
+        if (b.crop_x !== undefined) out.crop_x = b.crop_x;
         if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
         else if (switched) out.channel_ref = '';
         // On edit an empty key keeps the stored one, and so does a key of only spaces (the form posts it as typed): it
@@ -746,7 +775,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         if (own.definition.owner_subject !== req.caller.subject) return notFound(req, res, 'destination');
         const p = own.dest.platform;
         const change = {};
-        if (READS.includes(p)) change.chat_read = req.body.chat_read === '1';
+        if (readsFor(config).includes(p)) change.chat_read = req.body.chat_read === '1';
         if (WRITES.includes(p)) change.chat_write = req.body.chat_write === '1';
         await store.outputs.updateDestination(own.dest.id, change);
         res.redirect(303, `/streams/${own.definition.id}#chat`);

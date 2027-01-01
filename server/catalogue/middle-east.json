@@ -8,6 +8,14 @@
    "aka": [
     "آپارات"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -47,6 +55,14 @@
     "StreamG",
     "استریمجی"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -90,6 +106,14 @@
     "MasterStream",
     "مستراستریم"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [

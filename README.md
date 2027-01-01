@@ -148,11 +148,12 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.recording.requested` | `recording` | Media accepted the recording request (Media app + VOD id) |
 | `openre.recording.failed` | `recording` | a recording could not start (e.g. `recording is not available for jsmpeg`) |
 | `openre.key.rotated` | `stream` | new key id + hint, retired key ids, grace end |
-| `openre.chat.message` | `chat_line` | a line of a destination's Twitch chat (writer, badges, emotes, reply, born on); only with `OPENRE_CHAT_RELAY=on` and the destination's `chat_read` on; `echo: true` when it is our own copy written there by one chat everywhere (`OPENRE_CHAT_RELAY_OUT`, destinations with `chat_write` on) |
+| `openre.chat.message` | `chat_line` | a line of a destination's Twitch, Kick or YouTube chat (writer, picture, badges, emotes, reply, born on); only with `OPENRE_CHAT_RELAY=on`, the platform in `OPENRE_CHAT_PLATFORMS` (Twitch alone by default) and the destination's `chat_read` on; `echo: true` when it is our own copy written there by one chat everywhere (`OPENRE_CHAT_RELAY_OUT`, destinations with `chat_write` on) |
 | `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
 | `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
+| `openre.poll.started` / `openre.poll.result` | `poll` | a poll opened / ended with its final counts, in total and by platform (never who voted); only with `OPENRE_POLLS=on` |
 
-The chat routes need `OPENRE_CHAT_RELAY` (reading) and `OPENRE_CHAT_RELAY_OUT` (writing) on; off, they answer 503 `openre.chat_off`. The API never talks to a platform's chat: it queues in `chat_out` (migration 0013) and the coordinator, which holds the writers, their limits and the lease, takes from there each tick; an app's line that no coordinator took within 3 s is given up and never sent late. `openre.chat.read`/`write` are not in openvibe-contracts yet, so a service is refused (`capability.unknown`) until that release; owners already use the stream routes. The stream page's Chat card shows each chat platform's destination (connected or not, lines a minute, last error) with its read and write switches.
+The chat routes need `OPENRE_CHAT_RELAY` (reading) and `OPENRE_CHAT_RELAY_OUT` (writing) on; off, they answer 503 `openre.chat_off`. The API never talks to a platform's chat: it queues in `chat_out` (migration 0018) and the coordinator, which holds the writers, their limits and the lease, takes from there each tick; an app's line that no coordinator took within 3 s is given up and never sent late. `openre.chat.read`/`write` are not in openvibe-contracts yet, so a service is refused (`capability.unknown`) until that release; owners already use the stream routes. The stream page's Chat card shows each chat platform's destination (connected or not, lines a minute, last error) with its read and write switches.
 
 Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 
@@ -238,21 +239,49 @@ mirror makes each session a live stream on `openvibe.live/@username`, with chat,
   it is off in a restore drill and without `OV_OAUTH_CLIENT_SECRET`.
 - **Test:** `test/live-link.test.js`.
 
-## Live integration (patch)
+## Live's one feed
 
-[docs/live-patch.diff](docs/live-patch.diff) is the Live side, made against OpenVibe.Live `f11f809` and verified there (applies with `git apply`; Live's `npm test` 63/63 on Node 22.22.1). It is applied in Live (`f0ca18b`) and deployed in production, switched off: `OPENRE_URL` is not set in Live's env. **Switch off (the default) changes nothing**: with `OPENRE_URL` unset, or a slot on `'live'`, every changed code path returns what it returned before (`test/openre-switch.test.js` in the patch). The only observable difference is additive: owner responses built from `managed_streams` rows carry the two new columns (`ingest_authority: 'live'`, `openre_stream_id: null`). It adds:
+A stream on Live's media plane with at least one destination on is handed over once, on this server, without a second
+encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by default):
+
+- **Announce:** Live (`svc:live`, capability `openre.stream.write`, `X-OV-Subject` = the owner) sends
+  `POST /api/v1/live-feeds { live_slot_id, live_stream_id, codecs: { video, audio } }`, where `codecs` are the RTP
+  parameters of the plane's plain consumers. The stream is the one whose `live:managed_stream` ref is the slot. The
+  answer is `{ feed: { session_id, video: { ip, port, rtcp_port }, audio } }`; the plane sends plain RTP there (it has
+  `can: plain`). 409 `openre.feed_no_destination` while no destination is on: enabled, not held, with a stream key, on
+  a stream that is not record-only (`store.outputs.canSend`, the coordinator's rule). Two announces at once get one
+  session and its ports. No recording is asked of Media for it: Live records its own stream.
+- **Why plain RTP, not WHIP:** the plane's mediasoup is ICE-lite and cannot dial our ICE-lite SFU, so WHIP would need a
+  new WebRTC client in Live. With plain RTP, one PlainRTP producer per kind goes into the WebRTC worker's router, and
+  the stream is an ordinary WebRTC session: outputs, health, the circuit breaker, delivery receipts and thumbnails work
+  as they do.
+- **Live restarting:** the plane keeps sending. A repeated announce gets the same session and ports.
+- **A worker being replaced:** when its generation drains, the feed's session ends (`feed_handover`) and the newest
+  generation takes the feed and asks Live to send it to its own ports
+  (`PUT <OV_LIVE_INTERNAL_URL>/internal/openre/feeds/<live_stream_id>`, Network token for `openvibe.live`). A newer
+  generation or Live that times out or answers 5xx is asked again; with no newer generation the feed stays on the
+  draining one until one is ready or the drain deadline.
+- **Stops** when no RTP came for `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`), when Live ends the session
+  (`POST /api/v1/sessions/:id/end`), or when no destination is on (`no_destination`).
+- **Tests:** `test/live-feed.test.js` (real ffmpeg as the plane), `test/live-feed-e2e.test.js` (mediasoup, a fake
+  destination and a dead one), `test/live-feed-faults.test.js` (two announces at once, the destination rule, a disabled
+  stream, an older or absent worker, no second recording, the hand-over and Live answering 5xx).
+
+## Live integration
+
+Live's side is in OpenVibe.Live (`server/openre/`). It is applied in Live (`f0ca18b`) and deployed in production, switched off: `OPENRE_URL` is not set in Live's env. **Switch off (the default) changes nothing**: with `OPENRE_URL` unset, or a slot on `'live'`, every changed code path returns what it returned before (`test/openre-switch.test.js` in the patch). The only observable difference is additive: owner responses built from `managed_streams` rows carry the two new columns (`ingest_authority: 'live'`, `openre_stream_id: null`). It adds:
 
 - `server/openre/openre-client.js` — service-token client for OpenRestream (streams by `external_ref`, create, rotate, sessions, playback descriptors).
 - `managed_streams.ingest_authority` (`'live'` default | `'openre'`) + `openre_stream_id`, and an `openre_sessions` projection table (additive, in `initDb`).
 - Live's RTMP `prePublish` refuses a slot key when the slot is on `'openre'`, and a personal key (`users.stream_key`) when any of the user's slots is (a stream can never be ingested twice, and Live never pushes the same destinations as OpenRestream). Only RTMP moves; WHIP/browser/JSMPEG for that slot stay on Live.
 - Go Live / stream-key UI for `'openre'` slots: `GET /api/streams/managed` returns the slot without its Live key; `GET /api/streams/managed/:id/profile` and `GET /api/streams/:id/endpoint` show OpenRestream's RTMP URL and a key hint (never a key); `POST /api/streams/managed/:id/regenerate-key` rotates on OpenRestream and shows the new key once; `GET /api/streams/:id/rtmp-status` reads the mirror. Small fallbacks in `broadcast.js` / `broadcast-workspace.js` display the hint.
-- `POST /internal/openre-events` — OpenVibe.Events delivery endpoint (SDK `parseDelivery` + `createInbox`, consumer `live-openre-mirror`): `openre.session.started` creates or attaches the slot's `streams` row (control config, go-live notifications, Live's own `live.stream.started`), `ended`/`failed` end it and stop the RobotStreamer bridge, chat relays and AI bots as Live's own unpublish does; revision-ordered, exactly once; only for switched slots whose definition has `mirror_to_live` (consent). A 30 s reconcile asks OpenRestream about mirrored live sessions (heartbeat refresh; ends rows OpenRestream ended). Live's stale-stream cleanup skips mirrored sessions OpenRestream confirmed in the last 30 min, and Live's boot-time restream resume skips them.
+- `POST /internal/openre-events` — OpenVibe.Events delivery endpoint (SDK `parseDelivery` + `createInbox`, consumer `live-openre-mirror`): `openre.session.started` creates or attaches the slot's `streams` row (control config, go-live notifications, Live's own `live.stream.started`), `ended`/`failed` end it and stop the chat relays and AI bots as Live's own unpublish does; revision-ordered, exactly once; only for switched slots whose definition has `mirror_to_live` (consent). A 30 s reconcile asks OpenRestream about mirrored live sessions (heartbeat refresh; ends rows OpenRestream ended). Live's stale-stream cleanup skips mirrored sessions OpenRestream confirmed in the last 30 min, and Live's boot-time restream resume skips them.
 - Playback: `GET /api/streams/rtmp-proxy/:id.flv` proxies the session's `flv.internal_url` from OpenRestream's playback descriptor (validated as a loopback `…/live/ses_….flv` URL), so Live's player is unchanged.
 - Restream routes refuse (409 + `manage_url`) edits/start/stop for destinations of `'openre'` slots: those restreams run and are managed on openre.stream.
 - Admin: `GET /api/admin/openre/status`, `PUT /api/admin/openre/managed/:id/ingest-authority {authority, force}` — `'openre'` needs the slot offline, an RTMP slot (or `force`), the owner's canonical subject; it finds or creates the OpenRestream definition and, in one transaction, flips the slot and rotates Live's own key for it. `'live'` flips back.
 - Env: `OPENRE_URL`, `OPENRE_PUBLIC_URL`, `OPENRE_EVENTS_SECRET` (in Live's `.env.example`). Unsetting `OPENRE_URL` is the emergency rollback for every switched slot at once.
 
-Not in the patch (follow-ups): live thumbnails, AI audio/vision taps and the RobotStreamer publisher for OpenRestream sessions (they read Live's local HTTP-FLV by key; they can read `flv.internal_url` for an rtmp session and the worker's loopback RTP descriptor — `GET /rtp/<session id>/describe` and `?vport=&aport=` — for a webrtc one); Stream Manager destination editing through OpenRestream's API (today: a link to openre.stream); platform viewer counts for OpenRestream outputs.
+Not in the patch (follow-ups): live thumbnails, and AI audio/vision taps for OpenRestream sessions (they read Live's local HTTP-FLV by key; they can read `flv.internal_url` for an rtmp session and the worker's loopback RTP descriptor — `GET /rtp/<session id>/describe` and `?vport=&aport=` — for a webrtc one); Stream Manager destination editing through OpenRestream's API (today: a link to openre.stream); platform viewer counts for OpenRestream outputs.
 
 ## Migration
 
@@ -325,7 +354,7 @@ control characters in sign-in's `next`, rate-limit the signed-in pages' posts an
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.522.0
-- openvibe-sdk: v0.267.0
-- openvibe-shared: v4.590.0
+- openvibe-contracts: v0.523.0
+- openvibe-sdk: v0.270.0
+- openvibe-shared: v4.598.0
 <!-- versions:end -->

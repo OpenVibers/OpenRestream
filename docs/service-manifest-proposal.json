@@ -22,6 +22,7 @@
     "openre.session.end",
     "openre.output.read",
     "openre.output.write",
+    "openre.chat.moderate",
     "openre.chat.read",
     "openre.chat.write"
   ],
@@ -37,7 +38,9 @@
     "openre.key.rotated",
     "openre.chat.message",
     "openre.chat.deleted",
-    "openre.chat.status"
+    "openre.chat.status",
+    "openre.poll.started",
+    "openre.poll.result"
   ],
   "eventsConsumed": [],
   "namespacesOwned": [

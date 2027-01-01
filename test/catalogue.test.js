@@ -32,7 +32,18 @@ t('every entry is complete', () => {
         assert.ok(Array.isArray(p.aka) && p.aka.every((a) => typeof a === 'string' && a.trim()), `${at} aka`);
         assert.ok(['connect', 'key', 'own'].includes(p.kind), `${at} kind`);
         assert.ok([1, 2, 3].includes(p.tier), `${at} tier`);
-        assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x)), `${at} protocols we can send`);
+        // A place reached by its own sender (kind connect) waits for a setting until it is tried.
+        assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x) || (p.kind === 'connect' && x === 'webrtc')), `${at} protocols we can send`);
+        assert.strictEqual(p.kind === 'connect', typeof p.setting === 'string', `${at} a connect place names the setting it waits for`);
+        // What OpenVibe may do there: every ability stated, true or false, and nothing else.
+        assert.deepStrictEqual(Object.keys(p.can), [...catalogue.ABILITIES], `${at} can states every ability, in order`);
+        assert.ok(Object.values(p.can).every((v) => typeof v === 'boolean'), `${at} can is true or false`);
+        if (p.can.chat_write || p.can.log) assert.ok(p.can.chat_read, `${at} chat is read before it is sent or kept`);
+        if (p.channel !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.channel).filter((k) => !['label', 'pattern', 'normalize', 'url'].includes(k)), [], `${at} channel fields`);
+            assert.ok(p.channel.label && new RegExp(p.channel.pattern) && /^https:\/\/[^{}]+\{channel\}$/.test(p.channel.url), `${at} channel label, pattern and address`);
+        }
+        assert.ok(p.keeps === undefined || (Array.isArray(p.keeps) && p.keeps.every((k) => ['recording', 'visibility'].includes(k))), `${at} keeps`);
         assert.ok(https(p.key_page), `${at} key page is an https link`);
         assert.ok(https(p.docs), `${at} docs is an https link`);
         const l = p.limits;
@@ -44,6 +55,11 @@ t('every entry is complete', () => {
         assert.ok(['allowed', 'forbidden', 'contract', 'unstated'].includes(l.simulcast), `${at} simulcast`);
         assert.strictEqual(typeof l.note, 'string', `${at} note`);
         if (l.simulcast === 'contract' || l.simulcast === 'forbidden') assert.match(catalogue.limitsText(p), /forbid|anywhere else/, `${at} says it`);
+        if (p.reruns !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.reruns).sort(), ['note', 'rule'], `${at} reruns`);
+            assert.ok(['allowed', 'forbidden', 'unstated'].includes(p.reruns.rule), `${at} reruns rule`);
+            assert.ok(p.reruns.note.length > 20 && p.reruns.note.includes(p.name), `${at} reruns says why, naming the place`);
+        }
         assert.ok(p.languages.length && p.languages.every((x) => /^([a-z]{2}|any)$/.test(x)), `${at} languages`);
         assert.strictEqual(typeof p.adult, 'boolean', `${at} adult`);
         assert.strictEqual(p.adult, p.group === 'adult', `${at} an 18+ place is in the 18+ group, and only there`);
@@ -94,6 +110,18 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmps://live.twitch.tv/app' }), null, 'a custom one on Twitch\'s server stays custom');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'youtube', server_url: 'rtmp://a.rtmp.youtube.com/live2' }).id, 'youtube');
     assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 1, 'counted from the data');
+    // Reruns only where the catalogue says so; elsewhere off, with the reason.
+    const reruns = (platform, server_url) => catalogue.rerunsOf({ platform, server_url });
+    assert.strictEqual(reruns('youtube', 'rtmp://a.rtmp.youtube.com/live2').allowed, true);
+    assert.deepStrictEqual([reruns('twitch', 'rtmps://live.twitch.tv/app').allowed, reruns('kick', '').allowed], [false, false]);
+    assert.match(reruns('custom', 'rtmp://ny.castr.io/static').why, /^Castr's rules we read say nothing about reruns/);
+    assert.match(reruns('custom', 'rtmp://stream.my-own-server.net/live').why, /does not know this server's rules/);
+});
+
+t('one list decides what each place may do', () => {
+    for (const id of ['twitch', 'kick', 'youtube']) assert.strictEqual(catalogue.can(id, 'chat_read'), true, `${id} chat is read`);
+    assert.strictEqual(catalogue.can('no-such-place', 'video'), false, 'an unknown place may do nothing');
+    assert.throws(() => catalogue.can('twitch', 'chat'), /unknown ability/, 'a misspelt ability is a mistake, not a no');
 });
 
 t('a session card names a place by the catalogue, and your own server as custom, never by its row id', () => {
@@ -114,7 +142,10 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
         assert.strictEqual(page.status, 200);
         const add = page.text.slice(page.text.indexOf(`action="/streams/${def.id}/destinations"`));
         const form = add.slice(0, add.indexOf('</form>'));
-        for (const p of catalogue.CATALOGUE) assert.match(form, new RegExp(`<input type="radio" name="platform" value="${p.id}"`), p.id);
+        for (const p of catalogue.CATALOGUE) {
+            const tile = new RegExp(`<input type="radio" name="platform" value="${p.id}"`);
+            if (p.setting) assert.doesNotMatch(form, tile, `${p.id} waits for its setting`); else assert.match(form, tile, p.id);
+        }
         assert.match(form, new RegExp(`Find a platform \\(${catalogue.placeCount()} places\\)`));
         assert.match(form, /<details class="ore-group ore-adult"><summary>18\+/, 'the 18+ group is closed');
         const adult = form.slice(form.indexOf('ore-group ore-adult'));
@@ -142,6 +173,22 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
         assert.deepStrictEqual([after.server_url, after.name], ['rtmp://live.us.picarto.tv/golive', 'Picarto'], 'the name given for Castr follows the switch');
         const list = await request(api.base, 'GET', '/destinations', { cookie });
         assert.match(list.text, /Picarto/, 'the list names the place');
+    } finally { await api.close(); }
+});
+
+t('a form from before from_* keeps a Castr server on custom as it is, name and all', async () => {
+    const api = await bootApi();
+    try {
+        const { definition: def } = await api.rt.store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'] });
+        const made = await request(api.base, 'POST', `/streams/${def.id}/destinations`, { cookie, form: { platform: 'castr', stream_key: 'castr_key_1111', enabled: '1', auto_start: '1', quality_preset: 'auto', name: '', server_url: '', channel_ref: '', _csrf: csrf } });
+        assert.strictEqual(made.status, 303);
+        const [castr] = await api.rt.store.outputs.destinations(def.id);
+        assert.deepStrictEqual([castr.platform, castr.name], ['custom', 'Castr']);
+        // A tab from a release without the catalogue or from_*: it showed the "custom" tile and posts it back unchanged.
+        const saved = await request(api.base, 'POST', `/destinations/${castr.id}`, { cookie, form: { platform: 'custom', server_url: castr.server_url, name: 'Castr', stream_key: '', quality_preset: 'auto', enabled: '1', auto_start: '1', _csrf: csrf } });
+        assert.strictEqual(saved.status, 303);
+        const after = await api.rt.store.outputs.getDestination(castr.id);
+        assert.deepStrictEqual([after.platform, after.server_url, after.name], ['custom', castr.server_url, 'Castr'], 'no switch: the name stays');
     } finally { await api.close(); }
 });
 

@@ -5,13 +5,22 @@
  * address; own: a server you run; adult: the 18+ group, closed until opened). A file is
  * { group, title, platforms: [entry] } and an entry is
  *
- *   id, name, aka (other spellings, for search), kind (connect | key | own), tier (1 biggest … 3), protocols,
- *   servers [{ region, area, url }] (empty: the address is on the key page, or it is your own),
- *   key_page, limits { bitrate_kbps, resolution, fps, codecs, simulcast, note }, languages, adult, docs, checked
+ *   id, name, aka (other spellings, for search), can (what OpenVibe may do there, below), channel (optional: label,
+ *   pattern, normalize, url with {channel}), keeps (optional: the settings the platform itself keeps), kind (connect |
+ *   key | own), tier (1 biggest … 3), protocols, servers [{ region, area, url }] (empty: the address is on the key
+ *   page, or it is your own), key_page, limits { bitrate_kbps, resolution, fps, codecs, simulcast, note }, languages,
+ *   adult, docs, checked, and optionally setting (the config.outputs switch it waits for; kind connect: a place
+ *   reached by its own sender)
+ *
+ * `can` is the one answer on every OpenVibe site to "may we do this with this platform", each of ABILITIES true or
+ * false: video (send a stream there), chat_read, chat_write, log (its chat may be kept and shown), controls (robots,
+ * in OpenVibe.Bot), link (a person can connect the account). Turning one on or off is that one line.
  *
  * `area` is where a server is (auto, na, sa, eu, me, af, as, oc): `auto` is the platform's own nearest-server name.
  * `simulcast` says whether the platform lets you stream elsewhere at the same time: allowed, forbidden, contract (a
- * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). test/catalogue.test.js
+ * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). An entry may say
+ * `reruns { rule, note }`: whether a recording may play there as a rerun while nobody is live (allowed, forbidden or
+ * unstated); without it, or unstated, reruns stay off there (server/always-on.js). test/catalogue.test.js
  * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
  */
 const fs = require('fs');
@@ -19,6 +28,7 @@ const path = require('path');
 const { PLATFORMS: STORE_PLATFORMS } = require('./store/outputs');
 
 const DIR = path.join(__dirname, 'catalogue');
+const ABILITIES = Object.freeze(['video', 'chat_read', 'chat_write', 'log', 'controls', 'link']);
 const GROUP_ORDER = ['global', 'americas', 'europe', 'middle-east', 'asia-pacific', 'services', 'own', 'adult'];
 const GROUPS = Object.freeze(fs.readdirSync(DIR).filter((f) => f.endsWith('.json'))
     .map((f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8')))
@@ -78,7 +88,31 @@ function limitsText(p) {
     return [parts.length ? `Takes ${parts.join(', ')}.` : '', alone, l.note].filter(Boolean).join(' ');
 }
 
-/** How many places there are, counted from the data: every entry but the catch-all "any server" one. */
-const placeCount = () => CATALOGUE.filter((p) => p.id !== 'custom').length;
+/**
+ * Whether a saved destination may carry a rerun, and why, in one sentence: only where the catalogue says the platform
+ * allows it. A server the catalogue does not know is off too: we cannot say what its owner allows.
+ */
+function rerunsOf(d) {
+    const p = entryOfDestination(d);
+    if (!p) return { allowed: false, why: 'OpenRestream does not know this server\'s rules, so reruns stay off there.' };
+    const r = p.reruns || { rule: 'unstated', note: `${p.name}'s rules we read say nothing about reruns, so they stay off there.` };
+    return { allowed: r.rule === 'allowed', why: r.note };
+}
 
-module.exports = { CATALOGUE, GROUPS, entry, search, fold, nearestServer, entryOfDestination, limitsText, placeCount };
+/**
+ * The entries the form offers: an entry with a `setting` only while that setting is
+ * on in config.outputs. A saved destination of one still shows as itself (entry, entryOfDestination).
+ */
+const offered = (outputs = {}) => CATALOGUE.filter((p) => !p.setting || outputs[p.setting]);
+
+/** How many places there are, counted from the data: every offered entry but the catch-all "any server" one. */
+const placeCount = (outputs) => offered(outputs).filter((p) => p.id !== 'custom').length;
+
+/** Whether OpenVibe may do `ability` (one of ABILITIES) with the platform `id`; false for an unknown one. */
+function can(id, ability) {
+    if (!ABILITIES.includes(ability)) throw new Error(`unknown ability ${ability}`);
+    const p = entry(id);
+    return Boolean(p && p.can[ability] === true);
+}
+
+module.exports = { CATALOGUE, GROUPS, ABILITIES, entry, search, fold, nearestServer, entryOfDestination, limitsText, rerunsOf, placeCount, offered, can };

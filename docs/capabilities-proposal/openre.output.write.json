@@ -4,7 +4,7 @@
   "owner": "openre",
   "status": "active",
   "visibility": "first-party",
-  "description": "Create, update, delete and test restream destinations (stream keys are write-only and sealed at rest; URLs must be rtmp/rtmps/srt with public hosts), and start or stop an output for the live session.",
+  "description": "Create, update, delete and test restream destinations (stream keys are write-only and sealed at rest; URLs must be rtmp/rtmps/srt with public hosts), and start or stop an output for the live session; and, held by a person's own OpenVibe.Link machine (a node token naming its owner), register that machine, take that person's outputs with their keys sealed to it, fetch the one feed of a live session it carries, and report their state.",
   "permissions": [
     "openre:outputs"
   ],
@@ -22,6 +22,11 @@
     "DELETE /api/v1/destinations/:id",
     "POST /api/v1/destinations/:id/test",
     "POST /api/v1/destinations/:id/start",
-    "POST /api/v1/destinations/:id/stop"
+    "POST /api/v1/destinations/:id/stop",
+    "POST /api/v1/own-machine/register",
+    "POST /api/v1/own-machine/:id/heartbeat",
+    "GET /api/v1/own-machine/:id/sessions/:session/feed",
+    "POST /api/v1/own-machine/:id/outputs/:output/report",
+    "POST /api/v1/own-machine/:id/stop"
   ]
 }

@@ -17,8 +17,8 @@ const dir = tmpDir();
 const RESET = ['output_logs', 'outputs', 'destinations', 'recordings', 'ingest_sessions', 'stream_definitions', 'workers', 'event_outbox', 'leases'];
 
 /** A platform's writer as a fake: records each line, answers with an id; `hold` keeps the answer back (a slow platform). */
-function fakeWriter({ lines = 15, max = 500 } = {}) {
-    const w = { max, links: false, got: [], removed: [], held: [], hold: false, n: 0,
+function fakeWriter({ lines = 15, max = 500, plain = false } = {}) {
+    const w = { max, links: false, plain, got: [], removed: [], held: [], hold: false, n: 0,
         limits: () => ({ lines, perMs: 30000 }),
         write(target, text, account) {
             const id = `${target.platform}-${++w.n}`;
@@ -78,6 +78,17 @@ t('a line never goes back where it was born; held, commands, bot lines and echoe
     await out.flush();
     assert.deepStrictEqual(tw.got, []);
     assert.deepStrictEqual(kk.got.map((g) => g.text), ['viewer (Twitch): from twitch']);
+});
+
+t('Twitch: the name alone, no other place named and no link; the real writer says so; the one list says who may be written to', async () => {
+    const { out, tw } = relayOut({ twitch: { plain: true } });
+    out.offer(line('kick:b', { born_on: 'kick', text: 'look https://kick.com/alex and kick.com/alex, ok?', writer: { id: '9', name: 'viewer' } }));
+    out.offer(line('openvibe:d', { text: 'see you at 5.30' }));
+    await out.flush();
+    assert.deepStrictEqual(tw.got.map((g) => g.text), ['alex: see you at 5.30', 'viewer: look [link] and [link] ok?'], 'OpenVibe\'s people first');
+    assert.strictEqual(require('../server/chat/writers').createWriters({}).twitch.plain, true);
+    out.sync([{ ...TARGETS[0], destination_id: 'dst_no', platform: 'rumble' }]);
+    assert.strictEqual(out.status().length, 0, 'a place whose chat is off in the list is never written to');
 });
 
 t('no echoes: our copy read back is known by id, or by account + text within a minute, even before a slow answer; once each', async () => {
@@ -219,6 +230,116 @@ t('the coordinator writes to destinations with chat_write on, for their live ses
     assert.deepStrictEqual(chat.out.status(), []);
     await other.stop();
     await coordinator.stop();
+});
+
+t('a cleared line without a writer or with odd emotes still goes, and never stops the lines after it', async () => {
+    const { out, kk } = relayOut();
+    assert.strictEqual(out.offer(line('openvibe:w1', { writer: undefined })), 2);
+    out.offer(line('openvibe:w2', { text: 'odd', emotes: { name: 'x' } }));
+    out.offer(line('openvibe:w3', { text: 'odder', emotes: [null, { name: 'Kappa', start: 0, end: 1 }] }));
+    out.offer(line('openvibe:w4', { text: 'after' }));
+    await out.flush();
+    assert.deepStrictEqual(kk.got.map((g) => g.text), ['someone (OpenVibe): hello', 'alex (OpenVibe): odd', 'alex (OpenVibe): Kappader', 'alex (OpenVibe): after']);
+    assert.strictEqual(out.status().find((s) => s.platform === 'kick').waiting, 0);
+});
+
+t('the platform says "too fast" (429): nothing more is written for a window, the refused line waits and then goes; other failures count as dropped', async () => {
+    const answers = [];
+    const calls = [];
+    const res = (status, body) => ({ status, ok: status < 300, json: async () => body });
+    const kick = createWriters({ urls: { kick: 'http://kick.fake' }, fetchImpl: async (url, init) => { calls.push(JSON.parse(init.body).content); return answers.shift(); } }).kick;
+    const clock = manualClock();
+    const out = createRelayOut({ writers: { kick }, accounts: ACCOUNTS, clock, log: silent });
+    out.sync([TARGETS[1]]);
+    answers.push(res(429, {}));
+    for (const n of [1, 2, 3]) out.offer(line(`openvibe:r${n}`, { text: `l${n}` }));
+    await out.flush();
+    assert.deepStrictEqual(calls, ['alex (OpenVibe): l1'], 'one refusal, then quiet');
+    let s = out.status()[0];
+    assert.deepStrictEqual([s.state, s.waiting, s.written, s.dropped], ['error', 3, 0, 0]);
+    out.pumpAll();
+    await out.flush();
+    assert.strictEqual(calls.length, 1, 'still inside the window');
+    clock.advance(30000);
+    for (let i = 0; i < 3; i++) answers.push(res(200, { data: { is_sent: true, message_id: `k${i}` } }));
+    out.pumpAll();
+    await out.flush();
+    assert.deepStrictEqual(calls.slice(1), ['alex (OpenVibe): l1', 'alex (OpenVibe): l2', 'alex (OpenVibe): l3']);
+    answers.push(res(503, {}));
+    out.offer(line('openvibe:r4', { text: 'l4' }));
+    await out.flush();
+    s = out.status()[0];
+    assert.deepStrictEqual([s.written, s.dropped, s.waiting], [3, 1, 0], 'a 5xx is not tried again and is counted as lost');
+});
+
+t('a ban, timeout or clear on the platform: that person\'s lines waiting elsewhere never go, their copies out are deleted', async () => {
+    const { out, clock, kk } = relayOut({ kick: { lines: 1 } });
+    const rooms = {};
+    const relay = createChatRelay({ config: load({}), events: { enqueue: async () => {} }, out, clock, log: silent,
+        drivers: { twitch: { connect: (room, on) => { rooms.twitch = on; return { close() {} }; } } } });
+    relay.sync([TARGETS[0]]);
+    const spam = { id: '77', login: 'spammer', name: 'spammer' };
+    out.offer(line('twitch:s1', { born_on: 'twitch', text: 'first', writer: spam }));
+    await out.flush();
+    out.offer(line('twitch:s2', { born_on: 'twitch', text: 'second', writer: spam }));
+    out.offer(line('twitch:v1', { born_on: 'twitch', text: 'fine', writer: { id: '8', login: 'viewer', name: 'viewer' } }));
+    await out.flush();
+    assert.deepStrictEqual(kk.got.map((g) => g.text), ['spammer (Twitch): first']);
+    rooms.twitch.deleted({ writer_id: '77', writer_login: 'spammer' });
+    await out.flush();
+    assert.deepStrictEqual(kk.removed, ['kick-1'], 'the copy already on Kick is deleted');
+    clock.advance(30000);
+    out.pumpAll();
+    await out.flush();
+    assert.deepStrictEqual(kk.got.map((g) => g.text), ['spammer (Twitch): first', 'viewer (Twitch): fine'], 'the banned person\'s waiting line never went');
+    out.offer(line('twitch:v2', { born_on: 'twitch', text: 'later', writer: { id: '9', name: 'x' } }));
+    out.offer(line('openvibe:o1', { text: 'from home' }));
+    await out.flush();
+    rooms.twitch.deleted({ all: true });
+    clock.advance(30000);
+    out.pumpAll();
+    await out.flush();
+    assert.deepStrictEqual(kk.got.slice(2).map((g) => g.text), ['alex (OpenVibe): from home'], 'a clear on Twitch takes Twitch\'s lines only');
+    assert.deepStrictEqual(kk.removed.sort(), ['kick-1', 'kick-2']);
+    relay.stopAll();
+});
+
+t('the account cannot be checked (its lookup fails): an error, not "ready"; the lines wait and go when it answers', async () => {
+    let failing = true;
+    const accounts = { forDestination: async (d) => { if (failing) throw new Error('503'); return ACCOUNTS.forDestination(d); } };
+    const { out, kk } = relayOut({ accounts });
+    out.offer(line('openvibe:a1'));
+    await out.flush();
+    const s = out.status().find((x) => x.platform === 'kick');
+    assert.deepStrictEqual([s.state, s.waiting, s.dropped], ['error', 1, 0]);
+    assert.match(s.error, /Could not check the connected Kick account/);
+    failing = false;
+    out.pumpAll();
+    await out.flush();
+    assert.deepStrictEqual(kk.got.map((g) => g.text), ['alex (OpenVibe): hello']);
+    out.stopAll();
+});
+
+t('a long line of emoji: the copy fits what the reader keeps, so it comes back known as ours before Twitch answers', async () => {
+    const { out, clock, tw } = relayOut();
+    const events = [];
+    const rooms = {};
+    const relay = createChatRelay({ config: load({}), events: { enqueue: async (e) => events.push(e) }, out, clock, log: silent,
+        drivers: { twitch: { connect: (room, on) => { rooms.twitch = on; return { close() {} }; } } } });
+    relay.sync([TARGETS[0]]);
+    tw.hold = true;
+    out.offer(line('openvibe:e1', { text: '🎉'.repeat(300), writer: { id: 'usr_a', name: `${'a'.repeat(24)}🎉` } }));
+    await new Promise((r) => setImmediate(r));
+    const copy = tw.got[0].text;
+    assert.ok(copy.length <= 500, `${copy.length} UTF-16 units`);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(copy), 'no pair split');
+    assert.ok(copy.startsWith(`${'a'.repeat(24)}🎉 (OpenVibe): 🎉`) && copy.endsWith('…'));
+    rooms.twitch.line({ id: 'x1', text: copy, writer: { id: 'twitch-bot-id', login: 'twitch_bot' } });
+    tw.held.shift()();
+    await out.flush();
+    await relay.flush();
+    assert.deepStrictEqual(events.filter((e) => e.event_type === 'openre.chat.message').map((e) => e.payload.echo), [true]);
+    relay.stopAll();
 });
 
 t.run();

@@ -12,11 +12,11 @@ const t = suite('site-jsonld');
 const blocks = (html) => [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const visibleText = (html) => html.replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-t('/updates and / name one WebSite, OpenRe.Stream, a name the page shows', async () => {
+t('/updates, /, /platforms and a place name one WebSite, OpenRe.Stream, a name the page shows', async () => {
     // The real address, so openvibe-shared/seo finds the site in the network directory as it does on openre.stream.
     const api = await bootApi({ env: { BASE_URL: 'https://openre.stream' } });
     try {
-        for (const path of ['/updates', '/']) {
+        for (const path of ['/updates', '/', '/platforms', '/platforms/twitch']) {
             const r = await request(api.base, 'GET', path, { headers: { Accept: 'text/html' } });
             assert.strictEqual(r.status, 200, path);
             const { parseErrors, entities } = jsonLdEntities(blocks(r.text));

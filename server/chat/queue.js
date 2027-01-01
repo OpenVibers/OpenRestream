@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The chat between openre-api and the session coordinator (migrations/0013_chat_out.sql). No process depends on another
+ * The chat between openre-api and the session coordinator (migrations/0018_chat_out.sql). No process depends on another
  * at runtime: the API writes here and answers from here, the coordinator (which holds the platform writers and the
  * lease) takes from here. Chat text stays only until it is passed on.
  *
@@ -12,12 +12,13 @@
  *   coordinator   pass(out)                  waiting rows to out.offer / out.deleted / out.say, oldest first
  *                 writeStatus(list)          the relay's counts, each tick
  */
-const { PLATFORMS } = require('../platforms');
+const catalogue = require('../catalogue');
 
 const TAKE_MS = 3000; // a say the coordinator has not taken by then is given up (the API says so)
 const ANSWER_MS = 15000; // the platform writers time out at 5 s; room for the account and a slow database
 const KEEP_MS = 10 * 60_000;
-const BORN = new Set(['openvibe', ...PLATFORMS.map((p) => p.id)]);
+// Where a line can be born: OpenVibe, or a platform whose chat OpenVibe may read (catalogue.can).
+const BORN = new Set(['openvibe', ...catalogue.CATALOGUE.filter((p) => catalogue.can(p.id, 'chat_read')).map((p) => p.id)]);
 const CHAT_EVENTS = ['openre.chat.message', 'openre.chat.deleted', 'openre.chat.status'];
 
 const str = (v, max) => (typeof v === 'string' && v.trim() ? v.slice(0, max) : null);

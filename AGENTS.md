@@ -13,11 +13,21 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
   is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
   and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
+  The public page "Everywhere you can stream" (`server/ui/places.js`, `/platforms` and `/platforms/<id>`) counts the
+  places with `catalogue.placeCount()` (never a number by hand), searches as the picker does, and is in the sitemap
+  (18+ pages are noindex and left out).
+- **One list of platforms:** each catalogue entry's `can` (video, chat_read, chat_write, log, controls, link) is the one
+  answer on every OpenVibe site to "may we do this there"; ask `catalogue.can(id, ability)`, never a list of your own.
+  `GET /api/v1/platforms` (`server/platforms.js`, public, ETag, a day of caching, `?can=video`) answers the whole
+  catalogue; `node scripts/platforms-json.js <file>` writes the same list for openvibe-sdk.
+- **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
+  hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
+  `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. Nothing plays it yet.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
   relay), `rtmp-ingest.js`, `restream-worker.js`, `jsmpeg.js`, `webrtc.js` (WHIP + mediasoup SFU),
-  `thumbnails.js`, `restream/`.
+  `thumbnails.js`, `restream/`, `hold-relay.js` (the stream that never drops: `OPENRE_HOLD`, off by default).
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
@@ -33,12 +43,40 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch reads today;
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick and YouTube read, each only when
+`OPENRE_CHAT_PLATFORMS` names it, Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
-destination's chat is read only with its `chat_read` on; lines are never logged; RobotStreamer never gets a chat driver);
+destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
-coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once). Writers
+(`writers.js`): Twitch and Kick; Discord by a channel webhook, each line as the person ("alex · Twitch", their picture, no
+pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota from midnight Pacific
+(`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
+end); Telegram as the streamer's bot. Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
+one list) and connected accounts have no YouTube sign-in yet, so today only Twitch and Kick are written to.
+Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
+owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
+`POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
+the newest vote wins until the end; counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
+are kept, who voted is deleted, and `openre.poll.result` goes out.
+Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
+the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
+sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
+sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
+as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
+`PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
+`channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;
+our one map of categories is `server/channel/categories.json` (`GET /api/v1/categories?q=`). A category is matched at the
+platform by its exact name only; otherwise that platform answers `unsure` with its own choices and keeps its category.
+Ban once (`server/chat/moderation.js`, `OPENRE_CHAT_MODERATION`, off by default, needs `OPENRE_ACCOUNTS`): `POST
+/api/v1/streams/:id/moderation` carries a ban, time-out or lift to every platform where the streamer's account was
+connected `for=moderate` (Twitch moderator:manage:banned_users + chat_messages, Kick moderation:ban +
+chat_message:manage), in their own channel only; the person is the accounts the caller knows are theirs, a same name
+elsewhere is only a suggestion; the answer lists each platform (done, or why not) and the undo. The streamer, or a
+service naming them (`openre.chat.moderate`, a proposal until openvibe-contracts has it); staff alone never. With the
+moderate right `forDestination` may delete our copies (`can_delete`).
 The chat API (`server/chat/queue.js`, table `chat_out`): the API queues Chat's cleared lines and deletions and apps'
 lines, the coordinator passes them to `relay-out` each tick and writes each chat's status to `chat_status` for the
 stream page; `GET /api/v1/streams/:id/chat` (SSE) reads the relay's `openre.chat.*` outbox rows of that stream.
@@ -70,6 +108,30 @@ streams. Browsers/owners use the Network user JWT (`ov_token` cookie from `/auth
 service principals and typed tokens such as realtime tickets/FedCM assertions are refused) and act on
 their own streams; Network role `admin` is staff. UI forms carry a CSRF token derived from the session
 cookie; cookies are SameSite=Lax.
+
+**A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
+machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
+`on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
+with `where: own` has its outputs given only to that person's ready machines (the least loaded first), never to our
+server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
+`where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
+(`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
+its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
+earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/own-machine/:id/sessions/:session/feed`, the same
+token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
+an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease
+runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
+pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
+
+**The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
+room, limits and measurements; places in the person's order; pins; what runs now; the time) → for each place a device,
+the source it takes (the feed, or a version another device makes, sent once over our server), a spare for the first
+place, and the reason as a code with numbers (`say()` puts it in one sentence). Steady first: a place moves only at the
+start, when its device is gone or it broke there, over a limit, or for a pin; never straight back within
+`MOVE_WAIT_MS`; moves are `MOVE_STAGGER_MS` apart; a home line sends only to catalogue servers. `GET
+/api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
+what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
 
 ## Secrets and security
 

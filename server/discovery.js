@@ -16,7 +16,8 @@ const seo = require('openvibe-shared/seo');
 
 // Public pages only. /streams, /streams/:id, /sessions, /sessions/:id and /destinations/:id render
 // one signed-in owner's data (server/ui/routes.js), so they never appear in the sitemap.
-const PUBLIC_PATHS = ['/', '/updates'];
+// The places' pages come from the catalogue (server/ui/places.js), the 18+ ones left out.
+const PUBLIC_PATHS = ['/', '/updates', ...require('./ui/places').sitemapPaths()];
 const DISALLOW = ['/streams', '/sessions', '/destinations', '/auth/', '/api/', '/play/'];
 
 function createDiscoveryRoutes({ config, releaseLastmod }) {
@@ -52,6 +53,7 @@ function createDiscoveryRoutes({ config, releaseLastmod }) {
                 { title: 'Start here', links: [
                     { title: 'OpenRe.Stream home', url: abs('/') },
                     { title: 'What shipped', url: abs('/updates') },
+                    { title: 'Everywhere you can stream', url: abs('/platforms'), note: `The ${require('./catalogue').placeCount()} places a stream can go, each with where its key is, its servers and its limits.` },
                     { title: 'Source code', url: 'https://github.com/OpenVibers/OpenRestream' },
                 ] },
                 { title: 'Machine-readable', links: [

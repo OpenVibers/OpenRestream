@@ -16,6 +16,7 @@
   "implementedBy": [
     "GET /api/v1/streams",
     "GET /api/v1/streams/:id",
-    "GET /api/v1/streams/:id/keys"
+    "GET /api/v1/streams/:id/keys",
+    "GET /api/v1/streams/:id/always-on"
   ]
 }

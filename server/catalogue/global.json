@@ -6,6 +6,24 @@
    "id": "twitch",
    "name": "Twitch",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": true,
+    "chat_write": true,
+    "log": true,
+    "controls": false,
+    "link": true
+   },
+   "channel": {
+    "label": "channel name",
+    "pattern": "^[A-Za-z0-9_]{1,25}$",
+    "normalize": "lowercase",
+    "url": "https://www.twitch.tv/{channel}"
+   },
+   "keeps": [
+    "recording",
+    "visibility"
+   ],
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -96,6 +114,10 @@
     "simulcast": "allowed",
     "note": "Twitch's Simulcasting Guidelines let you stream elsewhere at the same time, if the Twitch stream is as good as the others."
    },
+   "reruns": {
+    "rule": "unstated",
+    "note": "Twitch's guidelines we read do not say how a rerun has to be marked, so reruns stay off there until they do."
+   },
    "languages": [
     "en",
     "es",
@@ -119,6 +141,23 @@
    "aka": [
     "YouTube Live",
     "YT"
+   ],
+   "can": {
+    "video": true,
+    "chat_read": true,
+    "chat_write": true,
+    "log": true,
+    "controls": false,
+    "link": true
+   },
+   "channel": {
+    "label": "channel ID (UC…)",
+    "pattern": "^UC[A-Za-z0-9_-]{8,}$",
+    "url": "https://www.youtube.com/channel/{channel}"
+   },
+   "keeps": [
+    "recording",
+    "visibility"
    ],
    "kind": "key",
    "tier": 1,
@@ -150,6 +189,10 @@
     "simulcast": "unstated",
     "note": "A new channel may wait 24 hours before its first live stream."
    },
+   "reruns": {
+    "rule": "allowed",
+    "note": "YouTube takes recorded video in a live stream, as many round-the-clock channels do; it goes out marked as a rerun with its date."
+   },
    "languages": [
     "en",
     "es",
@@ -176,6 +219,14 @@
     "Facebook Gaming",
     "Meta"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -224,6 +275,14 @@
     "TikTok LIVE",
     "Douyin (world)"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -267,6 +326,14 @@
     "IG",
     "Meta"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -308,6 +375,24 @@
    "aka": [
     "kick.com"
    ],
+   "can": {
+    "video": true,
+    "chat_read": true,
+    "chat_write": true,
+    "log": true,
+    "controls": false,
+    "link": true
+   },
+   "channel": {
+    "label": "channel name",
+    "pattern": "^[A-Za-z0-9_-]{1,40}$",
+    "normalize": "lowercase",
+    "url": "https://kick.com/{channel}"
+   },
+   "keeps": [
+    "recording",
+    "visibility"
+   ],
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -325,6 +410,10 @@
     ],
     "simulcast": "unstated",
     "note": "The server address is on the same page as the key."
+   },
+   "reruns": {
+    "rule": "unstated",
+    "note": "Kick's rules we read say nothing about reruns, so they stay off there until they do."
    },
    "languages": [
     "en",
@@ -352,6 +441,14 @@
     "X Live",
     "Media Studio"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -454,6 +551,14 @@
    "aka": [
     "LinkedIn Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -495,6 +600,14 @@
    "aka": [
     "Rumble Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -527,6 +640,14 @@
     "Telegram Live",
     "Telegram channel"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -569,6 +690,14 @@
     "Vimeo Live",
     "Livestream"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -617,6 +746,14 @@
     "Bigo",
     "bigo.tv"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -658,6 +795,14 @@
    "aka": [
     "DM"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -705,6 +850,14 @@
    "aka": [
     "Picarto.tv"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -767,6 +920,14 @@
    "aka": [
     "LBRY"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -804,6 +965,14 @@
    "aka": [
     "Mixcloud Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -842,6 +1011,14 @@
     "Nimo",
     "nimo.tv"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -893,6 +1070,14 @@
     "Vaughn",
     "VaughnSoft"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -973,6 +1158,14 @@
    "id": "angelthump",
    "name": "AngelThump",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1045,6 +1238,14 @@
    "aka": [
     "Piczel"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1097,6 +1298,14 @@
    "aka": [
     "locals.com"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1129,6 +1338,14 @@
     "Nostr",
     "zapstream"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [

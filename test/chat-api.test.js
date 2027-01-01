@@ -9,7 +9,9 @@ const { parseSSE } = require('openvibe-sdk/realtime');
 const { bootApi, runtime, request, serviceToken, userToken, manualClock, suite, tmpDir, waitFor, OWNER, OTHER, silent } = require('./helpers');
 const { csrfFor } = require('../server/ui/routes');
 const { createCoordinator } = require('../server/coordinator');
-const { createChat } = require('../server/chat');
+const { createChat, readsFor, WRITES } = require('../server/chat');
+const { createRelayOut } = require('../server/chat/relay-out');
+const { load } = require('../server/config');
 
 const t = suite('chat-api');
 const dir = tmpDir();
@@ -123,7 +125,7 @@ t("an app's line: each platform says sent with its id, or held and why; a line n
     const r = await say({ text: 'thanks for the raid' });
     assert.strictEqual(r.status, 200);
     assert.deepStrictEqual(r.body.platforms.map((p) => [p.platform, p.sent, p.id || p.why]), [
-        ['twitch', true, 'twitch-2'], ['kick', true, 'kick-3'], ['youtube', false, 'OpenVibe cannot write in YouTube chat yet.'],
+        ['twitch', true, 'twitch-2'], ['kick', true, 'kick-3'], ['youtube', false, "Writing is off for this destination: switch it on in the stream's chat settings."],
     ]);
     assert.deepStrictEqual([f.tw.got.at(-1), f.kk.got.at(-1)], ['thanks for the raid', 'thanks for the raid'], 'as the streamer: the text as it is');
     f.tw.lines = 1;
@@ -147,6 +149,36 @@ t("an app's line: each platform says sent with its id, or held and why; a line n
     assert.deepStrictEqual(late.body.platforms.map((p) => [p.sent, p.why]), [[false, 'Nothing writes chats right now, so the line was not sent.']]);
     await tick();
     assert.strictEqual(f.tw.got.length, before);
+});
+
+t("an app's line keeps each platform's own rules: no link on Twitch, no lines when the day is used up, an account check that fails", async () => {
+    // What is read follows OPENRE_CHAT_PLATFORMS, what is written every writer the one list allows (catalogue.can).
+    assert.deepStrictEqual(readsFor(load({})), ['twitch']);
+    assert.deepStrictEqual(readsFor(load({ OPENRE_CHAT_PLATFORMS: 'twitch,kick,youtube' })), ['twitch', 'kick', 'youtube']);
+    assert.deepStrictEqual(WRITES, ['twitch', 'kick', 'youtube']);
+    const clock = manualClock();
+    const tw = { ...fakeWriter(), plain: true };
+    tw.limits = () => ({ lines: 15, perMs: 30000 });
+    const yt = fakeWriter();
+    yt.limits = () => ({ lines: 0, perMs: 60000, why: 'YouTube\'s chat allowance for today is used up.' });
+    const kk = fakeWriter();
+    kk.write = async () => { throw Object.assign(new Error('Kick says we wrote too fast. We write less for a while.'), { rateLimited: true }); };
+    let broken = false;
+    const accounts = { forDestination: async (d) => { if (broken) throw new Error('database away'); return ACCOUNTS.forDestination(d); } };
+    const out = createRelayOut({ writers: { twitch: tw, youtube: yt, kick: kk }, accounts, clock, log: silent });
+    out.sync(['twitch', 'youtube', 'kick'].map((p) => ({ destination_id: `dst_${p}`, stream_id: 'std_1', platform: p, room: 'alexlive' })));
+    const r = await out.say({ stream_id: 'std_1', text: 'clips at openvibe.live/alex', as: 'Vibebot' });
+    assert.deepStrictEqual(r.map((a) => [a.platform, a.sent, a.why || null]), [
+        ['twitch', true, null], ['youtube', false, "YouTube's chat allowance for today is used up."], ['kick', false, 'Kick says we wrote too fast. We write less for a while.'],
+    ]);
+    assert.deepStrictEqual(tw.got, ['Vibebot: clips at [link]'], 'Twitch: no other place linked');
+    assert.strictEqual(out.isEcho({ destination_id: 'dst_kick' }, { text: 'Vibebot: clips at openvibe.live/alex', writer: { id: 'kick-bot' } }), false, 'a refused line leaves no echo behind');
+    const again = await out.say({ stream_id: 'std_1', text: 'hi', as: 'streamer', to: ['kick'] });
+    assert.match(again[0].why, /^Kick is busy: too many lines in the last 30 s/, 'after a 429 nothing more goes there for the window');
+    broken = true;
+    const unsure = await out.say({ stream_id: 'std_1', text: 'hi', as: 'streamer', to: ['twitch'] });
+    assert.deepStrictEqual(unsure.map((a) => [a.sent, a.why]), [[false, 'Could not check the connected Twitch account; try again in a few seconds.']]);
+    out.stopAll();
 });
 
 t('apps read the relay\'s lines live over SSE, without our own copies, and resume from the last id', async () => {
@@ -194,7 +226,7 @@ t("the stream page shows each chat's state, lines a minute and last error, with 
     assert.match(html, /<span class="pill error">Not writing<\/span>[\s\S]*Last error: Kick says we wrote too fast/);
     assert.match(html, /<span class="pill pending">Not connected<\/span>/, 'YouTube');
     assert.match(html, /Twitch's simulcast guideline is reported to forbid/);
-    assert.strictEqual((html.match(/ disabled>/g) || []).length, 3, "Kick's and YouTube's read, YouTube's write: not possible yet");
+    assert.strictEqual((html.match(/ disabled>/g) || []).length, 2, "Kick's and YouTube's read: not read on this server (OPENRE_CHAT_PLATFORMS is Twitch alone)");
     assert.doesNotMatch(html, /style=|#[0-9a-f]{3}/i, 'theme tokens only');
     const save = await request(f.api.base, 'POST', `/destinations/${f.twitch.id}/chat`, { cookie, form: { chat_read: '1', _csrf: csrfFor(owner) } });
     assert.deepStrictEqual([save.status, save.headers.get('location')], [303, `/streams/${f.stream}#chat`]);
@@ -202,7 +234,7 @@ t("the stream page shows each chat's state, lines a minute and last error, with 
     assert.deepStrictEqual([tw.chat_read, tw.chat_write], [true, false]);
     await request(f.api.base, 'POST', `/destinations/${f.youtube.id}/chat`, { cookie, form: { chat_read: '1', chat_write: '1', _csrf: csrfFor(owner) } });
     const yt = await f.rt.store.outputs.getDestination(f.youtube.id);
-    assert.deepStrictEqual([yt.chat_read, yt.chat_write], [false, false], 'a switch the platform cannot have stays off');
+    assert.deepStrictEqual([yt.chat_read, yt.chat_write], [false, true], 'a switch the platform cannot have here stays off; YouTube is written to');
     const forged = await request(f.api.base, 'POST', `/destinations/${f.twitch.id}/chat`, { cookie, form: { chat_write: '1' } });
     assert.notStrictEqual(forged.status, 303, 'no CSRF token, no change');
     await f.coordinator.stop();

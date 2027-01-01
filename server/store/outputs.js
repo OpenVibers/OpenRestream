@@ -16,6 +16,7 @@ const { createOutputDeliveries } = require('./output-deliveries');
 const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'custom']);
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+const { SHAPES } = require('../../workers/restream/ffmpeg-args');
 const OPEN = "('pending', 'starting', 'live', 'error')";
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions }) {
@@ -33,8 +34,22 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         insertOut: db.prepare(`INSERT INTO outputs (id, session_id, destination_id, desired, state, created_at, updated_at)
             VALUES (?, ?, ?, 'run', 'pending', ?, ?)`),
         pendingUnassigned: db.prepare(`SELECT o.* FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
-            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' ORDER BY o.created_at`),
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'server' ORDER BY o.created_at`),
+        // Outputs of streams that run on their owner's own machine wait for one of that person's machines.
+        pendingOwn: db.prepare(`SELECT o.id, sd.owner_subject FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND s.state = 'live' AND sd.run_where = 'own' ORDER BY o.created_at`),
+        // What one machine carries: its open outputs, and only those of streams its own person owns.
+        ownFor: db.prepare(`SELECT o.*, s.state AS session_state FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
+            JOIN stream_definitions sd ON sd.id = s.definition_id
+            WHERE o.worker_id = ? AND sd.owner_subject = ? AND o.state IN ${OPEN} ORDER BY o.created_at`),
         assign: db.prepare("UPDATE outputs SET worker_id = ?, worker_generation = ?, updated_at = ? WHERE id = ? AND worker_id IS NULL AND state = 'pending'"),
+        // To a person's machine: in the same statement, the machine is still ready and its person owns the stream.
+        assignOwn: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, updated_at = @now
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND EXISTS (
+                SELECT 1 FROM workers w JOIN ingest_sessions s ON s.id = outputs.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
+                WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')`),
         forWorker: db.prepare(`SELECT * FROM outputs WHERE worker_id = ? AND state IN ${OPEN}`),
         unassign: db.prepare("UPDATE outputs SET worker_id = NULL, worker_generation = NULL, updated_at = ? WHERE id = ? AND state = 'pending'"),
         release: db.prepare(`UPDATE outputs SET worker_id = NULL, worker_generation = NULL, state = 'pending', updated_at = ?
@@ -83,6 +98,8 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             custom_audio_bitrate: d.custom_audio_bitrate,
             custom_fps: d.custom_fps,
             custom_encoder_preset: d.custom_encoder_preset,
+            shape: d.shape || 'as_is',
+            crop_x: d.crop_x == null ? null : Number(d.crop_x),
             hold_reason: d.hold_reason,
             consecutive_failures: d.consecutive_failures,
             cooldown_until: d.cooldown_until ? new Date(d.cooldown_until).toISOString() : null,
@@ -162,20 +179,39 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         if (input.custom_audio_bitrate !== undefined) f.custom_audio_bitrate = intIn(input.custom_audio_bitrate, 32, 512);
         if (input.custom_fps !== undefined) f.custom_fps = intIn(input.custom_fps, 15, 120);
         if (input.custom_encoder_preset !== undefined) f.custom_encoder_preset = ENCODER_PRESETS.includes(input.custom_encoder_preset) ? input.custom_encoder_preset : null;
+        if (input.shape !== undefined) {
+            if (!SHAPES.includes(input.shape)) throw new StoreError(400, 'openre.invalid_field', `shape must be one of ${SHAPES.join(', ')}`);
+            f.shape = input.shape;
+        }
+        if (input.crop_x !== undefined) {
+            // A whole number as it stands: 100.5, -0.5 or "25px" is refused, never rounded to another place.
+            const given = input.crop_x === null || input.crop_x === '' ? null : String(input.crop_x).trim();
+            f.crop_x = given !== null && /^\d{1,3}$/.test(given) ? intIn(given, 0, 100) : null;
+            if (f.crop_x === null && given !== null) throw new StoreError(400, 'openre.invalid_field', 'crop_x is where the crop sits, 0 (left) to 100 (right), or empty for the middle');
+        }
         return f;
     }
 
     async function createDestination(definitionId, input, { hold_reason = null } = {}) {
-        const def = await definitions.get(definitionId);
-        if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
-        if ((await q.countOf.get(definitionId)).n >= config.outputs.maxPerStream) throw new StoreError(409, 'openre.too_many_destinations', `at most ${config.outputs.maxPerStream} destinations per stream`);
+        const open = async () => {
+            const def = await definitions.get(definitionId);
+            if (!def || def.state === 'archived') throw new StoreError(404, 'openre.stream_not_found', 'no such stream definition');
+            const max = def.run_where === 'own' ? config.outputs.maxPerOwnStream : config.outputs.maxPerStream;
+            if ((await q.countOf.get(definitionId)).n >= max) throw new StoreError(409, 'openre.too_many_destinations', `at most ${max} destinations per stream`);
+            return def;
+        };
         const f = destFields(input, { creating: true });
         const id = newId('destination', now());
-        const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
-        if (hold_reason) row.enabled = 0;
-        const cols = Object.keys(row);
-        await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
-        return publicDest(await q.getDest.get(id));
+        // The count and the stream's where in the same SERIALIZABLE transaction as the insert: a switch back to our
+        // server (at most maxPerStream places) and a new place at the same moment cannot both land.
+        return await db.tx(async () => {
+            await open();
+            const row = { id, definition_id: definitionId, enabled: 1, auto_start: 1, quality_preset: 'auto', ...f, hold_reason, created_at: now(), updated_at: now() };
+            if (hold_reason) row.enabled = 0;
+            const cols = Object.keys(row);
+            await db.prepare(`INSERT INTO destinations (${cols.join(', ')}) VALUES (${cols.map(c => `@${c}`).join(', ')})`).run(row);
+            return publicDest(await q.getDest.get(id));
+        });
     }
 
     async function updateDestination(id, input) {
@@ -269,6 +305,18 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
     }
 
     /**
+     * Whether a session of this stream has anywhere to go: the stream is not record-only and one destination is on, not
+     * held, with a stream key, which is what the coordinator's auto-start and the owner's manual start both need (a
+     * failure cooldown and auto-start off still leave the Start button). Live's feed is taken and kept only while
+     * this holds (the API's POST /live-feeds and the WebRTC worker's heartbeat).
+     */
+    async function canSend(definitionId) {
+        return Boolean(await db.prepare(`SELECT 1 AS ok FROM destinations d JOIN stream_definitions sd ON sd.id = d.definition_id
+            WHERE d.definition_id = ? AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.stream_key_enc IS NOT NULL
+            LIMIT 1`).get(definitionId));
+    }
+
+    /**
      * Manual start (the owner pressed Start): creates or re-arms the output for the destination's
      * current live session. A manual start ignores a failure cooldown, like Live's.
      */
@@ -315,7 +363,23 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         return n;
     }
 
-    /** State changes reported by the restream worker, with the events they imply. */
+    /**
+     * Coordinator: a pending output of a stream with where: own goes to one of its owner's ready machines (the one
+     * carrying least), never to anybody else's and never to our server. Without a machine it waits for one.
+     */
+    async function assignOwn(readyOf) {
+        let n = 0;
+        const machines = new Map();
+        for (const o of await q.pendingOwn.all()) {
+            if (!machines.has(o.owner_subject)) machines.set(o.owner_subject, await readyOf(o.owner_subject));
+            const w = machines.get(o.owner_subject).sort((a, b) => a.carries - b.carries)[0];
+            if (!w || !(await q.assignOwn.run({ w: w.id, g: w.generation, now: now(), id: o.id })).changes) continue;
+            w.carries++;
+            n++;
+        }
+        return n;
+    }
+
     /**
      * State reported by a restream worker. With { workerId }, the report only lands while the output
      * is still assigned to that worker. Epoch-aware reports also cannot overwrite a newer run on
@@ -387,9 +451,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
         outputRow: async (id) => await q.getOut.get(id),
         outputsOfSession: async (sessionId) => (await q.outsOfSession.all(sessionId)).map(publicOutput),
         ensureAutoOutputs,
+        canSend,
         startDestination,
         stopDestination,
         assignPending,
+        assignOwn,
+        ownFor: async (workerId, owner) => await q.ownFor.all(workerId, owner),
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,
