@@ -128,10 +128,19 @@ t('OBS comes back to Live as a new stream: the same session goes on with it, and
     assert.deepStrictEqual([...restream.runners().keys()], runners, 'both outputs kept running');
 });
 
-t('a newer WebRTC generation takes the running feed over; both destinations go on', async () => {
+t('an update does not cut a running feed: with a newer generation beside it, it stays and both outputs run on', async () => {
     next = createWebrtc({ rt: api.rt, log: silent, exit: () => {}, sfuImpl: standInSfu() });
     await next.start();
-    await webrtc.drain('test');
+    const runners = [...restream.runners().keys()];
+    await api.rt.store.workers.drain(webrtc.runtime.me.id, Date.now() + 5000);   // as the coordinator, with a short deadline
+    await waitFor(() => webrtc.runtime.draining, { what: 'the old generation draining', timeoutMs: 4000 });
+    await new Promise(r => setTimeout(r, 1500));
+    assert.strictEqual((await session(sessionId)).state, 'live', 'still live where it was');
+    assert.deepStrictEqual([...restream.runners().keys()], runners, 'the same outputs, none restarted');
+    assert.strictEqual(next.sessions().length, 0);
+});
+
+t('at the drain\'s deadline the newer generation takes the running feed over; both destinations go on', async () => {
     await waitFor(async () => (await session(sessionId)).state === 'ended', { what: 'the old session ended', timeoutMs: 10000 });
     assert.strictEqual((await session(sessionId)).end_reason, 'feed_handover');
     const taken = await waitFor(() => next.sessions().find(s => s.feed && !s.ended), { what: 'the feed on the newer generation', timeoutMs: 10000 });

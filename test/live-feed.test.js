@@ -139,10 +139,24 @@ t('Live restarted and asks again: the same session and ports, the feed goes on',
     assert.strictEqual((await session(feed.session_id)).state, 'live');
 });
 
-t('a new worker generation asks Live for the feed itself, under 2 s after the old one let it go', async () => {
+let next;
+t('a newer generation alone hands nothing over: the feed stays where it runs, and Live asking again finds it there', async () => {
     const old = generations[0];
-    const next = await generation();
+    next = await generation();
     await api.rt.store.workers.drain(old.runtime.me.id, Date.now() + 60000);   // what the coordinator does once it is ready
+    await waitFor(() => old.runtime.draining, { what: 'the old generation draining', timeoutMs: 8000 });
+    const beats = async () => (await api.rt.store.workers.get(old.runtime.me.id)).heartbeat_at;
+    const from = await beats();
+    await waitFor(async () => await beats() > from, { what: 'another heartbeat of it', timeoutMs: 8000 });
+    const s = await session(feed.session_id);
+    assert.deepStrictEqual([s.state, s.worker.generation, liveCalls.filter(c => c.method === 'PUT').length], ['live', old.runtime.me.generation, 0], 'nothing moved');
+    const again = await request(api.base, 'POST', '/api/v1/live-feeds', { ...as(), body: announce() });
+    assert.deepStrictEqual([again.status, again.body.feed], [200, feed], 'the same session and ports');
+});
+
+t('the old process told to stop: the newer generation asks Live for the feed itself, under 2 s after the old one let it go', async () => {
+    const old = generations[0];
+    await old.drain('SIGTERM');
     const call = await waitFor(() => liveCalls.find(c => c.method === 'PUT'), { what: 'the new generation asking Live', timeoutMs: 8000 });
     const ended = await session(feed.session_id);
     assert.strictEqual(ended.state, 'ended');

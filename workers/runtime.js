@@ -34,6 +34,7 @@ function createWorkerRuntime({ rt, kind, log = console, hooks = {}, exit = (code
     let me = null;
     let timer = null;
     let draining = false;
+    let leaving = false;   // asked to go away itself (a stop signal) or out of time, not only followed by a newer generation
     let deadlineHandled = false;
     let stopped = false;
 
@@ -69,6 +70,7 @@ function createWorkerRuntime({ rt, kind, log = console, hooks = {}, exit = (code
         }
         if (draining && row.drain_deadline && row.drain_deadline <= Date.now() && !deadlineHandled) {
             deadlineHandled = true;
+            leaving = true;
             log.warn(`[${kind}] drain deadline reached; ending remaining transports`);
             call('onDrainDeadline', row);
         }
@@ -99,6 +101,7 @@ function createWorkerRuntime({ rt, kind, log = console, hooks = {}, exit = (code
     /** SIGTERM: the operator (or systemd) asks this generation to go away → same as a drain. */
     async function drainNow(reason = 'signal') {
         if (!me || stopped) return;
+        leaving = true;
         if (!draining) {
             await store.workers.drain(me.id, Date.now() + config.workers.drainMaxMs);
             log.log(`[${kind}] draining on ${reason}`);
@@ -128,6 +131,7 @@ function createWorkerRuntime({ rt, kind, log = console, hooks = {}, exit = (code
         exitWhenIdle,
         get me() { return me; },
         get draining() { return draining; },
+        get leaving() { return leaving; },
         stop() {
             stopped = true;
             clearTimeout(timer);

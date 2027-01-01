@@ -256,7 +256,8 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   the stream is an ordinary WebRTC session: outputs, health, the circuit breaker, delivery receipts and thumbnails work
   as they do.
 - **Live restarting:** the plane keeps sending. A repeated announce gets the same session and ports.
-- **A worker being replaced:** when its generation drains, the feed's session ends (`feed_handover`) and the newest
+- **A worker being replaced:** a running feed stays on its generation until the stream ends, so an update never cuts a
+  restream. Only when that process must go (stopped, or `OPENRE_DRAIN_MAX_MS` is over), the feed's session ends (`feed_handover`) and the newest
   generation takes the feed and asks Live to send it to its own ports
   (`PUT <OV_LIVE_INTERNAL_URL>/internal/openre/feeds/<live_stream_id>`, Network token for `openvibe.live`). A newer
   generation or Live that times out or answers 5xx is asked again; with no newer generation the feed stays on the
