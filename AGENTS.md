@@ -31,7 +31,10 @@ circuit breaker; recording requests to Media and the Live-id migration map; the 
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
 `openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch reads today;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
-destination's chat is read only with its `chat_read` on; lines are never logged; RobotStreamer never gets a chat driver).
+destination's chat is read only with its `chat_read` on; lines are never logged; RobotStreamer never gets a chat driver);
+one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
+goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
+coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

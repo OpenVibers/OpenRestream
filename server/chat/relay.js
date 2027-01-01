@@ -48,7 +48,7 @@ function cleanLine(l, at) {
     };
 }
 
-function createChatRelay({ config, events, drivers = {}, clock = { now: () => Date.now() }, log = console }) {
+function createChatRelay({ config, events, drivers = {}, out = null, clock = { now: () => Date.now() }, log = console }) {
     const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
@@ -82,13 +82,16 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
         const line = cleanLine(raw, t);
         if (!line) return;
         b.window.n++;
-        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo: false });
+        // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
+        const echo = Boolean(out && out.isEcho(b.target, line));
+        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
     }
 
     function onDeleted(b, d) {
         const ids = Array.isArray(d && d.ids) ? d.ids.map((x) => str(x, 100)).filter(Boolean).slice(0, LIST_MAX) : [];
         const what = d && d.all === true ? { all: true } : ids.length ? { ids } : (d && (d.writer_id || d.writer_login))
             ? { writer: { id: str(d.writer_id, 100), login: str(d.writer_login, 100) } } : null;
+        if (out && ids.length) out.deleted(ids.map((id) => `${b.target.platform}:${id}`));
         if (what) emit(b, TYPES.chatDeleted, { type: 'destination', id: b.target.destination_id }, { ids: [], writer: null, all: false, ...what }, 'important');
     }
 
@@ -145,6 +148,7 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
     }
 
     return {
+        out,
         sync,
         stopAll: () => { for (const key of [...bridges.keys()]) stop(key); },
         /** Every event asked for so far is written (tests, shutdown). */
