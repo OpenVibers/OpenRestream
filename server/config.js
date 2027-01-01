@@ -105,12 +105,14 @@ function load(env = process.env) {
 
         // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
         // Off by default. On: a source that stops without a proper end keeps every reader connected to a
-        // "Back in a moment" card for `minutes` (0 = off), and a reconnect with the stream's key goes on in the
-        // same session. stallMs: no media for this long counts as gone even while the connection hangs.
+        // "Back in a moment" card for as long as the streamer chose for the stream (server/hold.js: off, 2, 5, 15
+        // or 60 minutes, 5 to begin with), in their colours, and a reconnect with the stream's key goes on in the
+        // same session. stallMs: no media for this long counts as gone even while the connection hangs. minuteMs
+        // is one of those minutes (a test makes it shorter).
         hold: {
-            enabled: bool(env.OPENRE_HOLD, false) && int(env.OPENRE_HOLD_MINUTES, 5) > 0,
-            minutes: Math.min(Math.max(int(env.OPENRE_HOLD_MINUTES, 5), 0), 60),
+            enabled: bool(env.OPENRE_HOLD, false),
             stallMs: Math.max(int(env.OPENRE_HOLD_STALL_MS, 3000), 500),
+            minuteMs: 60000,
         },
 
         // ── Ingest (JSMPEG) ─────────────────────────────────────

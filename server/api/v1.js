@@ -6,7 +6,8 @@
  *   GET    /api/v1/streams                      openre.stream.read     list (owner, ?external_ref=live:managed_stream:12)
  *   POST   /api/v1/streams                      openre.stream.write    create → first ingest key, shown once
  *   GET    /api/v1/streams/:id                  openre.stream.read     definition + ingest URLs + key hints
- *   PATCH  /api/v1/streams/:id                  openre.stream.write
+ *   PATCH  /api/v1/streams/:id                  openre.stream.write    also hold: { minutes: 0|2|5|15|60, background,
+ *                                  text } (#rrggbb, null = ours): how long a lost source stays on the card, its colours
  *   DELETE /api/v1/streams/:id                  openre.stream.write    archive (refused while live)
  *   GET    /api/v1/streams/:id/keys             openre.stream.read     key metadata (never a key)
  *   POST   /api/v1/streams/:id/keys/rotate      openre.key.rotate      { grace_seconds, end_sessions } → new key, shown once
@@ -68,6 +69,7 @@ const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
 const alwaysOn = require('../always-on');
+const { holdOf } = require('../hold');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
@@ -105,6 +107,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
             mirror_to_live: d.mirror_to_live,
             record_to: d.record_to || null,
             where: d.run_where || 'server',
+            hold: holdOf(d),
             state: d.state,
             revision: d.revision,
             external_refs: d.external_refs,
@@ -235,7 +238,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         let updated = await store.definitions.update(d.id, {
             title: b.title, description: b.description, protocols: b.protocols, recording_mode: b.recording_mode,
             recording_visibility: b.recording_visibility, playback_visibility: b.playback_visibility, mirror_to_live: linkNow ? undefined : b.mirror_to_live, state: b.state,
-            record_to: b.record_to, where: b.where,
+            record_to: b.record_to, where: b.where, hold: b.hold,
         });
         let live = null;
         if (linkNow) { live = await liveLink.link(await store.definitions.get(d.id)); updated = await store.definitions.get(d.id); }
