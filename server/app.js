@@ -201,7 +201,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
         const d = s ? await store.definitions.row(s.definition_id) : null;
         if (!s || !d || s.state !== 'live' || d.playback_visibility === 'private') return res.status(404).end();
         const pb = await store.sessions.playback(s);
-        if (!pb || !pb.flv) return res.status(404).end();
+        if (!pb || !pb.flv || !pb.flv.public_url) return res.status(404).end();
         const upstream = http.get(pb.flv.internal_url, (up) => {
             if (up.statusCode !== 200) { res.status(502).end(); up.resume(); return; }
             res.writeHead(200, { 'Content-Type': 'video/x-flv', 'Cache-Control': 'no-cache, no-store', 'Access-Control-Allow-Origin': '*' });

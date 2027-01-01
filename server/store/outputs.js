@@ -232,6 +232,15 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions }
             f.hold_reason = null;
         }
         if (!Object.keys(f).length) return publicDest(d);
+        // A new key or address, or turning it on again, is the owner's answer to the failure: the pause (and its
+        // escalation) starts over. The last error stays to be read until the next run goes live. A failure of the old key
+        // recorded between this read and the write below is lifted with it: it belonged to what the owner just replaced.
+        const opened = (sealed) => { try { return box.open(sealed); } catch { return undefined; } };
+        const changed = (k) => f[k] !== undefined && (k.endsWith('_enc') ? opened(f[k]) !== opened(d[k]) : f[k] !== d[k]);
+        if ((d.cooldown_until || d.consecutive_failures) && (changed('stream_key_enc') || changed('srt_passphrase_enc') || changed('server_url') || (f.enabled === 1 && !d.enabled))) {
+            f.cooldown_until = null;
+            f.consecutive_failures = 0;
+        }
         f.updated_at = now();
         const cols = Object.keys(f);
         await db.prepare(`UPDATE destinations SET ${cols.map(c => `${c} = @${c}`).join(', ')} WHERE id = @id`).run({ ...f, id });
