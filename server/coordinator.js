@@ -109,6 +109,9 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 const out = await syncTick();
                 if (chat) chat.sync(await store.outputs.chatTargets());
                 if (chat && chat.out) chat.out.sync(await store.outputs.chatWriteTargets());
+                // Everybody plays: polls whose time is up end (final counts as openre.poll.result); the rest count votes.
+                if (config.polls.enabled) out.pollsEnded = await store.polls.endDue();
+                if (chat && chat.votes) chat.votes.sync(await store.polls.open());
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;
@@ -139,6 +142,7 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             if (ticking) await ticking.catch(() => {});
             if (chat) { chat.stopAll(); await chat.flush(); }
             if (chat && chat.out) { chat.out.stopAll(); await chat.out.flush(); }
+            if (chat && chat.votes) await chat.votes.flush();
             await rt.events.stop();
             await lease.release.run(holder);
         },

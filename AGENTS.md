@@ -20,6 +20,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   answer on every OpenVibe site to "may we do this there"; ask `catalogue.can(id, ability)`, never a list of your own.
   `GET /api/v1/platforms` (`server/platforms.js`, public, ETag, a day of caching, `?can=video`) answers the whole
   catalogue; `node scripts/platforms-json.js <file>` writes the same list for openvibe-sdk.
+- **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
+  hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
+  `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. Nothing plays it yet.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
@@ -40,17 +43,35 @@ worker, generation and lease); transport workers and generations; destinations (
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
-`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch reads today;
+`openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick and YouTube read, each only when
+`OPENRE_CHAT_PLATFORMS` names it, Twitch alone by default; Kick's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
-coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once). Writers
+(`writers.js`): Twitch and Kick; Discord by a channel webhook, each line as the person ("alex · Twitch", their picture, no
+pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota from midnight Pacific
+(`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
+end); Telegram as the streamer's bot. Discord and Telegram have no place to be set up yet (Telegram's chat is off in the
+one list) and connected accounts have no YouTube sign-in yet, so today only Twitch and Kick are written to.
+Everybody plays (`server/polls.js` + `server/api/polls.js`, `OPENRE_POLLS`, off by default): one poll a stream, started by its
+owner; the chat relay counts "!1", "1", "!left", "left" or an emote named as a choice from every chat it reads, and
+`POST /api/v1/polls/:id/votes` is OpenVibe's button. Each person once (a viewer who connected that account is their `usr_…`),
+the newest vote wins until the end; counts live at the public `GET /api/v1/polls/:id/live` (SSE); at the end the counts
+are kept, who voted is deleted, and `openre.poll.result` goes out.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+Ban once (`server/chat/moderation.js`, `OPENRE_CHAT_MODERATION`, off by default, needs `OPENRE_ACCOUNTS`): `POST
+/api/v1/streams/:id/moderation` carries a ban, time-out or lift to every platform where the streamer's account was
+connected `for=moderate` (Twitch moderator:manage:banned_users + chat_messages, Kick moderation:ban +
+chat_message:manage), in their own channel only; the person is the accounts the caller knows are theirs, a same name
+elsewhere is only a suggestion; the answer lists each platform (done, or why not) and the undo. The streamer, or a
+service naming them (`openre.chat.moderate`, a proposal until openvibe-contracts has it); staff alone never. With the
+moderate right `forDestination` may delete our copies (`can_delete`).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

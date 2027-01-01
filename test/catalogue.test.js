@@ -55,6 +55,11 @@ t('every entry is complete', () => {
         assert.ok(['allowed', 'forbidden', 'contract', 'unstated'].includes(l.simulcast), `${at} simulcast`);
         assert.strictEqual(typeof l.note, 'string', `${at} note`);
         if (l.simulcast === 'contract' || l.simulcast === 'forbidden') assert.match(catalogue.limitsText(p), /forbid|anywhere else/, `${at} says it`);
+        if (p.reruns !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.reruns).sort(), ['note', 'rule'], `${at} reruns`);
+            assert.ok(['allowed', 'forbidden', 'unstated'].includes(p.reruns.rule), `${at} reruns rule`);
+            assert.ok(p.reruns.note.length > 20 && p.reruns.note.includes(p.name), `${at} reruns says why, naming the place`);
+        }
         assert.ok(p.languages.length && p.languages.every((x) => /^([a-z]{2}|any)$/.test(x)), `${at} languages`);
         assert.strictEqual(typeof p.adult, 'boolean', `${at} adult`);
         assert.strictEqual(p.adult, p.group === 'adult', `${at} an 18+ place is in the 18+ group, and only there`);
@@ -105,6 +110,12 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'custom', server_url: 'rtmps://live.twitch.tv/app' }), null, 'a custom one on Twitch\'s server stays custom');
     assert.strictEqual(catalogue.entryOfDestination({ platform: 'youtube', server_url: 'rtmp://a.rtmp.youtube.com/live2' }).id, 'youtube');
     assert.strictEqual(catalogue.placeCount(), catalogue.CATALOGUE.length - 1, 'counted from the data');
+    // Reruns only where the catalogue says so; elsewhere off, with the reason.
+    const reruns = (platform, server_url) => catalogue.rerunsOf({ platform, server_url });
+    assert.strictEqual(reruns('youtube', 'rtmp://a.rtmp.youtube.com/live2').allowed, true);
+    assert.deepStrictEqual([reruns('twitch', 'rtmps://live.twitch.tv/app').allowed, reruns('kick', '').allowed], [false, false]);
+    assert.match(reruns('custom', 'rtmp://ny.castr.io/static').why, /^Castr's rules we read say nothing about reruns/);
+    assert.match(reruns('custom', 'rtmp://stream.my-own-server.net/live').why, /does not know this server's rules/);
 });
 
 t('one list decides what each place may do', () => {
