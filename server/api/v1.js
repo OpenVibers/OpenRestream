@@ -20,6 +20,7 @@
  *   DELETE /api/v1/destinations/:id             openre.output.write
  *   POST   /api/v1/destinations/:id/test        openre.output.write    URL rules + DNS + TCP reachability
  *   POST   /api/v1/destinations/:id/start|stop  openre.output.write    for the stream's live session
+ *   GET    /api/v1/destinations/:id             openre.output.read     one destination, as in the stream's list
  *   GET    /api/v1/destinations/:id/logs        openre.output.read
  *   GET    /api/v1/streams/:id/destination-viewers openre.session.read (services only) per-active-destination
  *                                  live viewer counts from the platforms ({platform, viewers, at};
@@ -45,6 +46,9 @@
  *                                  (the RTP parameters of its media plane's consumers) → { feed: { session_id,
  *                                  video: { ip, port, rtcp_port }, audio } }: send plain RTP there. 409 while no
  *                                  destination is on. Ended like any session: POST /sessions/:id/end
+ *                                  Or { live_slot_id, live_stream_id, source: { kind: 'flv' | 'mpegts', url } }: Live's
+ *                                  loopback copy of an RTMP or JSMPEG stream, only on OPENRE_LIVE_FEED_SOURCES
+ *                                  (404 openre.feed_source_off while empty, 400 openre.feed_source_refused elsewhere)
  *   GET    /api/v1/accounts                     openre.stream.read     the person's Twitch, Kick and YouTube: connected,
  *                                                                      connect_again (with why, in plain words) or
  *                                                                      not_connected, each with its connect_url
@@ -73,6 +77,7 @@ const express = require('express');
 const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { checkSource } = require('../feed-source');
 const { createDestinationViewers } = require('../destination-viewers');
 const alwaysOn = require('../always-on');
 const { holdOf } = require('../hold');
@@ -337,6 +342,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (d) res.status(201).json({ destination: await store.outputs.createDestination(d.id, req.body || {}) });
     }));
 
+    router.get('/destinations/:id', guard('openre.output.read'), handle(async (req, res) => {
+        const dest = await loadDestination(req, res, req.params.id);
+        if (dest) res.json({ destination: await store.outputs.getDestination(dest.id) });
+    }));
+
     router.patch('/destinations/:id', guard('openre.output.write'), handle(async (req, res) => {
         const dest = await loadDestination(req, res, req.params.id);
         if (dest) res.json({ destination: await store.outputs.updateDestination(dest.id, req.body || {}) });
@@ -569,10 +579,18 @@ function createV1Router({ rt, auth, liveLink = null }) {
         }
         const b = req.body || {};
         if (!liveId(b.live_slot_id) || !liveId(b.live_stream_id)) return fail(req, res, 400, 'openre.invalid_request', 'live_slot_id and live_stream_id: Live ids, as strings');
+        // A stream that came to Live by RTMP (OBS) or JSMPEG: Live's own loopback copy of it, on a source named here.
+        let source = null;
+        if (b.source !== undefined) {
+            if (b.codecs !== undefined) return fail(req, res, 400, 'openre.invalid_request', 'codecs or source, not both');
+            const s = checkSource(b.source, config.liveFeed.sources);
+            if (!s.ok) return fail(req, res, s.off ? 404 : 400, s.off ? 'openre.feed_source_off' : 'openre.feed_source_refused', s.error);
+            source = { kind: s.kind, url: s.url };
+        }
         const codecs = b.codecs && typeof b.codecs === 'object' ? b.codecs : {};
         const kinds = ['video', 'audio'].filter(k => codecs[k]);
-        if (!kinds.length || !kinds.every(k => rtpParameters(codecs[k]))) {
-            return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with');
+        if (!source && (!kinds.length || !kinds.every(k => rtpParameters(codecs[k])))) {
+            return fail(req, res, 400, 'openre.invalid_request', 'codecs.video and/or codecs.audio: the RTP parameters (codecs, encodings) the media plane sends with, or source');
         }
         const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
         // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
@@ -590,7 +608,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         try {
             r = await fetch(`http://127.0.0.1:${port}/feed`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10000),
-                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id, codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }),
+                body: JSON.stringify({ definition_id: d.id, live_slot_id: b.live_slot_id, live_stream_id: b.live_stream_id,
+                    ...(source ? { source } : { codecs: Object.fromEntries(kinds.map(k => [k, pick(codecs[k])])) }) }),
             });
         } catch (err) {
             // Gone or slow: Live asks again, and a worker that did admit it answers the same session then.

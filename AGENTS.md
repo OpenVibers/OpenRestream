@@ -42,7 +42,7 @@ entities (`live:managed_stream:12`, `live:user:45`); ingest keys (SHA-256 only, 
 with immediate or grace revocation); ingest sessions (`starting → live → ending → ended | failed`, with
 worker, generation and lease); transport workers and generations; destinations (URL + key sealed with
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
-circuit breaker; recording requests to Media and the Live-id migration map; the lifecycle events
+circuit breaker (its pause starts over on a new key or address, or when turned on again); recording requests to Media and the Live-id migration map; the lifecycle events
 `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
 `openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube and Owncast read, each only when
 `OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,

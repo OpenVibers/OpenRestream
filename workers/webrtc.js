@@ -128,11 +128,11 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         return { sessionId: a.sess.sessionId, definitionId: r.definition.id, hint: r.key.hint, peerId: `bc-${a.sess.sessionId}` };
     }
 
-    /** A session for `definition` on this generation (a key's, or Live's feed with no key). */
-    async function admitDefinition(definition, key = null, mode = 'feed') {
+    /** A session for `definition` on this generation (a key's, or Live's feed with no key; `protocol` as it reached Live). */
+    async function admitDefinition(definition, key = null, mode = 'feed', protocol = 'webrtc') {
         if (runtime.draining || !runtime.me || runtime.me.state !== 'ready') return { error: 'generation not taking sessions' };
         if (sessions.size >= w.maxPublishersPerWorker) return { error: 'worker full' };
-        const a = await store.sessions.admit({ definition, key, protocol: 'webrtc', worker: runtime.me, source: mode === 'feed' ? 'live_feed' : null });
+        const a = await store.sessions.admit({ definition, key, protocol, worker: runtime.me, source: mode === 'feed' ? 'live_feed' : null });
         if (a.error) return { error: a.error };
         const sess = {
             sessionId: a.session.id, definitionId: definition.id, hint: key ? key.hint : null, mode,
@@ -181,6 +181,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
             sess.timers.clear();
             for (const id of sess.whip.keys()) mediaQuiet.delete(id);
             if (sess.thumbTimer) clearInterval(sess.thumbTimer);
+            if (sess.relay) sess.relay.close();
             for (const e of sess.egress.values()) { for (const tid of e.transportIds) { try { sfu.closePlainConsumer(sess.sessionId, tid); } catch { /* gone */ } } }
             sess.egress.clear();
             sfu.closeSession(sess.sessionId);
@@ -477,6 +478,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
         const get = /^\/rtp\/(ses_[0-9A-HJKMNP-TV-Z]{26})\/?$/.exec(url.pathname);
         const describe = /^\/rtp\/(ses_[0-9A-HJKMNP-TV-Z]{26})\/describe$/.exec(url.pathname);
         const del = /^\/rtp\/(ses_[0-9A-HJKMNP-TV-Z]{26})\/([a-f0-9]+)\/?$/.exec(url.pathname);
+        const relayed = /^\/feed\/(ses_[0-9A-HJKMNP-TV-Z]{26})\.(flv|ts)$/.exec(url.pathname);
         safe((async () => {
             if (req.method === 'POST' && url.pathname === '/feed') {
                 if (!config.liveFeed.enabled) return json(404, { error: 'live_feed_off' });
@@ -484,6 +486,15 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
                 try { feed = JSON.parse(await readBody(req, 64 * 1024)); } catch { return json(400, { error: 'invalid JSON' }); }
                 const r = await feeds.take(feed);
                 return json(r.status, r.body);
+            }
+            // Live's one feed from its FLV or MPEG-TS copy (workers/webrtc/live-feed.js): the session's playback here.
+            if (req.method === 'GET' && relayed) {
+                const sess = sessions.get(relayed[1]);
+                const kind = relayed[2] === 'flv' ? 'flv' : 'mpegts';
+                if (!sess || sess.ended || !sess.relay || sess.feed.source.kind !== kind) return json(404, { error: 'session_not_found' });
+                res.writeHead(200, { 'content-type': kind === 'flv' ? 'video/x-flv' : 'video/mp2t', 'cache-control': 'no-store' });
+                res.flushHeaders();   // the reader opens now, not at the source's first byte
+                return sess.relay.subscribe(res);
             }
             if (req.method === 'GET' && describe) {
                 const sess = sessions.get(describe[1]);
@@ -568,7 +579,11 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     }
 
     function closeAll() {
-        for (const sess of [...sessions.values()]) { try { sfu.closeSession(sess.sessionId); } catch { /* gone */ } }
+        for (const sess of [...sessions.values()]) {
+            try { sfu.closeSession(sess.sessionId); } catch { /* gone */ }
+            // Live's feed from a url: stop reading Live's copy and asking for it again (workers/webrtc/live-feed.js).
+            if (sess.relay) { for (const t of sess.timers) clearTimeout(t); sess.timers.clear(); sess.relay.close(); }
+        }
         closePublic();
         if (egressServer) { egressServer.closeAllConnections?.(); egressServer.close(); egressServer = null; }
         if (signaling) signaling.closeAll();
