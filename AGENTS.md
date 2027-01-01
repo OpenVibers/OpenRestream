@@ -206,7 +206,10 @@ earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/o
 token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
 an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease
 runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
-pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+pulls and bytes in `GET /api/v1/own-machines`. Each machine there says which Link it is (`link_id`, the Network `lnk_…`) and
+`fits`: how many places it carries by its own upload test, the last whole number from 0 to 1000 a heartbeat named (`{ fits }`,
+migration 0029; null before one; any other value is not kept and never refuses the heartbeat). The route
+(`server/routing/world.js`) lists our restream worker beside the person's machines while it carries a place it took over. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
 Each heartbeat `destination` carries its `shape` (`ffmpeg-args.js` `shapeOf`: picture, crop, size, fps, bitrates and
 encoder preset from its quality preset and overrides, what our server encodes for it) and, when its `server_url` is empty,
