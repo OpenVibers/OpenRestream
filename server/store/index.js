@@ -12,6 +12,7 @@ const { createWorkers } = require('./workers');
 const { createSessions } = require('./sessions');
 const { createOutputs } = require('./outputs');
 const { createRecordings } = require('./recordings');
+const { createAlwaysOn } = require('./always-on');
 
 /**
  * The handle every store gets: its transactions are SERIALIZABLE. Several OpenRestream processes change the same rows (a
@@ -37,7 +38,8 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const sessions = createSessions({ db, config, events, clock, definitions, workers });
     const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
-    return { definitions, workers, sessions, outputs, recordings };
+    const alwaysOn = createAlwaysOn({ db, clock });
+    return { definitions, workers, sessions, outputs, recordings, alwaysOn };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {

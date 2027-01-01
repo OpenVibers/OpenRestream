@@ -220,6 +220,14 @@ function load(env = process.env) {
             videosAppId: env.OPENRE_VIDEOS_MEDIA_APP || 'media-hub',
         },
 
+        // ── Always on: a stream's reruns while nobody is live (server/always-on.js) ──
+        alwaysOn: {
+            // Off by default: the API answers openre.always_on_off until it is switched on.
+            enabled: bool(env.OPENRE_ALWAYS_ON, false),
+            // Reruns wait while this many streams (or more) are open on this server: real streams first.
+            room: Math.max(0, int(env.OPENRE_ALWAYS_ON_ROOM, 8)),
+        },
+
         // ── Live compatibility (links on the UI only; never a data dependency) ──
         liveUrl: trim(env.OV_LIVE_URL || 'https://openvibe.live'),
         // Where a record-only stream's recordings are watched and edited (links on the UI only).

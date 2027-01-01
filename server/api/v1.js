@@ -20,6 +20,10 @@
  *   GET    /api/v1/streams/:id/destination-viewers openre.session.read (services only) per-active-destination
  *                                  live viewer counts from the platforms ({platform, viewers, at};
  *                                  viewers:null with a reason when the platform cannot answer)
+ *   GET    /api/v1/streams/:id/always-on        openre.stream.read     the rerun plan, the recordings it may choose,
+ *                                  each place with whether it takes reruns and why, and what would play now
+ *   PUT    /api/v1/streams/:id/always-on        openre.stream.write    { on, recordings, hours, time_zone } (both
+ *                                  404 openre.always_on_off until OPENRE_ALWAYS_ON is on)
  *   GET    /api/v1/sessions                     openre.session.read    ?stream_id=&state=open|live|ended|failed
  *   GET    /api/v1/sessions/:id                 openre.session.read    session + transitions + outputs + recording
  *   GET    /api/v1/sessions/:id/playback        openre.session.read    playback descriptor
@@ -38,6 +42,7 @@ const { http } = require('openvibe-contracts');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { createDestinationViewers } = require('../destination-viewers');
+const alwaysOn = require('../always-on');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -302,6 +307,44 @@ function createV1Router({ rt, auth, liveLink = null }) {
             if (dest) destinations.push(await destinationViewers.viewersFor(dest, session.id));
         }
         res.json({ stream_id: d.id, session_id: session.id, live: session.state === 'live', destinations });
+    }));
+
+    // ── Always on: the stream's reruns while nobody is live (off unless OPENRE_ALWAYS_ON) ──
+
+    async function alwaysOnView(d) {
+        const a = store.alwaysOn;
+        const [plan, recordings, destinations, open, busy] = await Promise.all([
+            a.get(d.id), a.recordings(d.id), store.outputs.destinations(d.id), store.sessions.openFor(d.id), a.openSessions(),
+        ]);
+        const p = plan || alwaysOn.OFF;
+        const where = alwaysOn.places(d, destinations);
+        return {
+            stream_id: d.id,
+            always_on: { ...p, updated_at: iso(p.updated_at) },
+            recordings: recordings.map((r) => ({
+                id: r.id, recorded_at: iso(r.live_at), duration_seconds: r.ended_at ? Math.round((r.ended_at - r.live_at) / 1000) : null,
+                media: { app: r.media_app, vod_id: r.media_vod_id }, title: alwaysOn.label(d.title, r, p.time_zone),
+            })),
+            places: where,
+            now: alwaysOn.decide({ plan: p, definition: d, recordings, places: where, open, busy, room: config.alwaysOn.room, now: rt.clock.now() }),
+        };
+    }
+    const alwaysOnOff = (req, res) => !config.alwaysOn.enabled && (fail(req, res, 404, 'openre.always_on_off', 'always on is not switched on here'), true);
+
+    router.get('/streams/:id/always-on', guard('openre.stream.read'), handle(async (req, res) => {
+        if (alwaysOnOff(req, res)) return;
+        const d = await loadDefinition(req, res, req.params.id);
+        if (d) res.json(await alwaysOnView(d));
+    }));
+
+    router.put('/streams/:id/always-on', guard('openre.stream.write'), handle(async (req, res) => {
+        if (alwaysOnOff(req, res)) return;
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return;
+        if (d.record_to === 'videos') return fail(req, res, 409, 'openre.record_only', 'a record-only stream never goes out, so it has no reruns');
+        const own = (await store.alwaysOn.recordings(d.id)).map((r) => r.id);
+        await store.alwaysOn.put(d.id, alwaysOn.checkPlan(req.body || {}, own));
+        res.json(await alwaysOnView(d));
     }));
 
     // ── Sessions ──────────────────────────────────────────────

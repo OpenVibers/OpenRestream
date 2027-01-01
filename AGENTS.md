@@ -13,6 +13,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
   is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
   and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
+- **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
+  hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
+  `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. Nothing plays it yet.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event

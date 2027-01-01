@@ -11,7 +11,9 @@
  *
  * `area` is where a server is (auto, na, sa, eu, me, af, as, oc): `auto` is the platform's own nearest-server name.
  * `simulcast` says whether the platform lets you stream elsewhere at the same time: allowed, forbidden, contract (a
- * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). test/catalogue.test.js
+ * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). An entry may say
+ * `reruns { rule, note }`: whether a recording may play there as a rerun while nobody is live (allowed, forbidden or
+ * unstated); without it, or unstated, reruns stay off there (server/always-on.js). test/catalogue.test.js
  * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
  */
 const fs = require('fs');
@@ -78,7 +80,18 @@ function limitsText(p) {
     return [parts.length ? `Takes ${parts.join(', ')}.` : '', alone, l.note].filter(Boolean).join(' ');
 }
 
+/**
+ * Whether a saved destination may carry a rerun, and why, in one sentence: only where the catalogue says the platform
+ * allows it. A server the catalogue does not know is off too: we cannot say what its owner allows.
+ */
+function rerunsOf(d) {
+    const p = entryOfDestination(d);
+    if (!p) return { allowed: false, why: 'OpenRestream does not know this server\'s rules, so reruns stay off there.' };
+    const r = p.reruns || { rule: 'unstated', note: `${p.name}'s rules we read say nothing about reruns, so they stay off there.` };
+    return { allowed: r.rule === 'allowed', why: r.note };
+}
+
 /** How many places there are, counted from the data: every entry but the catch-all "any server" one. */
 const placeCount = () => CATALOGUE.filter((p) => p.id !== 'custom').length;
 
-module.exports = { CATALOGUE, GROUPS, entry, search, fold, nearestServer, entryOfDestination, limitsText, placeCount };
+module.exports = { CATALOGUE, GROUPS, entry, search, fold, nearestServer, entryOfDestination, limitsText, rerunsOf, placeCount };
