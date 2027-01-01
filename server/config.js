@@ -248,6 +248,9 @@ function load(env = process.env) {
             // Of YouTube's 10,000 quota units a day (shared by every stream here, with reading chat and viewer counts),
             // what writing lines may use: 20 a line, so 150 lines a day by default, gathered when busy.
             youtubeUnits: int(env.OPENRE_CHAT_YOUTUBE_UNITS, 3000),
+            // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
+            // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
+            moderation: bool(env.OPENRE_CHAT_MODERATION, false),
         },
 
         // ── Connected accounts (server/accounts) ────────────────
