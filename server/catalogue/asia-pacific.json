@@ -549,7 +549,7 @@
    ],
    "can": {
     "video": true,
-    "chat_read": false,
+    "chat_read": true,
     "chat_write": false,
     "log": false,
     "controls": false,
@@ -580,7 +580,7 @@
    ],
    "adult": false,
    "docs": "https://twitcasting.tv/helpcenter.php",
-   "checked": "2026-12-31"
+   "checked": "2027-01-01"
   },
   {
    "id": "openrec",

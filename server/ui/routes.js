@@ -72,6 +72,8 @@ const DESTINATIONS = [
     { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
     { id: 'peertube', name: 'PeerTube', server: '', channel: 'watch address of the live (https://…/w/…)', text: 'A PeerTube live: its RTMP address and key, and its watch address to bring its chat into the one chat.' },
     { id: 'goodgame', name: 'GoodGame', server: 'rtmp://msk.goodgame.ru:1940/live', channel: 'channel name (goodgame.ru/<name>)', text: 'The stream key from your GoodGame channel settings, and your channel name to bring its chat into the one chat.' },
+    { id: 'zap-stream', name: 'zap.stream', server: '', channel: 'stream address (naddr1… or zap.stream/naddr1…)', text: 'The server and stream key from your zap.stream dashboard, and the address of your stream to bring its Nostr chat into the one chat.' },
+    { id: 'twitcasting', name: 'TwitCasting', server: '', channel: 'user id (twitcasting.tv/<id>)', text: 'The RTMP address and stream key from your TwitCasting broadcast settings, and your user id to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
@@ -632,7 +634,7 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
 <label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
 <p class="muted" id="dest-server-hint">Empty uses the platform's nearest server, such as Twitch rtmps://live.twitch.tv/app or YouTube rtmp://a.rtmp.youtube.com/live2. Where the platform has none to share (Kick, TikTok …), paste the URL from the page with your key. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
 <div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
-<label for="dest-channel">Channel (optional, for viewer counts and chat)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="200" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
+<label for="dest-channel">Channel (optional, for viewer counts and chat)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="1000" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
 <label for="dest-chat-token">Owncast access token (optional, to write in its chat${x.has_chat_token ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-token" name="chat_token" autocomplete="off" maxlength="200" aria-describedby="dest-chat-token-hint">
 <p class="muted" id="dest-chat-token-hint">Owncast only: make one in its admin under Integrations, Access tokens, allowed to send chat messages. Other chats' lines then go there.</p>
