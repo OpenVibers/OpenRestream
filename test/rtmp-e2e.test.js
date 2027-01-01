@@ -13,7 +13,7 @@ const assert = require('assert');
 const http = require('http');
 const { spawn } = require('child_process');
 const {
-    tmpDir, testEnv, multiProcess, child, waitFor, request, userToken, freePort, sleep, suite, hasFfmpeg, publish, rtmpSink, OWNER,
+    tmpDir, testEnv, multiProcess, child, waitFor, request, userToken, freePort, apiChild, sleep, suite, hasFfmpeg, publish, rtmpSink, OWNER,
 } = require('./helpers');
 
 if (!hasFfmpeg()) {
@@ -58,9 +58,10 @@ function startChild(script, extra = {}) {
 }
 
 async function startApi() {
-    const p = startChild('server/index.js');
-    await waitFor(async () => { try { return (await request(base, 'GET', '/api/ready')).status === 200; } catch { return false; } }, { what: 'api ready' });
-    return p;
+    const started = await apiChild(env);
+    procs.push(started.proc);
+    base = started.base;
+    return started.proc;
 }
 
 async function session(streamId, state = 'live') {
@@ -109,7 +110,6 @@ t('setup: stubs and the four OpenRestream processes', async () => {
     rtmpPort = await freePort();
     const dir = tmpDir();
     env = await testEnv(dir, {
-        PORT: String(await freePort()),
         OPENRE_RTMP_PORT: String(rtmpPort),
         OPENRE_RTMP_INTERNAL_PORT_MIN: String(20000 + Math.floor(Math.random() * 20000)),
         OV_NETWORK_INTERNAL_URL: network,
@@ -128,7 +128,6 @@ t('setup: stubs and the four OpenRestream processes', async () => {
         OPENRE_RAPID_CRASH_GIVEUP: '2',
     });
     env.OPENRE_RTMP_INTERNAL_PORT_MAX = String(Number(env.OPENRE_RTMP_INTERNAL_PORT_MIN) + 20);
-    base = `http://127.0.0.1:${env.PORT}`;
     coordinator = startChild('workers/coordinator.js');
     ingest1 = startChild('workers/rtmp-ingest.js');
     startChild('workers/restream-worker.js');
