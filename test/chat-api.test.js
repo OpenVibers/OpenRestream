@@ -4,7 +4,6 @@
 // its id, or held and why, never sent late); apps read the relay's lines live over SSE without our own copies; the page
 // shows each chat's state with its switches. Fakes of the platforms only, never the real ones.
 const assert = require('assert');
-const contracts = require('openvibe-contracts');
 const { parseSSE } = require('openvibe-sdk/realtime');
 const { bootApi, runtime, request, serviceToken, userToken, manualClock, suite, tmpDir, waitFor, OWNER, OTHER, silent } = require('./helpers');
 const { csrfFor } = require('../server/ui/routes');
@@ -20,15 +19,6 @@ const ENV = { OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_RELAY_OUT: 'on', OPENRE_CHAT_
 const owner = userToken({ subjectId: OWNER });
 const cookie = `ov_token=${owner}`;
 const chatService = (headers = {}) => ({ token: serviceToken('chat', ['openre.chat.write', 'openre.chat.read']), headers });
-
-// openvibe-contracts has no openre.chat.read/write yet (docs/capabilities-proposal): until its release does, a service
-// is refused. After the first test this stands in for that release, deciding by the grant as contracts will.
-const realCheck = contracts.capabilities.check;
-function withChatCapabilities() {
-    contracts.capabilities.check = (claims, id, o) => (/^openre\.chat\./.test(id) && !contracts.capabilities.get(id)
-        ? (contracts.capabilities.grants(claims && claims.cap, id) ? { allowed: true, code: null, reason: null } : { allowed: false, code: 'capability.denied', reason: `${id} not granted` })
-        : realCheck(claims, id, o));
-}
 
 function fakeWriter() {
     const w = { max: 500, links: false, lines: 15, got: [], removed: [], fail: null, n: 0,
@@ -78,11 +68,10 @@ async function say(body, { token = owner } = {}) {
     return await answer;
 }
 
-t('off by default, and a service is refused until openvibe-contracts has openre.chat.*', async () => {
+t('off by default, and a service needs the openre.chat.* grant (openvibe-contracts has them)', async () => {
     const api = await bootApi();
-    const refused = await request(api.base, 'POST', '/api/v1/chat/lines', { ...chatService(), body: { lines: [] } });
-    assert.deepStrictEqual([refused.status, refused.body.code], [403, 'capability.unknown']);
-    withChatCapabilities();
+    const refused = await request(api.base, 'POST', '/api/v1/chat/lines', { token: serviceToken('chat', ['openre.stream.write']), body: { lines: [] } });
+    assert.deepStrictEqual([refused.status, refused.body.code], [403, 'capability.denied']);
     for (const [method, path] of [['POST', '/api/v1/chat/lines'], ['POST', '/api/v1/streams/std_x/chat'], ['GET', '/api/v1/streams/std_x/chat']]) {
         const r = await request(api.base, method, path, { ...chatService(), body: method === 'POST' ? { text: 'hi' } : undefined });
         assert.deepStrictEqual([path, r.status, r.body.code], [path, 503, 'openre.chat_off']);
