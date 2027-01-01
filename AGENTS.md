@@ -88,7 +88,11 @@ server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 5
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
 its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
-earlier run the same way. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/own-machine/:id/sessions/:session/feed`, the same
+token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
+an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease
+runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
+pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
 
 **The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
