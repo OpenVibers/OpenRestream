@@ -1,0 +1,271 @@
+'use strict';
+/**
+ * zap.stream chat, read as any Nostr client reads a live stream's chat. zap.stream's chat is the open standard and
+ * nothing of its own (https://zap.stream/faq, read 2027-01-01): NIP-53 live activities
+ * (https://github.com/nostr-protocol/nips/blob/master/53.md, read 2027-01-01: "Event kind:1311 is live chat's channel
+ * message. Clients MUST include the a tag of the activity"), spoken over NIP-01 relays (01.md, read 2027-01-01).
+ *
+ *   1. The room: the destination's channel_ref is the stream's NIP-19 naddr (19.md, read 2027-01-01: kind 30311, its
+ *      author, its d and the relays it names), pasted as naddr1…, nostr:naddr1… or zap.stream's https://zap.stream/naddr1…
+ *      page address. It is saved encoded again with the wss relays on public hosts it names (at most 3, fewer where the
+ *      chat events' 200 characters for a room would be passed).
+ *   2. One socket a relay of that naddr, each through openvibe-shared/egress (the socket goes to the address that was
+ *      checked, never a private one), no redirect. One REQ asks for kind 1311 with #a = 30311:<author>:<d> from the time
+ *      we connected, and the live event itself (its p tags marked Host are the streamer). A second REQ follows the people
+ *      who wrote (at most 200, asked again at most every whoMs): their kind 0 profile (name, picture) and their kind 5
+ *      deletions. NIP-09 (09.md, read 2027-01-01): a deletion takes a line away only when its author wrote that line.
+ *   3. Every event's signature is checked (live-post's valid); the same line from two relays comes once.
+ * NIP-30 custom emoji (30.md, read 2027-01-01): ":shortcode:" with an "emoji" tag of that shortcode keeps its name in the
+ * text and gets its place (code points, as Twitch); the picture's https address is its id. Nostr has no badges, colours
+ * or logins: they stay empty; a writer without a profile yet is named by the start of their npub. The connection is in
+ * once one relay said EOSE; it is gone when every relay is. No line is logged.
+ * Writing stays out: live-post's NIP-46 connection asks the signer only for sign_event:30311,sign_event:5.
+ */
+const dns = require('dns');
+const WebSocket = require('ws');
+const { createSafeLookup, isPublicAddress } = require('openvibe-shared/egress');
+const { relayAddress, valid } = require('../live-post/nostr');
+
+const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+const HEX64 = /^[0-9a-f]{64}$/;
+const SHORTCODE = /:([A-Za-z0-9_-]{1,64}):/g;
+const ROOM_MAX = 200;
+const RELAYS_MAX = 3;
+const SEEN_MAX = 5000;
+const WRITERS_MAX = 200;
+const str = (v, max) => (typeof v === 'string' && v && v.length <= max ? v : null);
+
+// ── NIP-19 naddr: bech32 (BIP-173) around type-length-value fields ──
+function polymod(values) {
+    let chk = 1;
+    for (const v of values) {
+        const top = chk >>> 25;
+        chk = ((chk & 0x1ffffff) << 5) ^ v;
+        for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk ^= GEN[i];
+    }
+    return chk >>> 0;
+}
+const hrpExpand = (hrp) => [...[...hrp].map((c) => c.charCodeAt(0) >> 5), 0, ...[...hrp].map((c) => c.charCodeAt(0) & 31)];
+function regroup(data, from, to, pad) {
+    let acc = 0;
+    let bits = 0;
+    const out = [];
+    for (const v of data) {
+        acc = (acc << from) | v;
+        bits += from;
+        while (bits >= to) { bits -= to; out.push((acc >> bits) & ((1 << to) - 1)); }
+    }
+    if (pad && bits) out.push((acc << (to - bits)) & ((1 << to) - 1));
+    else if (!pad && (bits >= from || ((acc << (to - bits)) & ((1 << to) - 1)))) return null;
+    return out;
+}
+function bech32Encode(hrp, bytes) {
+    const data = regroup(bytes, 8, 5, true);
+    const pm = polymod([...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0]) ^ 1;
+    const sum = [0, 1, 2, 3, 4, 5].map((i) => (pm >>> (5 * (5 - i))) & 31);
+    return `${hrp}1${[...data, ...sum].map((v) => CHARSET[v]).join('')}`;
+}
+function bech32Decode(s) {
+    if (s.length > 1000 || s !== s.toLowerCase()) return null;
+    const at = s.lastIndexOf('1');
+    if (at < 1 || s.length - at < 7) return null;
+    const values = [...s.slice(at + 1)].map((c) => CHARSET.indexOf(c));
+    if (values.includes(-1) || polymod([...hrpExpand(s.slice(0, at)), ...values]) !== 1) return null;
+    const bytes = regroup(values.slice(0, -6), 5, 8, false);
+    return bytes && { hrp: s.slice(0, at), bytes: Buffer.from(bytes) };
+}
+
+/** naddr1… (also nostr:naddr1… and https://zap.stream/naddr1…) → { kind, author, d, relays } or null. */
+function parseNaddr(raw, opts = {}) {
+    let s = String(raw || '').trim();
+    const page = /^https:\/\/zap\.stream\/(naddr1[0-9a-z]+)\/?$/i.exec(s);
+    s = (page ? page[1] : s.replace(/^nostr:/i, '')).toLowerCase();
+    const b = s.startsWith('naddr1') ? bech32Decode(s) : null;
+    if (!b || b.hrp !== 'naddr') return null;
+    const f = { d: null, relays: [], author: null, kind: null };
+    for (let i = 0; i < b.bytes.length;) {
+        const [type, len] = [b.bytes[i], b.bytes[i + 1]];
+        const v = b.bytes.subarray(i + 2, i + 2 + len);
+        if (len === undefined || v.length !== len) return null;
+        if (type === 0 && f.d === null) f.d = v.toString('utf8');
+        else if (type === 1) f.relays.push(v.toString('utf8'));
+        else if (type === 2 && len === 32) f.author = v.toString('hex');
+        else if (type === 3 && len === 4) f.kind = v.readUInt32BE(0);
+        i += 2 + len;
+    }
+    if (f.kind !== 30311 || !f.author || f.d === null) return null;
+    f.relays = [...new Set(f.relays.map((r) => relayAddress(r, opts)).filter(Boolean))].slice(0, RELAYS_MAX);
+    return f;
+}
+function encodeNaddr({ kind = 30311, author, d, relays = [] }) {
+    const tlv = (type, v) => Buffer.concat([Buffer.from([type, v.length]), v]);
+    const k = Buffer.alloc(4);
+    k.writeUInt32BE(kind);
+    return bech32Encode('naddr', Buffer.concat([tlv(0, Buffer.from(d, 'utf8')), ...relays.map((r) => tlv(1, Buffer.from(r, 'utf8'))), tlv(2, Buffer.from(author, 'hex')), tlv(3, k)]));
+}
+/** What a zap.stream destination saves as its channel_ref: the naddr again, with the relays that fit; null without one. */
+function zapRoom(raw, opts) {
+    const f = parseNaddr(raw, opts);
+    for (let n = f ? f.relays.length : 0; n > 0; n--) {
+        const room = encodeNaddr({ ...f, relays: f.relays.slice(0, n) });
+        if (room.length <= ROOM_MAX) return room;
+    }
+    return null;
+}
+
+/** "hi :wave:" with ["emoji", "wave", "https://…/wave.png"] → { text: 'hi wave', emotes: [{ id: 'https://…', name: 'wave', start: 3, end: 6 }] }. */
+function emojify(content, tags) {
+    const pics = new Map();
+    for (const t of tags) if (t[0] === 'emoji' && /^[A-Za-z0-9_-]{1,64}$/.test(t[1]) && /^https:\/\//.test(t[2] || '') && !pics.has(t[1])) pics.set(t[1], t[2]);
+    const emotes = [];
+    let text = '';
+    let at = 0;
+    let last = 0;
+    for (const m of content.matchAll(SHORTCODE)) {
+        if (!pics.has(m[1])) continue;
+        const before = content.slice(last, m.index);
+        text += before + m[1];
+        at += [...before].length;
+        emotes.push({ id: pics.get(m[1]).length <= 100 ? pics.get(m[1]) : m[1], name: m[1], start: at, end: at + m[1].length - 1 });
+        at += m[1].length;
+        last = m.index + m[0].length;
+    }
+    return { text: text + content.slice(last), emotes };
+}
+
+const npubOf = (pk) => `${bech32Encode('npub', Buffer.from(pk, 'hex')).slice(0, 16)}…`;
+const tagged = (e, name, value) => e.tags.some((t) => t[0] === name && t[1] === value);
+const shaped = (e) => Boolean(e && typeof e === 'object' && HEX64.test(e.id) && HEX64.test(e.pubkey) && Number.isInteger(e.created_at)
+    && typeof e.content === 'string' && Array.isArray(e.tags) && e.tags.every((t) => Array.isArray(t) && t.every((x) => typeof x === 'string')));
+
+/** A kind 1311 event as the relay's line; `who` the writer's profile, if one came; `hosts` the stream's hosts. */
+function lineOf(e, who, hosts) {
+    const { text, emotes } = emojify(e.content, e.tags);
+    const reply = e.tags.find((t) => t[0] === 'e' && HEX64.test(t[1]));
+    return {
+        id: e.id,
+        text,
+        writer: { id: e.pubkey, login: null, name: (who && who.name) || npubOf(e.pubkey), color: null, picture: (who && who.picture) || null,
+            badges: [], owner: hosts.has(e.pubkey) },
+        emotes,
+        reply_to: reply ? reply[1] : null,
+        born_at: e.created_at * 1000,
+    };
+}
+
+/**
+ * `tls: false` and `isAllowed` (tests only) speak ws:// to fakes on loopback. A relay that has not said EOSE within
+ * answerMs, or goes quiet for quietMs and then does not answer a ping within answerMs, is given up.
+ */
+function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = true, WebSocketImpl = WebSocket,
+    clock = { now: () => Date.now() }, answerMs = 15000, quietMs = 120000, whoMs = 5000 } = {}) {
+    const safe = createSafeLookup({ lookup, isAllowed });
+    const opts = { isAllowed, tls };
+
+    function connect(room, on) {
+        const s = parseNaddr(room, opts);
+        if (!s || !s.relays.length) {
+            setImmediate(() => (on.ended || on.closed)('This is not a zap.stream address with its relays, so its chat is not read.'));
+            return { close() {} };
+        }
+        const addr = `30311:${s.author}:${s.d}`;
+        const since = Math.floor(clock.now() / 1000);
+        const seen = new Map(); // line id -> its author ('' once taken away)
+        const writers = new Map(); // pubkey -> { name, picture, at } or null before their profile came
+        let hosts = new Set([s.author]);
+        let hostsAt = -1;
+        let done = false;
+        let opened = false;
+        let whoTimer = null;
+        const sockets = [];
+        const who = () => (writers.size ? ['REQ', 'who', { kinds: [0], authors: [...writers.keys()] }, { kinds: [5], authors: [...writers.keys()], since }] : null);
+        const askWho = () => { whoTimer = null; const m = who(); if (m && !done) for (const x of sockets) x.send(m); };
+        const meet = (pk) => {
+            if (writers.has(pk)) { const w = writers.get(pk); writers.delete(pk); writers.set(pk, w); return; }
+            if (writers.size >= WRITERS_MAX) writers.delete(writers.keys().next().value);
+            writers.set(pk, null);
+            if (!whoTimer) { whoTimer = setTimeout(askWho, whoMs); if (whoTimer.unref) whoTimer.unref(); }
+        };
+        const stopAll = () => { done = true; clearTimeout(whoTimer); for (const x of sockets) x.stop(); };
+
+        function event(e) {
+            if (!shaped(e)) return;
+            if (e.kind === 1311) {
+                if (seen.has(e.id) || !tagged(e, 'a', addr) || !valid(e)) return;
+                if (seen.size >= SEEN_MAX) seen.delete(seen.keys().next().value);
+                seen.set(e.id, e.pubkey);
+                meet(e.pubkey);
+                on.line(lineOf(e, writers.get(e.pubkey), hosts));
+            } else if (e.kind === 5) {
+                const ids = e.tags.filter((t) => t[0] === 'e' && seen.get(t[1]) === e.pubkey).map((t) => t[1]);
+                if (!ids.length || !valid(e)) return;
+                for (const id of ids) seen.set(id, '');
+                on.deleted({ ids });
+            } else if (e.kind === 0) {
+                const w = writers.get(e.pubkey);
+                if (w === undefined || (w && w.at >= e.created_at) || !valid(e)) return;
+                let p = null;
+                try { p = JSON.parse(e.content); } catch { return; }
+                if (!p || typeof p !== 'object') return;
+                const name = (str(p.display_name, 100) || str(p.name, 100) || '').trim() || null;
+                writers.set(e.pubkey, { name, picture: /^https:\/\//.test(p.picture || '') ? str(p.picture, 500) : null, at: e.created_at });
+            } else if (e.kind === 30311) {
+                if (e.pubkey !== s.author || !tagged(e, 'd', s.d) || e.created_at <= hostsAt || !valid(e)) return;
+                const named = e.tags.filter((t) => t[0] === 'p' && HEX64.test(t[1]) && /^host$/i.test(t[3] || '')).map((t) => t[1]);
+                hosts = new Set(named.length ? named : [s.author]);
+                hostsAt = e.created_at;
+            }
+        }
+
+        function open(url) {
+            const ws = new WebSocketImpl(url, { lookup: safe, handshakeTimeout: answerMs, maxPayload: 1 << 18, followRedirects: false });
+            const x = { alive: true, eose: false, asked: false, timer: null, why: null,
+                send(m) { if (ws.readyState === 1) { try { ws.send(JSON.stringify(m)); } catch { /* closing */ } } },
+                stop() { clearTimeout(x.timer); try { ws.terminate(); } catch { /* gone */ } } };
+            const giveUp = (why) => { x.why = x.why || why; x.stop(); };
+            const watch = () => {
+                clearTimeout(x.timer);
+                if (done) return;
+                x.timer = setTimeout(() => {
+                    if (!x.eose) giveUp('The Nostr relay did not answer in time.');
+                    else if (x.asked) giveUp('The Nostr relay stopped answering.');
+                    else { x.asked = true; try { ws.ping(); } catch { /* closing */ } watch(); }
+                }, x.eose && !x.asked ? quietMs : answerMs);
+                if (x.timer.unref) x.timer.unref();
+            };
+            ws.on('open', () => {
+                x.send(['REQ', 'chat', { kinds: [1311], '#a': [addr], since }, { kinds: [30311], authors: [s.author], '#d': [s.d] }]);
+                const m = who();
+                if (m) x.send(m);
+            });
+            ws.on('message', (raw) => {
+                let m = null;
+                try { m = JSON.parse(raw.toString()); } catch { /* not NIP-01 */ }
+                if (!Array.isArray(m) || done) return;
+                x.asked = false;
+                if (m[0] === 'EVENT') event(m[2]);
+                else if (m[0] === 'EOSE' && m[1] === 'chat' && !x.eose) { x.eose = true; if (!opened) { opened = true; on.open(); } }
+                else if (m[0] === 'CLOSED' && m[1] === 'chat') giveUp(`The Nostr relay would not send this chat${typeof m[2] === 'string' && m[2] ? ` (${m[2].slice(0, 200)})` : ''}.`);
+                if (x.eose) watch();
+            });
+            ws.on('pong', () => { x.asked = false; if (x.eose) watch(); });
+            ws.on('error', (err) => { x.why = x.why || `Could not reach the Nostr relay (${(err && (err.code || err.message)) || 'no answer'}).`; });
+            ws.on('close', () => {
+                x.alive = false;
+                clearTimeout(x.timer);
+                if (done || sockets.some((y) => y.alive)) return;
+                const why = x.why || 'The Nostr relays closed the connection.';
+                stopAll();
+                on.closed(why);
+            });
+            watch();
+            return x;
+        }
+        for (const r of s.relays) sockets.push(open(r));
+        return { close: stopAll };
+    }
+    return { platform: 'zap-stream', connect };
+}
+
+module.exports = { createZapStreamDriver, parseNaddr, encodeNaddr, zapRoom, emojify, lineOf };
