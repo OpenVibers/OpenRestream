@@ -67,6 +67,30 @@ t('off by default: no OPENRE_ACCOUNTS, no sign-in pages and no accounts API', as
     await api.close();
 });
 
+t('a platform that refuses the sign-in: our own page in plain words, never a 502 (Cloudflare shows its own page over that)', async () => {
+    const fake = fakePlatforms();
+    const api = await bootApi({ dir, env: ON, fetchImpl: async (url, init) => (/\/oauth2?\/token$/.test(new URL(url).pathname)
+        ? { ok: false, status: 500, json: async () => ({}) } : fake.fetch(url, init)) });
+    const warn = console.warn, said = [];
+    console.warn = (...a) => said.push(a.join(' '));
+    try {
+        const { back } = await connect(api, 'twitch');
+        assert.strictEqual(back.status, 400);
+        assert.match(back.text, /Twitch answered with an error \(500\)\. Start it again; nothing changed\./);
+    } finally { console.warn = warn; }
+    assert.ok(said.some((l) => /twitch sign-in not finished/.test(l)) && !said.join().includes('the_code'), 'the log says it, never the code');
+    await api.close();
+});
+
+t('a platform whose sign-in is not set up here is not offered: no connect address', async () => {
+    const { KICK_CLIENT_SECRET, GOOGLE_CLIENT_ID, ...some } = ON;
+    const api = await bootApi({ dir, env: some, fetchImpl: fakePlatforms().fetch });
+    const list = await request(api.base, 'GET', '/api/v1/accounts', { cookie: cookie() });
+    assert.deepStrictEqual(list.body.accounts.map((a) => [a.platform, a.connect_url]),
+        [['twitch', `${api.config.baseUrl}/accounts/twitch/connect`], ['kick', null], ['youtube', null]]);
+    await api.close();
+});
+
 t('Twitch: the official sign-in with user:write:chat only, back to Live\'s Go live panel, the tokens sealed', async () => {
     const fake = fakePlatforms();
     const api = await bootApi({ dir, env: ON, fetchImpl: fake.fetch });
