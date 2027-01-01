@@ -141,3 +141,5 @@ t('a silent server is given up in plain words; an address that is not public is 
     assert.deepStrictEqual([owncast.signups.length, owncast.conns.length], [0, 0]);
     await owncast.close();
 });
+
+t.run();
