@@ -39,6 +39,11 @@ destination's chat is read only with its `chat_read` on; lines are never logged;
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
 coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
+the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
+sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
+sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
+as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating
