@@ -42,7 +42,8 @@ t('sitemap.xml is XML and lists the public pages, including /', async () => {
         assert.match(r.headers.get('content-type'), /xml/);
         assert.ok(r.text.includes(`<loc>${seo.absolute('/', api.config.baseUrl)}</loc>`), 'lists /');
         assert.ok(r.text.includes(`<loc>${seo.absolute('/updates', api.config.baseUrl)}</loc>`), 'lists /updates');
-        assert.strictEqual(assertSitemapLastmods(r.text).length, 2);
+        // The two pages, then the places' list and its pages (test/platforms-page.test.js), each with its lastmod.
+        assert.strictEqual(assertSitemapLastmods(r.text).length, 2 + require('../server/ui/places').sitemapPaths().length);
     } finally {
         await api.close();
     }

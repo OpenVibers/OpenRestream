@@ -201,8 +201,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             f.shape = input.shape;
         }
         if (input.crop_x !== undefined) {
-            f.crop_x = intIn(input.crop_x, 0, 100);
-            if (f.crop_x === null && input.crop_x !== null && input.crop_x !== '') throw new StoreError(400, 'openre.invalid_field', 'crop_x is where the crop sits, 0 (left) to 100 (right), or empty for the middle');
+            // A whole number as it stands: 100.5, -0.5 or "25px" is refused, never rounded to another place.
+            const given = input.crop_x === null || input.crop_x === '' ? null : String(input.crop_x).trim();
+            f.crop_x = given !== null && /^\d{1,3}$/.test(given) ? intIn(given, 0, 100) : null;
+            if (f.crop_x === null && given !== null) throw new StoreError(400, 'openre.invalid_field', 'crop_x is where the crop sits, 0 (left) to 100 (right), or empty for the middle');
         }
         return f;
     }

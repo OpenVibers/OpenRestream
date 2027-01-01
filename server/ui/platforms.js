@@ -47,4 +47,11 @@ function catalogueMark(entry) {
     const letter = String(entry.name).replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?';
     return { svg: `<svg class="ore-letter" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><text x="12" y="18" text-anchor="middle" font-size="17" font-weight="800">${letter.replace(/[&<>]/g, '')}</text></svg>`, style: '' };
 }
-module.exports = { PLATFORMS, MARKS, markSvg, markStyle, catalogueMark };
+/** A catalogue entry's brand colour as catalogueMark draws it (#rrggbb), or null where only its letter is known. */
+function colourOf(entry) {
+    const own = PLATFORMS.find((p) => p.id === entry.id);
+    const b = own ? null : brands.get(BRAND_OF[entry.id]);
+    const c = own ? own.color : b && b.hex;
+    return c ? `#${String(c).replace(/^#/, '').toUpperCase()}` : null;
+}
+module.exports = { PLATFORMS, MARKS, markSvg, markStyle, catalogueMark, colourOf };

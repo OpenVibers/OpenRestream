@@ -17,8 +17,8 @@ const dir = tmpDir();
 const RESET = ['output_logs', 'outputs', 'destinations', 'recordings', 'ingest_sessions', 'stream_definitions', 'workers', 'event_outbox', 'leases'];
 
 /** A platform's writer as a fake: records each line, answers with an id; `hold` keeps the answer back (a slow platform). */
-function fakeWriter({ lines = 15, max = 500 } = {}) {
-    const w = { max, links: false, got: [], removed: [], held: [], hold: false, n: 0,
+function fakeWriter({ lines = 15, max = 500, plain = false } = {}) {
+    const w = { max, links: false, plain, got: [], removed: [], held: [], hold: false, n: 0,
         limits: () => ({ lines, perMs: 30000 }),
         write(target, text, account) {
             const id = `${target.platform}-${++w.n}`;
@@ -78,6 +78,17 @@ t('a line never goes back where it was born; held, commands, bot lines and echoe
     await out.flush();
     assert.deepStrictEqual(tw.got, []);
     assert.deepStrictEqual(kk.got.map((g) => g.text), ['viewer (Twitch): from twitch']);
+});
+
+t('Twitch: the name alone, no other place named and no link; the real writer says so; the one list says who may be written to', async () => {
+    const { out, tw } = relayOut({ twitch: { plain: true } });
+    out.offer(line('kick:b', { born_on: 'kick', text: 'look https://kick.com/alex and kick.com/alex, ok?', writer: { id: '9', name: 'viewer' } }));
+    out.offer(line('openvibe:d', { text: 'see you at 5.30' }));
+    await out.flush();
+    assert.deepStrictEqual(tw.got.map((g) => g.text), ['alex: see you at 5.30', 'viewer: look [link] and [link] ok?'], 'OpenVibe\'s people first');
+    assert.strictEqual(require('../server/chat/writers').createWriters({}).twitch.plain, true);
+    out.sync([{ ...TARGETS[0], destination_id: 'dst_rs', platform: 'robotstreamer' }]);
+    assert.strictEqual(out.status().length, 0, 'a place whose chat is off in the list is never written to');
 });
 
 t('no echoes: our copy read back is known by id, or by account + text within a minute, even before a slow answer; once each', async () => {
