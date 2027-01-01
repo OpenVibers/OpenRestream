@@ -9,11 +9,40 @@ const { tmpDir, testEnv, child, waitFor, request, userToken, apiChild, sleep, su
 const { load } = require('../server/config');
 const { openRuntime } = require('../server/store');
 
-if (!multiProcess()) {
-    console.log('api-restart: skipped (OpenRestream processes sharing one database need PostgreSQL: npm run test:pg)');
-    process.exit(0);
-}
 const t = suite('api-restart');
+
+// apiChild() itself, one API process on its own database (PGlite as well as PostgreSQL).
+t('inherited-host: an API started where HOST=::ffff:127.0.0.1 is set still comes up on 127.0.0.1 and answers ready', async () => {
+    const before = process.env.HOST;
+    process.env.HOST = '::ffff:127.0.0.1';
+    let started;
+    try {
+        started = await apiChild(await testEnv(tmpDir()));
+    } finally {
+        if (before === undefined) delete process.env.HOST; else process.env.HOST = before;
+    }
+    try {
+        assert.match(started.base, /^http:\/\/127\.0\.0\.1:\d+$/);
+        assert.match(started.proc.output, /listening on http:\/\/127\.0\.0\.1:\d+ /);
+        assert.strictEqual((await request(started.base, 'GET', '/api/ready')).status, 200);
+    } finally {
+        started.proc.kill('SIGTERM');
+        await started.proc.exited;
+    }
+});
+
+t('an API killed by a signal before it listens fails apiChild at once, not at the listen timeout', async () => {
+    const env = { ...await testEnv(tmpDir()), NODE_OPTIONS: `--require ${path.join(__dirname, 'fixtures', 'die-by-signal.js')}` };
+    const t0 = Date.now();
+    await assert.rejects(apiChild(env), /openre-api exited SIGKILL before it listened/);
+    assert.ok(Date.now() - t0 < 15000, `gave up after ${Date.now() - t0} ms`);
+});
+
+if (!multiProcess()) {
+    console.log('api-restart: the restart tests need PostgreSQL (OpenRestream processes sharing one database): npm run test:pg');
+    t.run();
+    return;
+}
 const dir = tmpDir();
 let env;
 let api;

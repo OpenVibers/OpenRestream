@@ -150,14 +150,17 @@ function child(script, env, { onLine } = {}) {
  * this API then fails to start (EADDRINUSE) and the other one answers /api/ready and 401s our tokens. The base comes from this process's own "listening on" line, so nothing else can answer for it.
  */
 async function apiChild(env) {
-    const proc = child('server/index.js', { ...env, PORT: '0' });
+    // HOST pinned too: child() passes this process's own environment on, and an inherited HOST (::ffff:127.0.0.1, ::1,
+    // a LAN address) would have the API listen somewhere the 127.0.0.1 base below never reaches.
+    const proc = child('server/index.js', { ...env, PORT: '0', HOST: '127.0.0.1' });
     try {
         const port = await waitFor(() => {
-            const m = /\[openre-api\] listening on http:\/\/[^\s:]+:(\d+)/.exec(proc.output);
+            const m = /\[openre-api\] listening on http:\/\/127\.0\.0\.1:(\d+) /.exec(proc.output);
             if (m) return Number(m[1]);
-            if (proc.exitCode !== null) throw new Error(`openre-api exited ${proc.exitCode} before it listened:\n${proc.output.slice(-2000)}`);
+            // A process killed by a signal has exitCode null and signalCode set: stop then too, not at the timeout.
+            if (proc.exitCode !== null || proc.signalCode !== null) throw new Error(`openre-api exited ${proc.exitCode ?? proc.signalCode} before it listened:\n${proc.output.slice(-2000)}`);
             return null;
-        }, { what: 'openre-api listening' });
+        }, { what: 'openre-api listening', timeoutMs: 30000 }); // migrations first, slow under CI load; an exit stops it at once
         const base = `http://127.0.0.1:${port}`;
         await waitFor(async () => { try { return (await request(base, 'GET', '/api/ready')).status === 200; } catch { return false; } }, { what: 'openre-api ready' });
         return { proc, base };
