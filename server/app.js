@@ -95,6 +95,9 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, 
         });
     }
 
+    // Account export and deletion (server/account-data.js): OpenVibe.Events delivers Network's requests here, signed.
+    app.use(require('./account-data').createAccountDataRoute({ rt, secrets: config.events.secrets, send: require('./account-data').networkSender(config, fetchImpl), livePostDrivers, log }));
+
     app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'openre-api', version: pkg.version, release: config.release }));
     // GET /release.json (ADR-016, D43): which release this API runs, its contracts and packages.
     // A release directory (/opt/openre.stream/releases/<sha>) is named by its commit and has no .git of its own.

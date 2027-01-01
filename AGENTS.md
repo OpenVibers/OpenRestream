@@ -214,6 +214,20 @@ start, when its device is gone or it broke there, over a limit, or for a pin; ne
 /api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
 what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
 
+**Your data, and deleting it** (`server/account-data.js`, openvibe-sdk/account-data, migration 0026): OpenVibe.Events
+delivers Network's `network.account.export_requested` and `network.account.deleted` to `POST /internal/events` (loopback,
+signed under `OPENRE_EVENTS_SECRET`; unset, it answers 503 and nothing subscribes; with it the API subscribes at boot).
+The export is one file a kind of row: the person's streams and everything under them (keys by hint, destinations, chat
+places, sessions, outputs and logs, recordings' rows, polls, reruns), their own votes, connected accounts, own machines,
+live post places and posts, control requests and their own chat lines still kept; never a secret, only `has_key`,
+`has_secret`, `has_sign_in`; never another person's row. The deletion switches their streams off and revokes the keys,
+asks every open session to end and answers 503 until none is open (Events delivers it again), then stops their machines,
+takes the Twitch, Kick and YouTube sign-ins and the Mastodon and Bluesky places back at the platform (best effort), and
+erases every row in one transaction; rows of other people's streams keep the row without their name. `COVERAGE` says how
+each table is owned: `test/account-data.test.js` fails on a table or a person column it does not name, so a new table
+needs its line there and in the export and the erase. Network asks only once OpenRestream holds the grants
+`network.account.export.contribute` and `network.account.deletion.confirm` (OpenVibe.Network's client registry).
+
 ## Secrets and security
 
 Ingest keys are 256-bit (`ork_` + 43 base64url), SHA-256 at rest, compared by indexed lookup inside the

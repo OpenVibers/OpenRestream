@@ -235,6 +235,9 @@ function load(env = process.env) {
             // missing: rows still commit with every change and wait for the relay.
             publish: env.EVENTS_PUBLISH !== 'off',
             intervalMs: int(env.EVENTS_RELAY_INTERVAL_MS, 1000),
+            // Account export and deletion (server/account-data.js): Events signs what it delivers to /internal/events
+            // with this secret (a comma list while it rotates). Unset: the route answers 503 and nothing subscribes.
+            secrets: list(env.OPENRE_EVENTS_SECRET, []),
         },
 
         // ── Chat of outside platforms (server/chat/relay.js) ────
