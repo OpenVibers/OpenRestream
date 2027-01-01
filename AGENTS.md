@@ -39,6 +39,9 @@ destination's chat is read only with its `chat_read` on; lines are never logged;
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
 coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+The chat API (`server/chat/queue.js`, table `chat_out`): the API queues Chat's cleared lines and deletions and apps'
+lines, the coordinator passes them to `relay-out` each tick and writes each chat's status to `chat_status` for the
+stream page; `GET /api/v1/streams/:id/chat` (SSE) reads the relay's `openre.chat.*` outbox rows of that stream.
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

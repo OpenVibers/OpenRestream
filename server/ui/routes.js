@@ -30,6 +30,8 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
+const { createChatQueue } = require('../chat/queue');
+const { CHAT_PLATFORMS, READS, WRITES } = require('../chat');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -526,6 +528,7 @@ ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th>
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
 <h3>Add a destination</h3>${form(req, `/streams/${d.id}/destinations`, destinationFields({}))}</div>
+${await chatCard(req, d, dests)}
 <div class="card"><h2 class="ovk-titled" id="stream-settings">${kit.icon('gear', { cls: 'ovk-heading-icon' })}Settings</h2>${form(req, `/streams/${d.id}`, `
 <label>Title</label><input type="text" name="title" maxlength="140" value="${esc(d.title)}">
 ${whereItGoes(d.record_to)}
@@ -539,6 +542,31 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Sessions</h2>${await sessionTable(sessions)}`,
         });
     });
+
+    // ── Chat of the platforms (one chat everywhere): what the coordinator last saw of each, and its switches ──
+    const chatQueue = createChatQueue({ db: rt.db, clock: rt.clock });
+    const STATE_WORDS = { connected: ['ok', 'Connected'], reconnecting: ['error', 'Reconnecting'], stopped: ['failed', 'Stopped'] };
+    async function chatCard(req, d, dests) {
+        const list = dests.filter((x) => CHAT_PLATFORMS.includes(x.platform));
+        if (!list.length) return '';
+        // The coordinator writes each chat's status every second or so while it reads it; older means nobody reads it now.
+        const seen = new Map((await chatQueue.statusOf(d.id)).filter((s) => rt.clock.now() - s.updated_at < 30000).map((s) => [s.destination_id, s]));
+        const name = (x) => (PLATFORMS.find((p) => p.id === x.platform) || {}).name || x.platform;
+        const option = (x, field, title, sub, can) => `<label class="ore-option"><input type="checkbox" name="${field}" value="1"${x[field] ? ' checked' : ''}${can ? '' : ' disabled'}><span><strong>${title}</strong><span class="muted">${can ? sub : 'Not possible here yet.'}</span></span></label>`;
+        const rows = list.map((x) => {
+            const s = seen.get(x.id) || {};
+            const [cls, word] = s.read ? STATE_WORDS[s.read.state] || ['pending', s.read.state]
+                : s.write ? (s.write.state === 'error' ? ['error', 'Not writing'] : ['ok', 'Writing']) : ['pending', 'Not connected'];
+            const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+            const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.' : 'Lines from other chats go here, as your account.';
+            return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
+${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
+${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', READS.includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
+        });
+        const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
+        return `<div class="card ore-chat"><h2 class="ovk-titled" id="chat">${kit.icon('chat', { cls: 'ovk-heading-icon' })}Chat</h2>
+<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${rows.join('')}</div>`;
+    }
 
     /** The stream page's OpenVibe Live line: where it shows, that it is off, or why switching it on failed. */
     function liveStatus(d, failed) {
@@ -708,6 +736,20 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         if (!own) return;
         await store.outputs.updateDestination(own.dest.id, destInput(req.body || {}, { stored: own.dest }));
         res.redirect(303, `/streams/${own.definition.id}`);
+    });
+
+    // The chat switches of one destination (the stream page's Chat card); a switch the platform cannot have keeps its value.
+    post('/destinations/:id/chat', async (req, res) => {
+        const own = await ownDestination(req, res, req.params.id);
+        if (!own) return;
+        // Staff may look, not switch: writing in a chat is done as the streamer's own accounts.
+        if (own.definition.owner_subject !== req.caller.subject) return notFound(req, res, 'destination');
+        const p = own.dest.platform;
+        const change = {};
+        if (READS.includes(p)) change.chat_read = req.body.chat_read === '1';
+        if (WRITES.includes(p)) change.chat_write = req.body.chat_write === '1';
+        await store.outputs.updateDestination(own.dest.id, change);
+        res.redirect(303, `/streams/${own.definition.id}#chat`);
     });
 
     post('/destinations/:id/delete', async (req, res) => {

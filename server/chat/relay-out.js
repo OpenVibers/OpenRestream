@@ -162,6 +162,45 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         }
     }
 
+    /**
+     * An app's own line (POST /api/v1/streams/:id/chat) in each writable chat of the stream, now or not at all:
+     * { text, as: 'streamer' | a name, to: [platform] } -> [{ platform, destination_id, sent: true, id } | { …, sent: false, why }].
+     * It shares each platform's limit with the relayed lines, is never queued (the app asked now), and its copy coming
+     * back is an echo like theirs.
+     */
+    async function say({ stream_id: streamId, text, as, to = null }) {
+        const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && (!to || to.includes(d.target.platform)));
+        return await Promise.all(list.map((d) => sayOne(d, oneLine(text), as)));
+    }
+
+    async function sayOne(d, body, as) {
+        const place = placeName(d.target.platform);
+        const base = { platform: d.target.platform, destination_id: d.target.destination_id };
+        const held = (why) => ({ ...base, sent: false, why });
+        const writer = writers[d.target.platform];
+        const account = await accounts.forDestination(d.target);
+        if (!account) return held(`Not connected: sign in to ${place} from Go live to let OpenVibe write in that chat.`);
+        const { lines: limit, perMs } = writer.limits(account);
+        const t = now();
+        d.sent = d.sent.filter((x) => t - x < perMs);
+        if (d.sent.length >= limit) return held(`${place} is busy: too many lines in the last ${perMs / 1000} s. Try again in ${Math.ceil((perMs - (t - d.sent[0])) / 1000)} s.`);
+        const text = cut(as === 'streamer' ? body : `${oneLine(as).slice(0, NAME_MAX)}: ${body}`, writer.max);
+        d.sent.push(t);
+        d.echoes.push({ text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t });
+        let res;
+        try {
+            res = await writer.write(d.target, text, account);
+        } catch (err) {
+            const why = String((err && err.message) || 'The line was not written.').slice(0, 300);
+            setError(d, why);
+            return held(why);
+        }
+        d.error = null;
+        d.written++;
+        if (res && res.id) d.ids.set(String(res.id), now());
+        return { ...base, sent: true, id: res && res.id ? String(res.id) : null };
+    }
+
     function removeCopy(d, id) {
         const writer = writers[d.target.platform];
         if (!writer.remove) return;
@@ -206,6 +245,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     return {
         sync,
         offer,
+        say,
         deleted,
         isEcho,
         pumpAll: () => { for (const d of dests.values()) pump(d); },

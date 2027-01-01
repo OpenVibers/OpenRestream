@@ -21,6 +21,18 @@
 const { KINDS } = require('./store/workers');
 const { assertNotDrill } = require('./config');
 
+// With the relay out off, whatever the API queued anyway is passed on to nothing (and an app is told no chat took it).
+const NO_OUT = { offer: () => 0, deleted: () => {}, say: async () => [] };
+
+/** Each destination's chat as the stream page shows it: reading and writing, counts and the last error, never a line. */
+function chatStatus(chat) {
+    const byDest = new Map();
+    const entry = (s) => byDest.get(s.destination_id) || byDest.set(s.destination_id, { destination_id: s.destination_id, stream_id: s.stream_id, platform: s.platform, read: null, write: null }).get(s.destination_id);
+    for (const s of chat.status()) entry(s).read = { state: s.state, error: s.error, last_error: s.last_error, lines_a_minute: s.lines_this_minute, held_back: s.held_back };
+    for (const s of chat.out ? chat.out.status() : []) entry(s).write = { state: s.state, error: s.error, last_error: s.last_error, waiting: s.waiting, written: s.written, gathered: s.gathered, dropped: s.dropped };
+    return [...byDest.values()];
+}
+
 function createCoordinator({ rt, media, lineage = null, chat = null, log = console, holder = `coordinator:${process.pid}` }) {
     const { db, store, config, clock } = rt;
     assertNotDrill(config, 'The session coordinator');
@@ -107,6 +119,12 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 const out = await syncTick();
                 if (chat) chat.sync(await store.outputs.chatTargets());
                 if (chat && chat.out) chat.out.sync(await store.outputs.chatWriteTargets());
+                // What the API queued (Chat's cleared lines and deletions, an app's lines) goes to the writers now that
+                // they know this tick's destinations; the page's status comes back the same way (server/chat/queue.js).
+                if (chat && chat.queue) {
+                    await chat.queue.pass(chat.out || NO_OUT);
+                    await chat.queue.writeStatus(chatStatus(chat));
+                }
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;

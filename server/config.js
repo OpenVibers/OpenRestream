@@ -219,6 +219,8 @@ function load(env = process.env) {
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+            // How often GET /api/v1/streams/:id/chat looks for new lines of the relay (the outbox it wrote them to).
+            feedPollMs: int(env.OPENRE_CHAT_FEED_POLL_MS, 1000),
         },
 
         // ── Recording requests (OpenVibe.Media) ─────────────────

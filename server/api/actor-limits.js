@@ -25,6 +25,8 @@ const ROUTES = [
     // A test opens a connection to someone else's server.
     ['openre.destination.test', /^POST$/, /^\/destinations\/[^/]+\/test$/, { minute: 10, hour: 100 }],
     ['openre.stream.create', /^POST$/, /^\/streams\/?$/, { minute: 10, hour: 100 }],
+    // A line in every chat of the stream, as the streamer's accounts there.
+    ['openre.chat.say', /^POST$/, /^\/streams\/[^/]+\/chat$/, { minute: 20, hour: 600 }],
 ];
 
 function createOpenReActorLimits({ env = process.env, registry = null, now, valkey = null } = {}) {
