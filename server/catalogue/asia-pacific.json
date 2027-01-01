@@ -1,0 +1,704 @@
+{
+ "group": "asia-pacific",
+ "title": "Asia and the Pacific",
+ "platforms": [
+  {
+   "id": "bilibili",
+   "name": "Bilibili",
+   "aka": [
+    "Bilibili Live",
+    "哔哩哔哩",
+    "B站",
+    "bilibili直播"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmp://live-push.bilivideo.com/live-bvc/"
+    },
+    {
+     "region": "Outside mainland China",
+     "area": "as",
+     "url": "rtmp://bdy.live-push.bilivideo.com/live-bvc/"
+    },
+    {
+     "region": "Outside mainland China (backup)",
+     "area": "as",
+     "url": "rtmp://txy.live-push.bilivideo.com/live-bvc/"
+    },
+    {
+     "region": "Mainland China (backup)",
+     "area": "as",
+     "url": "rtmp://txy2.live-push.bilivideo.com/live-bvc/"
+    }
+   ],
+   "key_page": "https://link.bilibili.com/p/center/index#/my-room/start-live",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Signed streamers stream only on Bilibili."
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://link.bilibili.com/p/help/index?id=4#/tools-tutorial",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "huya",
+   "name": "Huya",
+   "aka": [
+    "虎牙",
+    "虎牙直播"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.huya.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Needs a Huya account with real-name check; the address and key are in the streaming settings. Signed streamers stream only on Huya."
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.huya.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "douyu",
+   "name": "Douyu",
+   "aka": [
+    "斗鱼",
+    "斗鱼直播"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://mp.douyu.com/live/main",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Needs a Douyu account with real-name check; the address and key are in the streaming settings. Signed streamers stream only on Douyu."
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.douyu.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "douyin",
+   "name": "Douyin",
+   "aka": [
+    "抖音",
+    "抖音直播"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.douyin.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Outside-software streaming has to be granted to the account first; the address comes with the key."
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.douyin.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "kuaishou",
+   "name": "Kuaishou",
+   "aka": [
+    "Kuaishou Live",
+    "快手",
+    "快手直播"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://open-push.voip.yximgs.com/gifshow/"
+    },
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmp://tx.push.yximgs.com/live/"
+    }
+   ],
+   "key_page": "https://studio.kuaishou.com/live/list",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": ""
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://studio.kuaishou.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "wechat-channels",
+   "name": "WeChat Channels",
+   "aka": [
+    "视频号",
+    "微信视频号",
+    "Weixin Channels",
+    "WeChat"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://channels.weixin.qq.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "In the Channels assistant: Live, then the streaming address and key."
+   },
+   "languages": [
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://channels.weixin.qq.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "soop",
+   "name": "SOOP",
+   "aka": [
+    "AfreecaTV",
+    "Afreeca",
+    "숲",
+    "아프리카TV",
+    "SOOP Live"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide (SOOP)",
+     "area": "auto",
+     "url": "rtmp://stream.soop.live/app/"
+    },
+    {
+     "region": "Korea (SOOP Korea)",
+     "area": "as",
+     "url": "rtmp://rtmpmanager-freecat.afreeca.tv/app"
+    }
+   ],
+   "key_page": "https://www.sooplive.com/",
+   "limits": {
+    "bitrate_kbps": 8000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Partner streamers may be held to SOOP alone."
+   },
+   "languages": [
+    "ko",
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://www.sooplive.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "chzzk",
+   "name": "CHZZK",
+   "aka": [
+    "치지직",
+    "Chzzk",
+    "Naver",
+    "Naver TV"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Korea",
+     "area": "as",
+     "url": "rtmp://global-rtmp.lip2.navercorp.com:8080/relay"
+    }
+   ],
+   "key_page": "https://studio.chzzk.naver.com/setting",
+   "limits": {
+    "bitrate_kbps": 8000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "A key frame every second."
+   },
+   "languages": [
+    "ko"
+   ],
+   "adult": false,
+   "docs": "https://chzzk.naver.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "pandatv",
+   "name": "PandaTV",
+   "aka": [
+    "팬더티비",
+    "PandaLive"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Korea",
+     "area": "as",
+     "url": "rtmp://rtmp.pandalive.co.kr/app"
+    }
+   ],
+   "key_page": "https://www.pandalive.co.kr/",
+   "limits": {
+    "bitrate_kbps": 7500,
+    "resolution": "1920x1080",
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ko"
+   ],
+   "adult": false,
+   "docs": "https://www.pandalive.co.kr/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "spoon",
+   "name": "Spoon",
+   "aka": [
+    "스푼",
+    "Spoon Radio",
+    "スプーン"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps",
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Korea",
+     "area": "as",
+     "url": "rtmps://kr-rtmps.spooncast.net/live"
+    },
+    {
+     "region": "Korea, plain",
+     "area": "as",
+     "url": "rtmp://kr-rtmp.spooncast.net/live"
+    },
+    {
+     "region": "Japan",
+     "area": "as",
+     "url": "rtmps://jp-rtmps.spooncast.net/live"
+    },
+    {
+     "region": "Japan, plain",
+     "area": "as",
+     "url": "rtmp://jp-rtmp.spooncast.net/live"
+    }
+   ],
+   "key_page": "https://www.spooncast.net/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Audio live: Spoon plays the sound, at up to 96 kbps."
+   },
+   "languages": [
+    "ko",
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://www.spooncast.net/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "niconico",
+   "name": "niconico",
+   "aka": [
+    "ニコニコ生放送",
+    "ニコ生",
+    "Nico Nico",
+    "nicovideo"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Japan",
+     "area": "as",
+     "url": "rtmp://liveorigin.dlive.nicovideo.jp/live/input"
+    }
+   ],
+   "key_page": "https://live.nicovideo.jp/create",
+   "limits": {
+    "bitrate_kbps": 5808,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://qa.nicovideo.jp/faq/show/701",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "twitcasting",
+   "name": "TwitCasting",
+   "aka": [
+    "ツイキャス",
+    "Twitcas"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp",
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://twitcasting.tv/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "The server address is on the same page as the key."
+   },
+   "languages": [
+    "ja",
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://twitcasting.tv/helpcenter.php",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "openrec",
+   "name": "OPENREC",
+   "aka": [
+    "OPENREC.tv",
+    "オープンレック"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.openrec.tv/studio",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "The server address is on the same page as the key."
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://www.openrec.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "showroom",
+   "name": "SHOWROOM",
+   "aka": [
+    "ショールーム",
+    "Showroom Live"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.showroom-live.com/",
+   "limits": {
+    "bitrate_kbps": 1500,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "In your room's streaming settings choose OBS: the address and key are there."
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://www.showroom-live.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "fc2-live",
+   "name": "FC2 Live",
+   "aka": [
+    "FC2ライブ",
+    "FC2"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://live.fc2.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Choose an outside encoder when you start: the address and key are shown."
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://live.fc2.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "whowatch",
+   "name": "Whowatch",
+   "aka": [
+    "ふわっち",
+    "whowatch.tv"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps",
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmps://ingest.global-contribute.live-video.net:443/app"
+    },
+    {
+     "region": "Worldwide, plain",
+     "area": "auto",
+     "url": "rtmp://ingest.global-contribute.live-video.net/app"
+    }
+   ],
+   "key_page": "https://whowatch.tv/publish",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://whowatch.tv/help/encoder",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "sheeta",
+   "name": "sheeta",
+   "aka": [
+    "シータ"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Japan",
+     "area": "as",
+     "url": "rtmp://lsm.sheeta.com:1935/lsm"
+    }
+   ],
+   "key_page": "https://partner-support.sheeta.com/hc/ja",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Fan-club sites built on sheeta."
+   },
+   "languages": [
+    "ja"
+   ],
+   "adult": false,
+   "docs": "https://partner-support.sheeta.com/hc/ja/articles/4404573942425",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "mylive",
+   "name": "MyLive",
+   "aka": [
+    "mylive.in.th"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Thailand",
+     "area": "as",
+     "url": "rtmp://stream.mylive.in.th/live"
+    }
+   ],
+   "key_page": "https://mylive.in.th/",
+   "limits": {
+    "bitrate_kbps": 7000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "th"
+   ],
+   "adult": false,
+   "docs": "https://mylive.in.th/",
+   "checked": "2026-12-31"
+  }
+ ]
+}

@@ -9,6 +9,10 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
 
 - **API/UI:** `server/index.js` (`openre-api`, port `4500`), `server/app.js`, `server/api/v1.js`,
   `server/api/actor-limits.js`; pages under `server/ui/`; `server/registry/` (resource index/control).
+- **Catalogue:** every place a destination can be, as data: `server/catalogue/<region or kind>.json`, read by
+  `server/catalogue.js` (search, nearest server, the count) and offered by the destination form's picker; a place that
+  is not Twitch, YouTube or Kick saves as `custom` with its server. `test/catalogue.test.js` keeps each entry complete
+  and each address public; `node scripts/check-ingest.js` (by hand, from the server, not in CI) says one hello to each.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event

@@ -35,4 +35,16 @@ function markSvg(p) {
     if (!m) return `<svg viewBox="0 0 120 40" aria-hidden="true" focusable="false"><text x="60" y="30" text-anchor="middle" font-family="system-ui,sans-serif" font-size="30" font-weight="900" letter-spacing="-1" fill="currentColor">KICK</text></svg>`;
     return `<svg viewBox="0 0 ${m.w} 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="${m.d}"/></svg>`;
 }
-module.exports = { PLATFORMS, MARKS, markSvg, markStyle };
+// A catalogue entry's mark (server/catalogue): the site's own drawing above, else the shared brand logos
+// (openvibe-shared/brands), else the first letter of its name, in its colour where the logo set knows it.
+const brands = require('openvibe-shared/brands');
+const BRAND_OF = { 'cloudflare-stream': 'cloudflare', 'instagram': 'instagram', 'telegram': 'telegram', 'vimeo': 'vimeo' };
+function catalogueMark(entry) {
+    const own = PLATFORMS.find((p) => p.id === entry.id);
+    if (own) return { svg: markSvg(own), style: markStyle(own) };
+    const b = brands.get(BRAND_OF[entry.id]);
+    if (b) return { svg: brands.svg(BRAND_OF[entry.id]).replace('<svg ', '<svg focusable="false" '), style: `--c:${b.hex};--k:60%;--kl:60%` };
+    const letter = String(entry.name).replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?';
+    return { svg: `<svg class="ore-letter" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><text x="12" y="18" text-anchor="middle" font-size="17" font-weight="800">${letter.replace(/[&<>]/g, '')}</text></svg>`, style: '' };
+}
+module.exports = { PLATFORMS, MARKS, markSvg, markStyle, catalogueMark };
