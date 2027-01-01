@@ -264,7 +264,9 @@ function load(env = process.env) {
         // ── Everybody plays (server/polls.js) ───────────────────
         // Off until Live's Go live panel has its switch: a streamer's poll counted from every chat the relay reads
         // (OPENRE_CHAT_RELAY) and from OpenVibe's button.
-        polls: { enabled: bool(env.OPENRE_POLLS, false) },
+        // anons: at most this many anons (people on OpenVibe without an account) counted a poll, so one caller cannot
+        // fill the table; over it a new anon's vote is refused with 429.
+        polls: { enabled: bool(env.OPENRE_POLLS, false), anons: Math.max(0, int(env.OPENRE_POLL_ANONS, 2000)) },
 
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's

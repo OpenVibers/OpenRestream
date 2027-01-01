@@ -7,11 +7,16 @@
  * known on two platforms is one vote; a new vote replaces their old one until the end. At the end the counts are kept
  * and who voted is deleted. Lines are never logged.
  *
+ * An anon on OpenVibe (no account) counts too: a service that votes for people names them "anon:<opaque>". Their row's
+ * voter is "~anon:" + a hash of it, a key no chat voter ("<platform>:<id>") or person (usr_…) can be; at most
+ * OPENRE_POLL_ANONS of them a poll. The poll says how many of its total are anons (`anons`), never which.
+ *
  * Events (source openre, visibility internal):
  *   openre.poll.started   a poll opened                        subject poll
  *   openre.poll.result    a poll ended, with the final counts   subject poll
  * The live counts go over GET /api/v1/polls/:id/live (server/api/polls.js).
  */
+const crypto = require('crypto');
 const { TYPES } = require('./events');
 const { newId } = require('./ids');
 const { StoreError } = require('./store/definitions');
@@ -22,6 +27,11 @@ const LABEL_MAX = 40;
 const QUESTION_MAX = 200;
 const SECONDS_MIN = 10;
 const SECONDS_MAX = 3600;
+const ANON_KEY = '~anon:';
+const ANONS_MAX = 2000;
+
+/** The row key of an anon's opaque id: hashed, so the id Live gave is not kept even while the poll runs. */
+const anonKey = (opaque) => ANON_KEY + crypto.createHash('sha256').update(String(opaque)).digest('base64url');
 
 const norm = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -51,7 +61,7 @@ function checkPoll(body) {
     return { question, options, seconds };
 }
 
-function createPolls({ db, events, clock = { now: () => Date.now() } }) {
+function createPolls({ db, events, clock = { now: () => Date.now() }, anonsMax = ANONS_MAX }) {
     const now = () => clock.now();
     const q = {
         insert: db.prepare(`INSERT INTO polls (id, stream_id, question, options, created_by, created_at, ends_at)
@@ -67,7 +77,14 @@ function createPolls({ db, events, clock = { now: () => Date.now() } }) {
                 AND state = 'connected' LIMIT 1), @voter), @choice, @platform, @now
             WHERE EXISTS (SELECT 1 FROM polls WHERE id = @poll AND state = 'open' AND ends_at > @now)
             ON CONFLICT (poll_id, voter) DO UPDATE SET choice = excluded.choice, platform = excluded.platform, at = excluded.at`),
-        tally: db.prepare('SELECT choice, platform, count(*) AS n FROM poll_votes WHERE poll_id = ? GROUP BY choice, platform'),
+        // An anon's vote: never mapped to an account; room checked in the same transaction (at most anonsMax a poll).
+        anonVote: db.prepare(`INSERT INTO poll_votes (poll_id, voter, choice, platform, at) VALUES (@poll, @voter, @choice, 'openvibe', @now)
+            ON CONFLICT (poll_id, voter) DO UPDATE SET choice = excluded.choice, at = excluded.at`),
+        isOpen: db.prepare("SELECT 1 AS ok FROM polls WHERE id = ? AND state = 'open' AND ends_at > ?"),
+        hasVoted: db.prepare('SELECT 1 AS ok FROM poll_votes WHERE poll_id = ? AND voter = ?'),
+        anons: db.prepare(`SELECT count(*) AS n FROM poll_votes WHERE poll_id = ? AND voter LIKE '${ANON_KEY}%'`),
+        tally: db.prepare(`SELECT choice, platform, CASE WHEN voter LIKE '${ANON_KEY}%' THEN 1 ELSE 0 END AS anon, count(*) AS n
+            FROM poll_votes WHERE poll_id = ? GROUP BY choice, platform, anon`),
         end: db.prepare("UPDATE polls SET state = 'ended', ended_at = ?, result = ? WHERE id = ? AND state = 'open'"),
         forget: db.prepare('DELETE FROM poll_votes WHERE poll_id = ?'),
     };
@@ -75,12 +92,14 @@ function createPolls({ db, events, clock = { now: () => Date.now() } }) {
     const counted = (rows, options) => {
         const votes = options.map(() => 0);
         const byPlatform = {};
+        let anons = 0;
         for (const r of rows) {
             if (votes[r.choice] === undefined) continue;
             votes[r.choice] += Number(r.n);
             byPlatform[r.platform] = (byPlatform[r.platform] || 0) + Number(r.n);
+            if (Number(r.anon)) anons += Number(r.n);
         }
-        return { votes, by_platform: byPlatform, total: votes.reduce((a, b) => a + b, 0) };
+        return { votes, by_platform: byPlatform, total: votes.reduce((a, b) => a + b, 0), anons };
     };
 
     /** The poll with its counts: live while it runs, kept ones after. */
@@ -92,14 +111,15 @@ function createPolls({ db, events, clock = { now: () => Date.now() } }) {
         return {
             id: p.id, stream_id: p.stream_id, question: p.question, state: open ? 'open' : 'ended',
             options: options.map((label, i) => ({ n: i + 1, label, votes: c.votes[i] })),
-            total: c.total, by_platform: c.by_platform,
+            total: c.total, anons: c.anons || 0, by_platform: c.by_platform,
             ends_at: new Date(Number(p.ends_at)).toISOString(), ended_at: p.ended_at ? new Date(Number(p.ended_at)).toISOString() : null,
         };
     }
 
+    // The events' schema (openvibe-contracts) has no `anons` yet: it stays on the poll, out of the payload.
     const envelope = (type, v, priority) => ({
         event_type: type, actor: { type: 'service', id: 'openre' }, subject: { type: 'poll', id: v.id },
-        visibility: 'internal', priority, payload: (({ id, ...rest }) => ({ poll_id: id, ...rest }))(v),
+        visibility: 'internal', priority, payload: (({ id, anons, ...rest }) => ({ poll_id: id, ...rest }))(v),
     });
 
     /** Ends a running poll now: the counts are kept, who voted is deleted, openre.poll.result goes out. */
@@ -144,6 +164,19 @@ function createPolls({ db, events, clock = { now: () => Date.now() } }) {
         vote: async (id, { platform, account, choice }) => (await q.vote.run({
             poll: id, platform, account, voter: platform === 'openvibe' ? account : `${platform}:${account}`, choice, now: now(),
         })).changes > 0,
+        /**
+         * An anon on OpenVibe votes (opaque: what follows "anon:"): true when counted, false when the poll has ended;
+         * a StoreError 429 when the poll already counts anonsMax anons and this one is new.
+         */
+        anonVote: async (id, { opaque, choice }) => await db.tx(async () => {
+            const voter = anonKey(opaque);
+            if (!(await q.isOpen.get(id, now()))) return false;
+            if (!(await q.hasVoted.get(id, voter)) && Number((await q.anons.get(id)).n) >= anonsMax) {
+                throw new StoreError(429, 'openre.poll_anons_full', `This poll counts at most ${anonsMax} votes from people without an account. Sign in to vote.`);
+            }
+            await q.anonVote.run({ poll: id, voter, choice, now: now() });
+            return true;
+        }),
     };
 }
 
