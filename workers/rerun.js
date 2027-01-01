@@ -84,7 +84,8 @@ function rerunArgs({ url, recordedAt, timeZone = 'UTC' }) {
  */
 function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', media, config, log = console, spawnImpl, params = () => ({}), onEnd = () => {},
     recheckMs = RECHECK_MS }) {
-    let now = null; // { recording, url, withdrawn }: what plays, until the live picture took over
+    let now = null; // { recording, url, withdrawn }: what plays now; null between two, once the live picture took over, or at the end
+    let cursor = null; // the recording id played last: the next is asked for after it
     let ended = false;
     let live = false; // the streamer's picture took over: no recording plays in this session again
     let failed = 0;
@@ -92,12 +93,18 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
     const relay = createHoldRelay({
         sessionId, rawUrl, config, log, params, ...(spawnImpl ? { spawnImpl } : {}),
         cardNice: 19,
-        cardArgsOf: (p) => (now ? rerunArgs({ url: now.url, recordedAt: now.recording.live_at, timeZone }) : cardArgs(p)),
+        // After the live picture took over, a lost source gets the ordinary card; before, only a recording: none while
+        // the next is asked of Media (a source lost then never brings back the one that just ended).
+        cardArgsOf: (p) => (live ? cardArgs(p) : now ? rerunArgs({ url: now.url, recordedAt: now.recording.live_at, timeZone }) : null),
         onCardEnd: (code) => {
-            if (!now || ended || live) return;
-            if (now.withdrawn) return void next().catch((err) => end(`Media could not be asked: ${err.message}`)); // stopped by us
-            failed = code === 0 ? 0 : failed + 1; // 0: the file played to its end
-            if (failed >= recordings.length) return end('None of the chosen recordings could be played.');
+            const p = now;
+            if (!p || ended || live) return;
+            now = null; // it is over: a late answer about it changes nothing
+            clearTimeout(timer);
+            if (!p.withdrawn) { // one we stopped goes straight on to the next; else 0: the file played to its end
+                failed = code === 0 ? 0 : failed + 1;
+                if (failed >= recordings.length) return end('None of the chosen recordings could be played.');
+            }
             next().catch((err) => end(`Media could not be asked: ${err.message}`));
         },
         onBack: () => {
@@ -109,18 +116,26 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
     });
 
     function end(why) {
-        if (ended) return;
+        if (ended || live) return;
         ended = true;
+        now = null;
         clearTimeout(timer);
         log.log(`[rerun] ${sessionId}: ends (${why})`);
         onEnd(why);
     }
 
     async function next() {
-        const p = await pick({ media, recordings, after: now && now.recording.id });
+        let p;
+        try {
+            p = await pick({ media, recordings, after: cursor });
+        } catch (err) {
+            if (ended || live) return { why: ended ? 'ended' : 'The streamer is live.' }; // a late error: the session moved on
+            throw err;
+        }
         if (ended || live) return { why: ended ? 'ended' : 'The streamer is live.' };
         if (!p.url) { end(p.why); return { why: p.why }; }
         now = p;
+        cursor = p.recording.id;
         relay.play();
         log.log(`[rerun] ${sessionId}: plays ${p.recording.id}`);
         watch(p);
@@ -150,7 +165,7 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         start: next,
         relay,
         playing: () => (now ? now.recording.id : null),
-        stop() { ended = true; clearTimeout(timer); relay.close(); },
+        stop() { ended = true; now = null; clearTimeout(timer); relay.close(); },
     };
 }
 

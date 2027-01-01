@@ -91,9 +91,9 @@ function cardArgs(params) {
  * once. card: false keeps readers waiting for the source with no card; cardFirst: false shows no card for a source that
  * never sent (Live's one feed, which ends such a source itself).
  * Always on (workers/rerun.js) plays a recording as the card: cardArgsOf(params) is its encoder's arguments (the card's
- * own by default), cardNice its priority (19: after every live stream), onCardEnd(exit code) when it ends by itself (0: the
- * file is over), play() starts it with no source at all, and endCard() stops it early (onCardEnd follows). The hand-over
- * to a live source is the card's: at its first keyframe.
+ * own by default; null: no card now, the readers wait, as between two recordings), cardNice its priority (19: after every
+ * live stream), onCardEnd(exit code) when it ends by itself (0: the file is over), play() starts it with no source at all,
+ * and endCard() stops it early (onCardEnd follows). The hand-over to a live source is the card's: at its first keyframe.
  */
 function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, card = true, cardFirst = true, onLost = () => {}, onBack = () => {},
     cardArgsOf = cardArgs, cardNice = 0, onCardEnd = () => {} }) {
@@ -155,9 +155,11 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         if (closed) return;
         if (feeds.source) feeds.source.stalled = true;
         if (feeds.card || !card || (!sourceAt && !cardFirst)) return;
+        const args = cardArgsOf(params() || {});
+        if (!args) return void log.log(`[hold] ${sessionId}: source stopped (${why}); no card now`);
         log.log(`[hold] ${sessionId}: source stopped (${why}); starting the card`);
         onLost();
-        const proc = spawnImpl(config.outputs.ffmpegPath, cardArgsOf(params() || {}), { stdio: ['ignore', 'pipe', 'pipe'] });
+        const proc = spawnImpl(config.outputs.ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
         if (cardNice && proc.pid) { try { os.setPriority(proc.pid, cardNice); } catch { /* gone already, or not allowed: it runs as it is */ } }
         const feed = { heads: {}, proc };
         feeds.card = feed;

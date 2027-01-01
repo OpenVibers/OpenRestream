@@ -241,6 +241,169 @@ t('a recording deleted between Media\'s two answers is passed over, not the end 
     await assert.rejects(pick({ media: client, recordings: [rec('rec_a', '1', '2026-12-20')] }), /Media 503/, 'an error is still no answer');
 });
 
+/** Hold Media's answers to getVod where `when(id, nth ask of it)` says so: each held one is answered by ok() or fail(status). */
+function holdVods(client, when) {
+    const held = [];
+    const counts = {};
+    const getVod = client.getVod;
+    client.getVod = async (id) => {
+        counts[id] = (counts[id] || 0) + 1;
+        if (!when(id, counts[id])) return await getVod(id);
+        return await new Promise((resolve, reject) => held.push({
+            id, ok: () => resolve(getVod(id)), fail: (status = 500) => reject(Object.assign(new Error(`Media ${status}`), { status })),
+        }));
+    };
+    return held;
+}
+/** Every answer already given has been acted on (all of it is promise callbacks, drained before the next turn). */
+const settle = () => new Promise((r) => setImmediate(r));
+/** A streamer's source on loopback: the FLV header and `tags`, then it ends (or stays open). */
+function flvSource(tags, { endAfter = false } = {}) {
+    return new Promise((resolve) => {
+        const s = http.createServer((req, res) => {
+            res.write(Buffer.from([0x46, 0x4c, 0x56, 0x01, 0x05, 0, 0, 0, 9, 0, 0, 0, 0]));
+            for (const tag of tags) res.write(tag);
+            if (endAfter) res.end();
+        });
+        s.listen(0, '127.0.0.1', () => resolve(s));
+    });
+}
+const VIDEO_HEAD = flvTag(9, 0, Buffer.from([0x17, 0, 0, 0, 0, 1, 2, 3]));
+const KEYFRAME = flvTag(9, 0, Buffer.from([0x17, 1, 0, 0, 0, 9, 9, 9]));
+const closeServer = (s) => { s.closeAllConnections?.(); s.close(); };
+
+t('late-error: Media failing for the next recording after the live picture took over ends nothing; before it, the session ends once', async () => {
+    for (const takeover of [true, false]) {
+        const { client } = fakeMedia({ 1: READY, 2: READY });
+        const held = holdVods(client, (id) => id === '2');
+        const { spawned, spawnImpl } = fakeSpawn();
+        const source = await flvSource([VIDEO_HEAD, KEYFRAME]);
+        const ended = [];
+        const player = createRerunPlayer({
+            sessionId: 'ses_LATE_ERROR', rawUrl: `http://127.0.0.1:${source.address().port}/raw`, media: client, spawnImpl,
+            recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], config: load({ OPENRE_HOLD_STALL_MS: '60000' }), log: silent,
+            onEnd: (why) => ended.push(why),
+        });
+        try {
+            assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+            spawned[0].emit('close', 0); // A is over: B is asked of Media, which is slow
+            await waitFor(() => held.length === 1, { what: 'Media asked for B' });
+            if (takeover) {
+                player.relay.attach();
+                await waitFor(() => player.relay.state() === 'source', { what: 'the live picture' });
+            }
+            held[0].fail(500);
+            if (takeover) {
+                await settle();
+                assert.deepStrictEqual(ended, [], 'the live picture plays: a late error for B ends nothing');
+                assert.strictEqual(player.relay.state(), 'source');
+            } else {
+                await waitFor(() => ended.length, { what: 'the end' });
+                await settle();
+                assert.deepStrictEqual(ended, ['Media could not be asked: Media 500'], 'ended once');
+            }
+            assert.strictEqual(spawned.length, 1, 'nothing else played');
+        } finally { player.stop(); closeServer(source); }
+    }
+});
+
+t('failed-attach-between-files: a source lost before its first keyframe while the next is asked for replays nothing; the next plays once', async () => {
+    for (const keyframe of [false, true]) {
+        const { client } = fakeMedia({ 1: READY, 2: READY });
+        const held = holdVods(client, (id) => id === '2');
+        const { spawned, spawnImpl } = fakeSpawn();
+        const source = await flvSource(keyframe ? [VIDEO_HEAD, KEYFRAME] : [VIDEO_HEAD], { endAfter: !keyframe });
+        const ended = [];
+        const player = createRerunPlayer({
+            sessionId: 'ses_ATTACH_BETWEEN', rawUrl: `http://127.0.0.1:${source.address().port}/raw`, media: client, spawnImpl,
+            recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], config: load({ OPENRE_HOLD_STALL_MS: '60000' }), log: silent,
+            onEnd: (why) => ended.push(why),
+        });
+        try {
+            assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+            spawned[0].emit('close', 0); // A is over: B is asked of Media
+            await waitFor(() => held.length === 1, { what: 'Media asked for B' });
+            player.relay.attach();
+            if (keyframe) await waitFor(() => player.relay.state() === 'source', { what: 'the live picture' });
+            else await waitFor(() => !player.relay.reading(), { what: 'the source gone before its first keyframe' });
+            assert.strictEqual(spawned.length, 1, 'A is not played again');
+            held[0].ok();
+            if (keyframe) {
+                await settle();
+                assert.strictEqual(spawned.length, 1, 'live only: B never plays over the streamer');
+                assert.strictEqual(player.playing(), null);
+                assert.strictEqual(player.relay.state(), 'source');
+            } else {
+                await waitFor(() => player.playing() === 'rec_b', { what: 'B' });
+                assert.strictEqual(spawned.length, 2, 'B started');
+                assert.match(spawned[1].args.join(' '), /\/v\/2/);
+                assert.strictEqual(player.relay.state(), 'card', 'B is the relay\'s card');
+            }
+            assert.deepStrictEqual(ended, []);
+        } finally { player.stop(); closeServer(source); }
+    }
+});
+
+t('playing-after-stop: what plays is null once the session stopped or ended', async () => {
+    const { client } = fakeMedia({ 1: READY });
+    const { spawned, spawnImpl } = fakeSpawn();
+    const player = createRerunPlayer({
+        sessionId: 'ses_STOPPED', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl,
+        recordings: [rec('rec_a', '1', '2026-12-20')], config: load({}), log: silent,
+    });
+    assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+    assert.strictEqual(player.playing(), 'rec_a', 'before the stop');
+    player.stop();
+    assert.strictEqual(player.playing(), null, 'after the stop');
+
+    const ended = [];
+    const broken = createRerunPlayer({
+        sessionId: 'ses_ENDED', rawUrl: 'http://127.0.0.1:9/raw', media: fakeMedia({ 1: READY }).client, spawnImpl,
+        recordings: [rec('rec_a', '1', '2026-12-20')], config: load({}), log: silent, onEnd: (why) => ended.push(why),
+    });
+    try {
+        assert.deepStrictEqual(await broken.start(), { playing: 'rec_a' });
+        spawned[spawned.length - 1].emit('close', 1); // it could not be played, and it was the only one
+        assert.deepStrictEqual(ended, ['None of the chosen recordings could be played.']);
+        assert.strictEqual(broken.playing(), null, 'after the end');
+    } finally { broken.stop(); }
+});
+
+t('late-recheck: Media failing for a recording that already ended does not end the session; the next plays', async () => {
+    for (const whilePlaying of [false, true]) {
+        const { client } = fakeMedia({ 1: READY, 2: READY });
+        const held = holdVods(client, (id, n) => (id === '1' && n === 2) || (id === '2' && n === 1)); // A's first recheck, B's lookup
+        const { spawned, spawnImpl } = fakeSpawn();
+        const ended = [];
+        const player = createRerunPlayer({
+            sessionId: 'ses_LATE_RECHECK', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, recheckMs: 10,
+            recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], config: load({}), log: silent,
+            onEnd: (why) => ended.push(why),
+        });
+        try {
+            assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+            await waitFor(() => held.length === 1, { what: 'A asked again while it plays' });
+            if (whilePlaying) {
+                held[0].fail(500);
+                await waitFor(() => ended.length && spawned[0].killed, { what: 'A stopped' });
+                await settle();
+                assert.deepStrictEqual(ended, ['Media could not be asked: Media 500'], 'ended once');
+                assert.strictEqual(spawned.length, 1);
+                continue;
+            }
+            spawned[0].emit('close', 0); // A played to its end: B is asked of Media
+            await waitFor(() => held.length === 2, { what: 'Media asked for B' });
+            held[0].fail(500); // the answer about A comes now
+            await settle();
+            held[1].ok();
+            await waitFor(() => player.playing() === 'rec_b', { what: 'B' });
+            assert.strictEqual(spawned.length, 2);
+            assert.match(spawned[1].args.join(' '), /\/v\/2/);
+            assert.deepStrictEqual(ended, [], 'no end: the stale answer was about A');
+        } finally { player.stop(); }
+    }
+});
+
 if (!hasFfmpeg()) {
     console.log('rerun: the player with ffmpeg skipped (no ffmpeg on PATH)');
     t.run();
