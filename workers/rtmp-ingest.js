@@ -94,7 +94,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     const runtime = createWorkerRuntime({
         rt, kind: 'rtmp-ingest', log, exit,
         hooks: {
-            onDrain: () => closePublic(),
+            // A draining generation takes no reconnect (its public listener closes), so it holds nothing: a held
+            // session ends now and its encoder's reconnect starts afresh on the new generation.
+            onDrain: async () => { closePublic(); for (const id of [...held.keys()]) await endHeld(id, 'source_lost'); },
             onDrainDeadline: async () => { await endAll('drain_deadline'); for (const id of [...held.keys()]) await endHeld(id, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
@@ -140,14 +142,16 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         if (r.error) return { error: r.error };
         if (config.hold.enabled) {
             // Back (same slot, another network, another app): a publisher of this worker that still hangs on the
-            // session leaves as a lost source, and the new one goes on in the same session.
+            // session with no media coming (the relay's stall) leaves as a lost source, and the new one goes on in the
+            // same session. One whose media still flows keeps its stream: the newcomer is refused duplicate_publisher
+            // below, as without the hold, so a second key holder (a leaked or grace key) cannot cut a live source off.
             const open = (await store.sessions.openFor(r.definition.id)).find(o => o.worker_id === runtime.me.id && relays.has(o.id));
-            if (open) for (const [id, p] of publishers) if (p.sessionId === open.id) await stopNms(id);
-            const h = open && held.get(open.id);
-            if (h) {
-                clearTimeout(h.timer);
-                held.delete(open.id);
-                return { sessionId: open.id, definitionId: r.definition.id, hint: r.key.hint, resumed: true };
+            if (open) {
+                const relay = relays.get(open.id).relay;
+                for (const [id, p] of publishers) if (p.sessionId === open.id && p.attached && relay.sourceAway()) stopNms(id);
+                // The hold is taken in prePublish, once the publish really starts: a reconnect that leaves before
+                // that leaves the session held, and of two at once only one gets it.
+                if (held.has(open.id)) return { sessionId: open.id, definitionId: r.definition.id, hint: r.key.hint, resumed: true };
             }
         }
         const a = await store.sessions.admit({ definition: r.definition, key: r.key, protocol: 'rtmp', worker: runtime.me });
@@ -163,8 +167,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             const streamPath = `/${session.appname}/${String(invokeMessage.streamName || '').split('?')[0]}`;
             admissionChain(admit(session, streamPath), async (adm) => {
                 if (!session.isStarting) {
-                    // The publisher left while it was being admitted: its session ends without going live.
-                    if (adm.sessionId) await store.sessions.finish(adm.sessionId, { reason: 'publisher_disconnected', actor: `worker:${runtime.me.id}` });
+                    // The publisher left while it was being admitted: its session ends without going live (a
+                    // resumed one stays held, as it was).
+                    if (adm.sessionId && !adm.resumed) await store.sessions.finish(adm.sessionId, { reason: 'publisher_disconnected', actor: `worker:${runtime.me.id}` });
                     return;
                 }
                 admissions.set(session.id, adm);
@@ -186,6 +191,13 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         admissions.delete(id);
         if (!adm) return reject('not admitted');
         if (adm.error) return reject(adm.error);
+        if (adm.resumed) {
+            // The hold ran out, the session was ended, or another reconnect took it while this one was admitted.
+            const h = held.get(adm.sessionId);
+            if (!h) return reject('hold over');
+            clearTimeout(h.timer);
+            held.delete(adm.sessionId);
+        }
         // Rename before node-media-server registers the publisher (it reads publishStreamPath
         // right after this synchronous event): from here on the stream is /live/<session id>.
         s.publishStreamPath = `/live/${adm.sessionId}`;
@@ -211,15 +223,23 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
                 relays.set(p.sessionId, r);
             }
             r.relay.attach();
+            p.attached = true;
         }
         startThumbnails(p);
     });
 
     /** A resumed publisher: the session is live already; only its source comes back. */
     async function resumed(p) {
-        const s = await store.sessions.get(p.sessionId);
-        if (!s || s.state !== 'live') return { ok: false, code: 'not_live' };
-        await store.sessions.setSourceLost(p.sessionId, false);
+        try {
+            const s = await store.sessions.get(p.sessionId);
+            if (!s || s.state !== 'live') return { ok: false, code: 'not_live' };
+            await store.sessions.setSourceLost(p.sessionId, false);
+        } catch (err) {
+            // Not read as back: without the relay on it the source would publish under the card. The publisher is
+            // closed (the session is held again) and the encoder's retry comes back.
+            log.error(`[rtmp] session ${p.sessionId} resume failed: ${err.message}`);
+            return { ok: false, code: 'store_error' };
+        }
         return { ok: true };
     }
 
@@ -234,8 +254,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const h = held.get(sessionId);
         if (!h) return false;
         clearTimeout(h.timer);
+        held.delete(sessionId); // before the write: a reconnect admitted meanwhile is refused in prePublish
         pendingEnds++;
-        try { await store.sessions.finish(sessionId, { reason, actor: `worker:${runtime.me.id}` }); } finally { held.delete(sessionId); pendingEnds--; }
+        try { await store.sessions.finish(sessionId, { reason, actor: `worker:${runtime.me.id}` }); } finally { pendingEnds--; }
         closeRelay(sessionId);
         log.log(`[rtmp] session ${sessionId} ended (${reason})`);
         if (runtime.draining) runtime.exitWhenIdle();
@@ -249,7 +270,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const proper = Boolean(nms(id) && nms(id).properEnd);
         if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
         publishers.delete(id);
-        if (!proper && !p.endReason && relays.has(p.sessionId)) {
+        if (!proper && !p.endReason && !runtime.draining && relays.has(p.sessionId)) {
             held.set(p.sessionId, { p, timer: setTimeout(() => endHeld(p.sessionId, 'source_lost').catch((err) => log.error(`[rtmp] hold end: ${err.stack || err}`)), config.hold.minutes * 60000) });
             log.log(`[rtmp] session ${p.sessionId}: source lost, held for ${config.hold.minutes} min`);
             await store.sessions.setSourceLost(p.sessionId, true);

@@ -179,7 +179,7 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         subs.clear();
     }
 
-    return { attach, subscribe, close, state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size };
+    return { attach, subscribe, close, sourceAway: () => Boolean(feeds.source && feeds.source.stalled), state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size };
 }
 
 module.exports = { createHoldRelay, flvParser, flvTag, cardArgs };
