@@ -165,3 +165,19 @@ t('our one map: other spellings find the category, best match first, with each p
     assert.deepStrictEqual(r.body.categories.map((c) => c.id), ['just-chatting', 'podcasts']);
     await api.close();
 });
+
+t('with ban once from main: one account holds both rights, each feature finds its own, connecting for one keeps the other', async () => {
+    assert.deepStrictEqual(PURPOSES, ['chat', 'video', 'moderate', 'channel']);
+    assert.deepStrictEqual(scopesFor('twitch', ['moderate', 'channel']), ['moderator:manage:banned_users', 'moderator:manage:chat_messages', 'channel:manage:broadcast']);
+    const both = ['user:write:chat', 'moderator:manage:banned_users', 'moderator:manage:chat_messages', 'channel:manage:broadcast'];
+    const { api } = await boot({ env: { ...ON, OPENRE_CHAT_MODERATION: 'on' }, twitch: both, kick: null });
+    assert.deepStrictEqual((await api.rt.store.accounts.get(OWNER, 'twitch')).can, ['chat', 'moderate', 'channel']);
+    assert.strictEqual((await api.rt.store.accounts.forChannel(OWNER, 'twitch')).account.broadcaster_id, '1234');
+    assert.strictEqual((await api.rt.store.accounts.forModeration(OWNER, 'twitch')).account.broadcaster_id, '1234');
+    // Asking for the channel right again asks for the moderate rights the account already has.
+    const start = await request(api.base, 'GET', '/accounts/twitch/connect?for=channel', { cookie: `ov_token=${userToken({ subjectId: OWNER })}` });
+    assert.strictEqual(start.status, 302);
+    const scope = new URL(start.headers.get('location')).searchParams.get('scope').split(' ');
+    for (const s of both.slice(1)) assert.ok(scope.includes(s), s);
+    await api.close();
+});

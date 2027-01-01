@@ -27,6 +27,8 @@ const ROUTES = [
     ['openre.stream.create', /^POST$/, /^\/streams\/?$/, { minute: 10, hour: 100 }],
     // Each change calls every connected platform's channel API as the streamer.
     ['openre.channel.info', /^PUT$/, /^\/streams\/[^/]+\/channel-info$/, { minute: 10, hour: 120 }],
+    // Each act calls every connected platform's moderation API as the streamer.
+    ['openre.chat.moderate', /^POST$/, /^\/streams\/[^/]+\/moderation$/, { minute: 30, hour: 600 }],
 ];
 
 function createOpenReActorLimits({ env = process.env, registry = null, now, valkey = null } = {}) {

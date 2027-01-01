@@ -7,7 +7,10 @@
  *   remove(owner, platform)                 forgets it here (and, best effort, at the platform)
  *   token(owner, platform)                  a working access token, renewed a minute before it ends, or null
  *   forDestination(target)                  what server/chat/writers.js writes as, for a destination of the
- *                                           owner's own channel with the chat right, or null
+ *                                           owner's own channel with the chat right, or null; with the moderate
+ *                                           right it may delete our copies too
+ *   forModeration(owner, platform)          server/chat/moderation.js: { account } to ban in the owner's own
+ *                                           channel, or { why: not_connected | no_right | connect_again | unavailable }
  *   forChannel(owner, platform)             server/channel/info.js: { account } to set the owner's own channel's
  *                                           title, category and tags, or { why: not_connected | no_right |
  *                                           connect_again | unavailable }
@@ -100,7 +103,21 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         // Checked again on the row the token came from: a connect in between may have been another account.
         const t = await token(d.owner_subject, target.platform);
         if (!t || !fits(t.row)) return null;
-        return { token: t.token, user_id: t.row.account_id, login: t.row.login, broadcaster_id: t.row.account_id, moderator: true, can_delete: false };
+        return { token: t.token, user_id: t.row.account_id, login: t.row.login, broadcaster_id: t.row.account_id, moderator: true,
+            can_delete: purposesOf(t.row.platform, t.row.scopes).includes('moderate') };
+    }
+
+    async function forModeration(owner, platform) {
+        const may = (r) => r && r.state === 'connected' && purposesOf(r.platform, r.scopes).includes('moderate');
+        const r = PROVIDERS[platform] ? await q.get.get(owner, platform) : null;
+        if (!r) return { why: 'not_connected' };
+        if (r.state !== 'connected') return { why: 'connect_again' };
+        if (!may(r)) return { why: 'no_right' };
+        const t = await token(owner, platform);
+        // Checked again on the row the token came from: a connect in between may have asked for less.
+        if (t && may(t.row)) return { account: { token: t.token, user_id: t.row.account_id, broadcaster_id: t.row.account_id, login: t.row.login } };
+        const later = await q.get.get(owner, platform);
+        return { why: !later || later.state !== 'connected' ? 'connect_again' : may(later) ? 'unavailable' : 'no_right' };
     }
 
     async function forChannel(owner, platform) {
@@ -133,7 +150,7 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
     }
 
     return {
-        connect, token, forDestination, forChannel, remove, bring,
+        connect, token, forDestination, forModeration, forChannel, remove, bring,
         list: async (owner) => (await q.list.all(owner)).map(view),
         get: async (owner, platform) => { const r = await q.get.get(owner, platform); return r ? view(r) : null; },
     };

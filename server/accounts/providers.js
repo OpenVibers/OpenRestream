@@ -3,6 +3,9 @@
  * Each platform's own sign-in (OAuth 2 authorization code), asking for the least it needs:
  *   chat   write in the person's own chat as them   Twitch user:write:chat      Kick chat:write
  *   video  read the stream key, to restream          Twitch channel:read:stream_key   Kick channel:read streamkey:read
+ *   moderate  ban, time out and delete lines in the person's own chat (server/chat/moderation.js), asked for only
+ *          when the streamer turns "Ban once" on      Twitch moderator:manage:banned_users moderator:manage:chat_messages
+ *                                                    Kick moderation:ban moderation:chat_message:manage
  *   channel  set the title, category and tags of the person's own channel (server/channel/info.js), asked for only
  *          when the streamer turns "One title everywhere" on   Twitch channel:manage:broadcast   Kick channel:write
  * Kick also needs user:read to say who signed in; Twitch answers that from /oauth2/validate with no right at all.
@@ -19,15 +22,15 @@ const PROVIDERS = {
     twitch: {
         name: 'Twitch', pkce: false, always: [],
         authorizeUrl: 'https://id.twitch.tv/oauth2/authorize', tokenUrl: 'https://id.twitch.tv/oauth2/token', revokeUrl: 'https://id.twitch.tv/oauth2/revoke',
-        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'], channel: ['channel:manage:broadcast'] },
+        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'], moderate: ['moderator:manage:banned_users', 'moderator:manage:chat_messages'], channel: ['channel:manage:broadcast'] },
     },
     kick: {
         name: 'Kick', pkce: true, always: ['user:read'],
         authorizeUrl: 'https://id.kick.com/oauth/authorize', tokenUrl: 'https://id.kick.com/oauth/token', revokeUrl: 'https://id.kick.com/oauth/revoke',
-        rights: { chat: ['chat:write'], video: ['channel:read', 'streamkey:read'], channel: ['channel:write'] },
+        rights: { chat: ['chat:write'], video: ['channel:read', 'streamkey:read'], moderate: ['moderation:ban', 'moderation:chat_message:manage'], channel: ['channel:write'] },
     },
 };
-const PURPOSES = ['chat', 'video', 'channel'];
+const PURPOSES = ['chat', 'video', 'moderate', 'channel'];
 
 const scopeList = (s) => (Array.isArray(s) ? s : String(s || '').split(/[\s,]+/)).filter(Boolean);
 /** What a set of scopes lets us do: ['chat', 'video'] where every scope of that purpose is there. */

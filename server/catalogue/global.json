@@ -114,6 +114,10 @@
     "simulcast": "allowed",
     "note": "Twitch's Simulcasting Guidelines let you stream elsewhere at the same time, if the Twitch stream is as good as the others."
    },
+   "reruns": {
+    "rule": "unstated",
+    "note": "Twitch's guidelines we read do not say how a rerun has to be marked, so reruns stay off there until they do."
+   },
    "languages": [
     "en",
     "es",
@@ -184,6 +188,10 @@
     ],
     "simulcast": "unstated",
     "note": "A new channel may wait 24 hours before its first live stream."
+   },
+   "reruns": {
+    "rule": "allowed",
+    "note": "YouTube takes recorded video in a live stream, as many round-the-clock channels do; it goes out marked as a rerun with its date."
    },
    "languages": [
     "en",
@@ -402,6 +410,10 @@
     ],
     "simulcast": "unstated",
     "note": "The server address is on the same page as the key."
+   },
+   "reruns": {
+    "rule": "unstated",
+    "note": "Kick's rules we read say nothing about reruns, so they stay off there until they do."
    },
    "languages": [
     "en",
