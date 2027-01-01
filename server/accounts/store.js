@@ -11,6 +11,9 @@
  *                                           right it may delete our copies too
  *   forModeration(owner, platform)          server/chat/moderation.js: { account } to ban in the owner's own
  *                                           channel, or { why: not_connected | no_right | connect_again | unavailable }
+ *   forChannel(owner, platform)             server/channel/info.js: { account } to set the owner's own channel's
+ *                                           title, category and tags, or { why: not_connected | no_right |
+ *                                           connect_again | unavailable }
  *   bring(owner, platform, fields)          scripts/accounts-from-live.js: never over an account connected here
  *
  * Renewing: one at a time an account in this process; the new tokens are written only while the generation is the
@@ -117,6 +120,19 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         return { why: !later || later.state !== 'connected' ? 'connect_again' : may(later) ? 'unavailable' : 'no_right' };
     }
 
+    async function forChannel(owner, platform) {
+        const may = (r) => r && r.state === 'connected' && purposesOf(r.platform, r.scopes).includes('channel');
+        const r = PROVIDERS[platform] ? await q.get.get(owner, platform) : null;
+        if (!r) return { why: 'not_connected' };
+        if (r.state !== 'connected') return { why: 'connect_again' };
+        if (!may(r)) return { why: 'no_right' };
+        const t = await token(owner, platform);
+        // Checked again on the row the token came from: a connect in between may have asked for less.
+        if (t && may(t.row)) return { account: { token: t.token, broadcaster_id: t.row.account_id, login: t.row.login } };
+        const later = await q.get.get(owner, platform);
+        return { why: !later || later.state !== 'connected' ? 'connect_again' : may(later) ? 'unavailable' : 'no_right' };
+    }
+
     async function remove(owner, platform) {
         // The row deleted is the one revoked, even when a connect came just before.
         const r = await q.remove.get(owner, platform);
@@ -134,7 +150,7 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
     }
 
     return {
-        connect, token, forDestination, forModeration, remove, bring,
+        connect, token, forDestination, forModeration, forChannel, remove, bring,
         list: async (owner) => (await q.list.all(owner)).map(view),
         get: async (owner, platform) => { const r = await q.get.get(owner, platform); return r ? view(r) : null; },
     };

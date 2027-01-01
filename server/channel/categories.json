@@ -1,0 +1,30 @@
+{
+  "about": "One category, each platform's own name for it (server/channel/info.js). The name is looked up at the platform each time, exactly: a name that is wrong here makes that platform answer unsure with its choices, never a wrong category. Add a line when a platform names a thing differently.",
+  "categories": [
+    { "id": "just-chatting", "name": "Just Chatting", "also": ["chatting", "talk", "chat"], "twitch": "Just Chatting", "kick": "Just Chatting" },
+    { "id": "irl", "name": "IRL", "also": ["in real life", "outside", "travel", "outdoors"], "twitch": "Travel & Outdoors", "kick": "IRL" },
+    { "id": "music", "name": "Music", "also": ["dj", "singing", "songs"], "twitch": "Music", "kick": "Music" },
+    { "id": "art", "name": "Art", "also": ["drawing", "painting"], "twitch": "Art", "kick": "Art" },
+    { "id": "software", "name": "Making software and games", "also": ["coding", "programming", "software and game development", "gamedev", "dev"], "twitch": "Software and Game Development", "kick": "Software Development" },
+    { "id": "science", "name": "Science and technology", "also": ["science & technology", "tech", "robots", "electronics"], "twitch": "Science & Technology", "kick": "Science & Technology" },
+    { "id": "podcasts", "name": "Talk shows and podcasts", "also": ["podcast", "talk shows & podcasts", "talk show"], "twitch": "Talk Shows & Podcasts", "kick": "Podcasts" },
+    { "id": "sports", "name": "Sports", "also": ["sport"], "twitch": "Sports", "kick": "Sports" },
+    { "id": "chess", "name": "Chess", "also": [], "twitch": "Chess", "kick": "Chess" },
+    { "id": "counter-strike", "name": "Counter-Strike", "also": ["cs2", "cs", "csgo", "counter-strike 2"], "twitch": "Counter-Strike", "kick": "Counter-Strike 2" },
+    { "id": "minecraft", "name": "Minecraft", "also": ["mc"], "twitch": "Minecraft", "kick": "Minecraft" },
+    { "id": "fortnite", "name": "Fortnite", "also": [], "twitch": "Fortnite", "kick": "Fortnite" },
+    { "id": "league-of-legends", "name": "League of Legends", "also": ["lol", "league"], "twitch": "League of Legends", "kick": "League of Legends" },
+    { "id": "gta-v", "name": "Grand Theft Auto V", "also": ["gta", "gta v", "gta 5", "gta rp"], "twitch": "Grand Theft Auto V", "kick": "Grand Theft Auto V" },
+    { "id": "valorant", "name": "VALORANT", "also": ["valo"], "twitch": "VALORANT", "kick": "Valorant" },
+    { "id": "dota-2", "name": "Dota 2", "also": ["dota"], "twitch": "Dota 2", "kick": "Dota 2" },
+    { "id": "apex-legends", "name": "Apex Legends", "also": ["apex"], "twitch": "Apex Legends", "kick": "Apex Legends" },
+    { "id": "overwatch-2", "name": "Overwatch 2", "also": ["overwatch", "ow2"], "twitch": "Overwatch 2", "kick": "Overwatch 2" },
+    { "id": "world-of-warcraft", "name": "World of Warcraft", "also": ["wow"], "twitch": "World of Warcraft", "kick": "World of Warcraft" },
+    { "id": "warzone", "name": "Call of Duty: Warzone", "also": ["warzone", "cod"], "twitch": "Call of Duty: Warzone", "kick": "Call of Duty: Warzone" },
+    { "id": "rust", "name": "Rust", "also": [], "twitch": "Rust", "kick": "Rust" },
+    { "id": "roblox", "name": "Roblox", "also": [], "twitch": "Roblox", "kick": "Roblox" },
+    { "id": "rocket-league", "name": "Rocket League", "also": ["rl"], "twitch": "Rocket League", "kick": "Rocket League" },
+    { "id": "elden-ring", "name": "Elden Ring", "also": [], "twitch": "Elden Ring", "kick": "Elden Ring" },
+    { "id": "retro", "name": "Retro games", "also": ["retro"], "twitch": "Retro", "kick": "Retro" }
+  ]
+}

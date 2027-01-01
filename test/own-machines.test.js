@@ -3,8 +3,9 @@
 // token, given that person's outputs and nobody else's, keys sealed to it, one place at a time per output.
 const assert = require('assert');
 const crypto = require('crypto');
+const http = require('http');
 const { serviceAuth } = require('openvibe-contracts');
-const { bootApi, request, userToken, serviceToken, manualClock, suite, silent, privateKey, ISSUER, OWNER, OTHER } = require('./helpers');
+const { bootApi, request, userToken, serviceToken, manualClock, suite, silent, sleep, privateKey, ISSUER, OWNER, OTHER } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { open } = require('../server/own-seal');
 
@@ -154,7 +155,7 @@ t('a person\'s machines carry all of their places, share them, and see nobody el
 });
 
 /** A live where: own stream of OWNER with n places, and the coordinator. */
-async function ownLive(api, n) {
+async function ownLive(api, n, { endpoints } = {}) {
     const { rt } = api;
     const coordinator = createCoordinator({ rt, media: null, log: silent });
     const me = userToken();
@@ -166,11 +167,11 @@ async function ownLive(api, n) {
         assert.strictEqual(d.status, 201, d.text);
         dests.push(d.body.destination.id);
     }
-    const ingest = await rt.store.workers.register({ kind: 'rtmp-ingest' });
+    const ingest = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints });
     await rt.store.workers.ready(ingest.id);
     const admitted = await rt.store.sessions.admit({ definition: await rt.store.definitions.get(id), key: null, protocol: 'rtmp', worker: await rt.store.workers.get(ingest.id) });
     await rt.store.sessions.transition(admitted.session.id, 'live');
-    return { coordinator, me, id, dests };
+    return { coordinator, me, id, dests, sessionId: admitted.session.id, ingestId: ingest.id };
 }
 
 t('the same Link signing in again (a retry whose reply was lost) ends its earlier run: nothing waits on a ghost', async () => {
@@ -253,6 +254,120 @@ t('a person\'s machines are theirs: not in the staff worker list nor the public 
         const mine = await request(api.base, 'GET', '/api/v1/own-machines', { token: userToken() });
         assert.deepStrictEqual(mine.body.machines.map((m) => m.name), ['Alice\'s PC']);
     } finally { await api.close(); }
+});
+
+/** An ingest worker's loopback HTTP-FLV: an FLV header, then a little every 50 ms, for every path it is asked. */
+async function fakeFlv() {
+    const asked = [];
+    const server = http.createServer((req, res) => {
+        asked.push(req.url);
+        res.writeHead(200, { 'Content-Type': 'video/x-flv' });
+        res.write(Buffer.from('FLV\x01\x05\x00\x00\x00\x09', 'latin1'));
+        const timer = setInterval(() => res.write(Buffer.alloc(64)), 50);
+        res.on('close', () => clearInterval(timer));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return { asked, port: server.address().port, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+/** A pull of a feed as the machine makes it: the token in the header, the bytes read as they come. */
+async function pullFeed(api, path, token) {
+    const res = await fetch(api.base + path, { headers: { Authorization: `Bearer ${token}` } });
+    const reader = res.body.getReader();
+    const first = await reader.read();
+    return {
+        res, first: first.value ? Buffer.from(first.value) : null,
+        /** True once the feed has ended (within ms). */
+        async ended(ms = 3000) {
+            const until = Date.now() + ms;
+            while (Date.now() < until) {
+                const r = await Promise.race([reader.read().catch(() => ({ done: true })), sleep(until - Date.now()).then(() => null)]);
+                if (!r || r.done) return Boolean(r);
+            }
+            return false;
+        },
+        cancel: () => reader.cancel().catch(() => {}),
+    };
+}
+
+t('a machine fetches the one feed of the session it carries, and it ends with the machine, the lease and the session', async () => {
+    const clock = manualClock();
+    const flv = await fakeFlv();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1', OPENRE_WORKER_HEARTBEAT_MS: '100' }, clock });
+    const { rt } = api;
+    const open = [];
+    try {
+        const { coordinator, me, sessionId, ingestId } = await ownLive(api, 2, { endpoints: { flvPort: flv.port } });
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const idle = await register(api, LINK_B, OWNER, 'VPS');
+        const other = await register(api, LINK_C, OTHER, 'Not yours');
+        const path = `/api/v1/own-machine/${a.id}/sessions/${sessionId}/feed`;
+
+        // The heartbeat names the feed of each output: this machine's own route, the same for one session.
+        const hb = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token });
+        assert.deepStrictEqual(hb.body.outputs.map((o) => o.feed), [path, path]);
+
+        // Only the machine that carries an output of that session reaches it.
+        const status = async (p, token) => (await request(api.base, 'GET', p, { token })).status;
+        assert.strictEqual(await status(path, idle.token), 404, 'another machine of the person');
+        assert.strictEqual(await status(`/api/v1/own-machine/${idle.id}/sessions/${sessionId}/feed`, idle.token), 404, 'a machine that carries none of it');
+        assert.strictEqual(await status(`/api/v1/own-machine/${other.id}/sessions/${sessionId}/feed`, other.token), 404, 'somebody else\'s machine');
+        assert.strictEqual(await status(path, me), 401, 'a person\'s token is no machine');
+        assert.strictEqual(await status(`/api/v1/own-machine/${a.id}/sessions/ses_nope/feed`, a.token), 404);
+        assert.deepStrictEqual(flv.asked, [], 'no refused pull reached the ingest worker');
+
+        const first = await pullFeed(api, path, a.token);
+        open.push(first);
+        assert.strictEqual(first.res.status, 200);
+        assert.strictEqual(first.res.headers.get('content-type'), 'video/x-flv');
+        assert.strictEqual(first.first.subarray(0, 3).toString(), 'FLV');
+        assert.deepStrictEqual(flv.asked, [`/live/${sessionId}.flv`], 'the session\'s internal HTTP-FLV, nothing else');
+
+        // Counted per machine: a second pull of the same session ends the first, so a machine holds one a session.
+        const second = await pullFeed(api, path, a.token);
+        open.push(second);
+        assert.ok(await first.ended(), 'the older pull ends');
+        await sleep(120);
+        const mine = (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.machines;
+        const feeds = mine.find((m) => m.id === a.id).feeds;
+        assert.strictEqual(feeds.open, 1);
+        assert.ok(feeds.bytes > 0);
+        assert.deepStrictEqual(mine.find((m) => m.id === idle.id).feeds, { open: 0, bytes: 0 });
+
+        // The machine is let go: its feed ends at once, and it is not given again. (The idle machine goes too, so the
+        // places come back to this Link below.)
+        assert.strictEqual((await request(api.base, 'POST', `/api/v1/own-machine/${idle.id}/stop`, { token: idle.token })).status, 204);
+        assert.strictEqual((await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/stop`, { token: a.token })).status, 204);
+        assert.ok(await second.ended(), 'a stopped machine\'s feed ends');
+        assert.strictEqual(await status(path, a.token), 404);
+
+        // Its lease runs out (no coordinator needed): the feed ends within a heartbeat.
+        const again = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const lapsing = await pullFeed(api, `/api/v1/own-machine/${again.id}/sessions/${sessionId}/feed`, again.token);
+        open.push(lapsing);
+        assert.strictEqual(lapsing.res.status, 200);
+        assert.ok(!(await lapsing.ended(300)), 'a live feed keeps going');
+        clock.advance(rt.config.workers.leaseMs + 1);
+        assert.ok(await lapsing.ended(), 'the feed of a machine whose lease ran out ends');
+
+        // The session ends: so does its feed. (Its ingest worker stays alive through the jump of the clock.)
+        await rt.store.workers.heartbeat(ingestId);
+        const last = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const lastPath = `/api/v1/own-machine/${last.id}/sessions/${sessionId}/feed`;
+        const ending = await pullFeed(api, lastPath, last.token);
+        open.push(ending);
+        assert.strictEqual(ending.res.status, 200);
+        await rt.store.sessions.transition(sessionId, 'ending');
+        assert.ok(await ending.ended(), 'the feed ends with the session');
+        assert.strictEqual(await status(lastPath, last.token), 404);
+    } finally {
+        for (const p of open) await p.cancel();
+        await api.close();
+        flv.close();
+    }
 });
 
 t.run();
