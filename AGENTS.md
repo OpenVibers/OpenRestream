@@ -223,7 +223,7 @@ start, when its device is gone or it broke there, over a limit, or for a pin; ne
 /api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
 what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
 
-**Your data, and deleting it** (`server/account-data.js`, openvibe-sdk/account-data, migration 0026): OpenVibe.Events
+**Your data, and deleting it** (`server/account-data.js`, openvibe-sdk/account-data, migration 0028): OpenVibe.Events
 delivers Network's `network.account.export_requested` and `network.account.deleted` to `POST /internal/events` (loopback,
 signed under `OPENRE_EVENTS_SECRET`; unset, it answers 503 and nothing subscribes; with it the API subscribes at boot).
 The export is one file a kind of row: the person's streams and everything under them (keys by hint, destinations, chat
