@@ -602,7 +602,7 @@
    ],
    "can": {
     "video": true,
-    "chat_read": false,
+    "chat_read": true,
     "chat_write": false,
     "log": false,
     "controls": false,
@@ -631,7 +631,7 @@
    ],
    "adult": false,
    "docs": "https://rumble.com/live",
-   "checked": "2026-12-31"
+   "checked": "2027-01-01"
   },
   {
    "id": "telegram",

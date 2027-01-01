@@ -591,9 +591,10 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
             const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.'
                 : x.platform === 'owncast' ? (x.has_chat_token ? 'Lines from other chats go here, with the access token you pasted on this destination.' : 'Lines from other chats go here once you paste an access token from Owncast\'s admin on this destination.')
                     : 'Lines from other chats go here, as your account.';
+            const readNote = x.platform === 'rumble' && !x.has_chat_url ? 'This chat\'s lines show on OpenVibe once you paste its Live Stream API address on this destination.' : 'This chat\'s lines show on OpenVibe.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
 ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
-${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', 'This chat\'s lines show on OpenVibe.', readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
+${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', readNote, readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
         });
         const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
         const connect = config.chat.enabled && config.chat.relayOut ? connectLine([...seen.values()].filter((s) => s.write).map((s) => ({ platform: s.platform, connect: s.write.connect }))) : null;
@@ -635,6 +636,8 @@ ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
 <label for="dest-chat-token">Owncast access token (optional, to write in its chat${x.has_chat_token ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-token" name="chat_token" autocomplete="off" maxlength="200" aria-describedby="dest-chat-token-hint">
 <p class="muted" id="dest-chat-token-hint">Owncast only: make one in its admin under Integrations, Access tokens, allowed to send chat messages. Other chats' lines then go there.</p>
+<label for="dest-chat-url">Rumble Live Stream API address (optional, to read its chat${x.has_chat_url ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-url" name="chat_url" autocomplete="off" maxlength="2000" aria-describedby="dest-chat-url-hint">
+<p class="muted" id="dest-chat-url-hint">Rumble only: make one on rumble.com/account/livestream-api and paste it here. It is kept secret and used only to read your chat.</p>
 ${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
@@ -718,6 +721,8 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         if (!editing || b.srt_passphrase) out.srt_passphrase = b.srt_passphrase || '';
         // An Owncast token as the key: empty keeps the stored one; only an Owncast destination keeps one.
         if (String(b.chat_token || '').trim() && out.platform === 'owncast') out.chat_token = b.chat_token;
+        // Rumble's Live Stream API address the same way: empty keeps it; only a Rumble destination keeps one.
+        if (String(b.chat_url || '').trim() && out.platform === 'rumble') out.chat_url = b.chat_url;
         const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
         if (out.enabled && !hasKey) {
             throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');
