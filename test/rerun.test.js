@@ -147,6 +147,100 @@ t('the streamer goes live while the next recording is being asked of Media: it n
     }
 });
 
+/** A stand-in for ffmpeg: a process that plays until it is killed or told it is over. */
+function fakeSpawn() {
+    const { EventEmitter } = require('events');
+    const { PassThrough } = require('stream');
+    const spawned = [];
+    const spawnImpl = (cmd, args) => {
+        const p = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), args, killed: false,
+            kill() { p.killed = true; setImmediate(() => p.emit('close', null)); } });
+        spawned.push(p);
+        return p;
+    };
+    return { spawned, spawnImpl };
+}
+
+t('a recording made private or deleted while it plays stops, and the next is asked for; none left ends the session', async () => {
+    const vods = { 1: READY, 2: READY };
+    const { client, asked } = fakeMedia(vods);
+    const { spawned, spawnImpl } = fakeSpawn();
+    const ended = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_WITHDRAWN', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, recheckMs: 10,
+        recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], config: load({}), log: silent, onEnd: (why) => ended.push(why),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        await waitFor(() => asked.filter((a) => a === 'get 1').length >= 3, { what: 'rec_a asked again while it plays' });
+        assert.strictEqual(spawned[0].killed, false, 'still public: it plays on');
+        vods[1] = { ...READY, visibility: 'private' }; // the streamer made it private meanwhile
+        await waitFor(() => spawned[0].killed, { what: 'the private one stopped' });
+        await waitFor(() => player.playing() === 'rec_b', { what: 'the next one' });
+        assert.strictEqual(spawned.length, 2);
+        assert.match(spawned[1].args.join(' '), /\/v\/2/);
+        delete vods[2]; // and that one is deleted while it plays (404)
+        await waitFor(() => ended.length, { what: 'the end, as none may play any more' });
+        assert.strictEqual(spawned[1].killed, true, 'the deleted one stopped');
+        assert.match(ended[0], /None of the chosen recordings may play\. .*rec_a: It is not public\./);
+        assert.strictEqual(spawned.length, 2, 'nothing else played');
+    } finally { player.stop(); }
+});
+
+t('Media that cannot be asked while a recording plays stops it: it does not play on a guess', async () => {
+    const vods = { 1: READY };
+    const { client } = fakeMedia(vods);
+    const { spawned, spawnImpl } = fakeSpawn();
+    const ended = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_MEDIA_DOWN', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, recheckMs: 10,
+        recordings: [rec('rec_a', '1', '2026-12-20')], config: load({}), log: silent, onEnd: (why) => ended.push(why),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        vods[1] = 500;
+        await waitFor(() => ended.length && spawned[0].killed, { what: 'the recording stopped' });
+        assert.deepStrictEqual(ended, ['Media could not be asked: Media 500']);
+        assert.strictEqual(spawned.length, 1);
+    } finally { player.stop(); }
+});
+
+t('an answer that comes after the streamer took over, or after the session stopped, changes nothing', async () => {
+    const { client, asked } = fakeMedia({ 1: READY });
+    let release = null;
+    const getVod = client.getVod;
+    client.getVod = async (id) => {
+        if (asked.includes(`get ${id}`)) { await new Promise((r) => { release = r; }); return { ...READY, visibility: 'private' }; } // slow, and private by then
+        return await getVod(id);
+    };
+    const { spawned, spawnImpl } = fakeSpawn();
+    const ended = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_LATE', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, recheckMs: 10,
+        recordings: [rec('rec_a', '1', '2026-12-20')], config: load({}), log: silent, onEnd: (why) => ended.push(why),
+    });
+    assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+    await waitFor(() => release, { what: 'the check asked' });
+    player.stop();
+    const killedByStop = spawned[0].killed;
+    release();
+    await waitFor(() => player.relay.state() === 'closed', { what: 'closed' });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(killedByStop, true);
+    assert.deepStrictEqual(ended, [], 'a stopped session is not ended again by a late answer');
+    assert.strictEqual(spawned.length, 1, 'nothing played after the stop');
+});
+
+t('a recording deleted between Media\'s two answers is passed over, not the end of the session', async () => {
+    const { client } = fakeMedia({ 1: READY, 2: READY });
+    const sign = client.signedUrl;
+    client.signedUrl = async (id, ttl) => { if (id === '1') throw Object.assign(new Error('VOD not found'), { status: 404 }); return await sign(id, ttl); };
+    const p = await pick({ media: client, recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')] });
+    assert.strictEqual(p.recording && p.recording.id, 'rec_b');
+    client.signedUrl = async () => { throw Object.assign(new Error('Media 503'), { status: 503 }); };
+    await assert.rejects(pick({ media: client, recordings: [rec('rec_a', '1', '2026-12-20')] }), /Media 503/, 'an error is still no answer');
+});
+
 if (!hasFfmpeg()) {
     console.log('rerun: the player with ffmpeg skipped (no ffmpeg on PATH)');
     t.run();

@@ -92,7 +92,8 @@ function cardArgs(params) {
  * never sent (Live's one feed, which ends such a source itself).
  * Always on (workers/rerun.js) plays a recording as the card: cardArgsOf(params) is its encoder's arguments (the card's
  * own by default), cardNice its priority (19: after every live stream), onCardEnd(exit code) when it ends by itself (0: the
- * file is over), and play() starts it with no source at all. The hand-over to a live source is the card's: at its first keyframe.
+ * file is over), play() starts it with no source at all, and endCard() stops it early (onCardEnd follows). The hand-over
+ * to a live source is the card's: at its first keyframe.
  */
 function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spawnImpl = spawn, now = Date.now, card = true, cardFirst = true, onLost = () => {}, onBack = () => {},
     cardArgsOf = cardArgs, cardNice = 0, onCardEnd = () => {} }) {
@@ -211,7 +212,13 @@ function createHoldRelay({ sessionId, rawUrl, params, config, log = console, spa
         subs.clear();
     }
 
-    return { attach, subscribe, close, play: () => lost('playing a recording'), state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size,
+    /** Always on: the recording may no longer play (made private, deleted): its process stops, and onCardEnd says so. */
+    function endCard() {
+        const f = feeds.card;
+        if (f) { try { f.proc.kill('SIGKILL'); } catch { /* gone */ } }
+    }
+
+    return { attach, subscribe, close, play: () => lost('playing a recording'), endCard, state: () => (closed ? 'closed' : active && active === feeds.source ? 'source' : feeds.card ? 'card' : 'waiting'), readers: () => subs.size,
         lastSourceAt: () => sourceAt, reading: () => Boolean(feeds.source && !feeds.source.done) };
 }
 

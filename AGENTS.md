@@ -24,9 +24,10 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
   recordings play one after the other as the card of the session's hold relay (`cardArgsOf`, `play()`, `onCardEnd`), each
-  asked of Media right before it plays (public, ready, whole, with a picture, sound not muted or struck; a signed URL),
-  marked "Recorded <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe
-  and the recording stops. No worker starts a rerun session yet.
+  asked of Media right before it plays (public, ready, whole, with a picture, sound not muted or struck; a signed URL)
+  and again every 30 s while it plays (no longer so, or Media not answering: it stops, `endCard()`), marked "Recorded
+  <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe and the
+  recording stops. No worker starts a rerun session yet.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event

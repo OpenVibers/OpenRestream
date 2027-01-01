@@ -8,13 +8,16 @@
  *
  * Rules first. Each recording is asked of Media right before it plays, so one made private, deleted or cut down to clips
  * since the plan was saved never plays: only public, ready, whole recordings with a picture, and none that Media marks
- * as muted or struck. Every picture carries a small "Recorded <day>" mark. The mark is drawn on the picture, so the
- * picture is encoded: once for the session (every place reads the same relay), at the lowest priority (nice 19).
+ * as muted or struck. While one plays it is asked again every 30 s: made private, deleted or struck meanwhile, it stops
+ * and the next is asked for; Media that cannot be asked then stops it too. Every picture carries a small "Recorded <day>"
+ * mark. The mark is drawn on the picture, so the picture is encoded: once for the session (every place reads the same
+ * relay), at the lowest priority (nice 19).
  */
 const { createHoldRelay, cardArgs } = require('./hold-relay');
 const { recordedDay } = require('../server/always-on');
 
 const URL_TTL_S = 6 * 3600; // Media's longest; a URL is asked for again at each play
+const RECHECK_MS = 30 * 1000; // how often what plays is asked of Media again
 const KBPS = 2500;
 // What Media would say of a recording whose sound was muted or struck (its answer, or its meta). Media says none of
 // these today; any of them, once it does, keeps the recording from playing.
@@ -46,8 +49,10 @@ async function pick({ media, recordings, after = null }) {
         try { vod = await m.getVod(r.media_vod_id); } catch (err) { if (err.status !== 404) throw err; }
         const no = notPlayable(vod);
         if (no) { why.push(`${r.id}: ${no}`); continue; }
-        const signed = await m.signedUrl(r.media_vod_id, URL_TTL_S);
-        if (!signed || !/^https?:\/\//.test(String(signed.url))) { why.push(`${r.id}: Media gave no address to play it from.`); continue; }
+        let signed = null;
+        try { signed = await m.signedUrl(r.media_vod_id, URL_TTL_S); } catch (err) { if (err.status !== 404) throw err; } // deleted in between
+        if (!signed) { why.push(`${r.id}: Media no longer has it.`); continue; }
+        if (!/^https?:\/\//.test(String(signed.url))) { why.push(`${r.id}: Media gave no address to play it from.`); continue; }
         return { recording: r, url: signed.url };
     }
     return { why: why.length ? `None of the chosen recordings may play. ${why.join(' ')}` : 'Choose a recording to play.' };
@@ -77,17 +82,20 @@ function rerunArgs({ url, recordedAt, timeZone = 'UTC' }) {
  * played, or Media could not be asked. relay is the session's hold relay: subscribe() its readers, attach() the
  * streamer's source when they go live (the hand-over), and params() the card's look after that.
  */
-function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', media, config, log = console, spawnImpl, params = () => ({}), onEnd = () => {} }) {
-    let now = null; // { recording, url }: what plays, until the live picture took over
+function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', media, config, log = console, spawnImpl, params = () => ({}), onEnd = () => {},
+    recheckMs = RECHECK_MS }) {
+    let now = null; // { recording, url, withdrawn }: what plays, until the live picture took over
     let ended = false;
     let live = false; // the streamer's picture took over: no recording plays in this session again
     let failed = 0;
+    let timer = null; // the next time what plays is asked of Media again
     const relay = createHoldRelay({
         sessionId, rawUrl, config, log, params, ...(spawnImpl ? { spawnImpl } : {}),
         cardNice: 19,
         cardArgsOf: (p) => (now ? rerunArgs({ url: now.url, recordedAt: now.recording.live_at, timeZone }) : cardArgs(p)),
         onCardEnd: (code) => {
             if (!now || ended || live) return;
+            if (now.withdrawn) return void next().catch((err) => end(`Media could not be asked: ${err.message}`)); // stopped by us
             failed = code === 0 ? 0 : failed + 1; // 0: the file played to its end
             if (failed >= recordings.length) return end('None of the chosen recordings could be played.');
             next().catch((err) => end(`Media could not be asked: ${err.message}`));
@@ -96,12 +104,14 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
             if (now) log.log(`[rerun] ${sessionId}: the streamer is live; ${now.recording.id} stopped`);
             now = null;
             live = true;
+            clearTimeout(timer);
         },
     });
 
     function end(why) {
         if (ended) return;
         ended = true;
+        clearTimeout(timer);
         log.log(`[rerun] ${sessionId}: ends (${why})`);
         onEnd(why);
     }
@@ -113,14 +123,34 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         now = p;
         relay.play();
         log.log(`[rerun] ${sessionId}: plays ${p.recording.id}`);
+        watch(p);
         return { playing: p.recording.id };
+    }
+
+    /** While `p` plays, ask Media again now and then: one that may no longer play stops (the next is asked for). */
+    function watch(p) {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            if (now !== p || ended || live) return;
+            let vod = null;
+            let failure = null;
+            try { vod = await media.forApp(p.recording.media_app).getVod(p.recording.media_vod_id); } catch (err) { if (err.status !== 404) failure = err; }
+            if (now !== p || ended || live) return; // a late answer: it ended, or the next one or the streamer took over
+            if (failure) { end(`Media could not be asked: ${failure.message}`); return void relay.endCard(); }
+            const no = notPlayable(vod);
+            if (!no) return watch(p);
+            log.log(`[rerun] ${sessionId}: ${p.recording.id} stops (${no})`);
+            p.withdrawn = true;
+            relay.endCard();
+        }, recheckMs);
+        timer.unref?.();
     }
 
     return {
         start: next,
         relay,
         playing: () => (now ? now.recording.id : null),
-        stop() { ended = true; relay.close(); },
+        stop() { ended = true; clearTimeout(timer); relay.close(); },
     };
 }
 
