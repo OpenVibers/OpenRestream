@@ -35,7 +35,9 @@
     "openre.key.rotated",
     "openre.chat.message",
     "openre.chat.deleted",
-    "openre.chat.status"
+    "openre.chat.status",
+    "openre.poll.started",
+    "openre.poll.result"
   ],
   "eventsConsumed": [],
   "namespacesOwned": [

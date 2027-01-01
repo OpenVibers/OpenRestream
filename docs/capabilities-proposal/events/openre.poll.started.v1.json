@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openvibe.network/contracts/events/payloads/openre.poll.started.v1.json",
+  "title": "OpenrePollStartedPayload",
+  "description": "openre.poll.started v1 (OpenRestream server/polls.js). A stream's owner opened a poll counted from every chat and OpenVibe's button. Envelope: subject { type: poll, id }, visibility internal, priority low.",
+  "type": "object",
+  "required": [
+    "poll_id",
+    "stream_id",
+    "question",
+    "state",
+    "options",
+    "total",
+    "by_platform",
+    "ends_at",
+    "ended_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "poll_id": {
+      "type": "string",
+      "pattern": "^pol_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^std_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "state": {
+      "enum": [
+        "open",
+        "ended"
+      ]
+    },
+    "options": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": [
+          "n",
+          "label",
+          "votes"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "votes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "People who voted: each person once, somebody known on two platforms once."
+    },
+    "by_platform": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Votes by where they came from: openvibe (the button) or a chat's platform. Never who voted."
+    },
+    "ends_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  }
+}

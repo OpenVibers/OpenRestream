@@ -52,7 +52,7 @@ function cleanLine(l, at) {
     };
 }
 
-function createChatRelay({ config, events, drivers = {}, out = null, clock = { now: () => Date.now() }, log = console }) {
+function createChatRelay({ config, events, drivers = {}, out = null, votes = null, clock = { now: () => Date.now() }, log = console }) {
     const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
@@ -93,6 +93,8 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
         // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
         const echo = Boolean(out && out.isEcho(b.target, line));
         emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
+        // A vote in a running poll (server/polls.js) counts from every chat; our own copies never do.
+        if (votes && !echo && holding()) votes.line(b.target, line);
     }
 
     function onDeleted(b, d) {
@@ -164,6 +166,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
 
     return {
         out,
+        votes,
         sync,
         /** The caller's lease ends at `until` (ms, the relay's clock): nothing is written from then on until it is renewed. */
         hold: (until) => { holdUntil = until; },
