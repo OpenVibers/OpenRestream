@@ -1370,52 +1370,6 @@
    "adult": false,
    "docs": "https://zap.stream/faq",
    "checked": "2026-12-31"
-  },
-  {
-   "id": "robotstreamer",
-   "name": "RobotStreamer",
-   "aka": [
-    "robot streamer",
-    "rs"
-   ],
-   "can": {
-    "video": true,
-    "chat_read": false,
-    "chat_write": false,
-    "log": false,
-    "controls": true,
-    "link": true
-   },
-   "channel": {
-    "label": "robot id",
-    "pattern": "^[1-9][0-9]{0,11}$",
-    "url": "https://robotstreamer.com/robot/{channel}"
-   },
-   "kind": "connect",
-   "tier": 3,
-   "protocols": [
-    "webrtc"
-   ],
-   "servers": [],
-   "key_page": "https://robotstreamer.com/",
-   "limits": {
-    "bitrate_kbps": null,
-    "resolution": null,
-    "fps": null,
-    "codecs": [
-     "h264",
-     "opus"
-    ],
-    "simulcast": "unstated",
-    "note": "Your robot id is the number at the end of your robot page's address; the key is your RobotStreamer token. They are checked once with RobotStreamer. Only the video goes there: no chat is read or sent."
-   },
-   "languages": [
-    "en"
-   ],
-   "adult": false,
-   "docs": "https://robotstreamer.com/",
-   "checked": "2026-12-28",
-   "setting": "robotstreamer"
   }
  ]
 }

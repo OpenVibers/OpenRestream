@@ -43,7 +43,7 @@ const catalogue = require('../server/catalogue');
             assert.ok(p.usual_server === null || typeof p.usual_server === 'string', `${p.id} usual_server`);
             assert.ok(Array.isArray(p.transports) && p.transports.length && p.transports.every((t) => ['rtmp', 'rtmps', 'srt', 'webrtc'].includes(t)), `${p.id} transports`);
             assert.ok(Array.isArray(p.controls), `${p.id} controls`);
-            if (!['twitch', 'youtube', 'kick'].includes(p.id)) assert.ok(p.channel_format === null || p.id === 'robotstreamer', `${p.id} channel_format`);
+            if (!['twitch', 'youtube', 'kick'].includes(p.id)) assert.ok(p.channel_format === null, `${p.id} channel_format`);
             else {
                 assert.strictEqual(typeof p.channel_format.label, 'string');
                 assert.ok(new RegExp(p.channel_format.pattern).test(p.id === 'youtube' ? 'UCabcdefghijkl' : 'Some_One'), `${p.id} pattern accepts`);
@@ -68,8 +68,6 @@ const catalogue = require('../server/catalogue');
         assert.ok(!new RegExp(byId.twitch.channel_format.pattern).test('has space'));
         assert.deepStrictEqual(byId.twitch.channel_format, { label: 'channel name', pattern: '^[A-Za-z0-9_]{1,25}$', normalize: 'lowercase' }, 'the first list\'s shape');
         assert.strictEqual(byId.twitch.channel.url, 'https://www.twitch.tv/{channel}');
-        assert.deepStrictEqual(byId.robotstreamer.can, { video: true, chat_read: false, chat_write: false, log: false, controls: true, link: true });
-        assert.strictEqual(byId.robotstreamer.offered, false, 'RobotStreamer waits for its setting');
         assert.strictEqual(byId.twitch.offered, true);
         assert.ok(byId.youtube.aka.includes('YT'), 'other spellings');
         assert.strictEqual(byId.twitch.colour, '#9146FF');
@@ -86,18 +84,17 @@ const catalogue = require('../server/catalogue');
         const chat = await request(h.base, 'GET', '/api/v1/platforms?can=chat_read,log');
         assert.strictEqual(chat.status, 200);
         assert.deepStrictEqual(chat.body.platforms.map((p) => p.id), body.platforms.filter((p) => p.can.chat_read && p.can.log).map((p) => p.id));
-        assert.ok(chat.body.platforms.length >= 3 && !chat.body.platforms.some((p) => p.id === 'robotstreamer'), 'RobotStreamer\'s chat is never read or kept');
+        assert.ok(chat.body.platforms.length >= 3, 'the places whose chat is read and kept');
         assert.notStrictEqual(chat.headers.get('etag'), etag, 'each answer its own ETag');
         const repeated = await request(h.base, 'GET', '/api/v1/platforms?can=log&can=chat_read');
         assert.strictEqual(repeated.headers.get('etag'), chat.headers.get('etag'), 'the same question, the same answer');
         const controls = await request(h.base, 'GET', '/api/v1/platforms?can=controls');
-        assert.deepStrictEqual(controls.body.platforms.map((p) => p.id), ['robotstreamer']);
+        assert.deepStrictEqual(controls.body.platforms, [], 'no outside place has robots to drive');
         const bad = await request(h.base, 'GET', '/api/v1/platforms?can=chat');
         assert.strictEqual(bad.status, 400, 'an unknown ability is refused');
         assert.match(bad.headers.get('content-type'), /application\/problem\+json/);
 
         const { platformsDocument } = require('../server/platforms');
-        assert.strictEqual(platformsDocument({ robotstreamer: true }).platforms.find((p) => p.id === 'robotstreamer').offered, true, 'offered with its setting on');
         const sdk = execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'platforms-json.js')], { encoding: 'utf8' });
         assert.deepStrictEqual(JSON.parse(sdk), body, 'the script writes the same list for openvibe-sdk');
 

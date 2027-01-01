@@ -100,7 +100,7 @@ function rerunsOf(d) {
 }
 
 /**
- * The entries the form offers: an entry with a `setting` (RobotStreamer: "robotstreamer") only while that setting is
+ * The entries the form offers: an entry with a `setting` only while that setting is
  * on in config.outputs. A saved destination of one still shows as itself (entry, entryOfDestination).
  */
 const offered = (outputs = {}) => CATALOGUE.filter((p) => !p.setting || outputs[p.setting]);
