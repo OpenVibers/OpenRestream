@@ -26,6 +26,15 @@ const CHOICES = 5;
 const NAMES = { twitch: 'Twitch', kick: 'Kick' };
 const PLATFORMS = Object.keys(NAMES);
 
+/** Kick's category id as the number its API takes, or null: only an id that survives JSON's numbers exactly (1 to 2^53-1,
+ *  written without leading zeros), so the id we send is the id we report. Twitch's ids stay strings and are never numbers. */
+const kickId = (v) => {
+    const s = typeof v === 'number' ? String(v) : v;
+    if (typeof s !== 'string' || !/^[1-9][0-9]{0,15}$/.test(s)) return null;
+    const n = Number(s);
+    return Number.isSafeInteger(n) && String(n) === s ? n : null;
+};
+
 const fold = (s) => String(s || '').normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const entryOf = (text) => {
     const f = fold(text);
@@ -100,7 +109,9 @@ function createChannelInfo({ accounts, fetchImpl = globalThis.fetch, clientId = 
             const near = await call(platform, `${base.twitch}/helix/search/categories?${new URLSearchParams({ query: name, first: String(CHOICES) })}`, { headers: headers(platform, a) });
             return { choices: listOf(near).slice(0, CHOICES) };
         }
-        const found = listOf(await call(platform, `${base.kick}/public/v2/categories?${new URLSearchParams({ name })}`, { headers: headers(platform, a) }));
+        // An id past 2^53 has already lost digits in JSON.parse: it is not offered, as it would name some other category.
+        const found = listOf(await call(platform, `${base.kick}/public/v2/categories?${new URLSearchParams({ name })}`, { headers: headers(platform, a) }))
+            .filter((c) => kickId(c.id) !== null);
         return found.find((c) => fold(c.name) === fold(name)) || { choices: found.slice(0, CHOICES) };
     }
 
@@ -110,7 +121,9 @@ function createChannelInfo({ accounts, fetchImpl = globalThis.fetch, clientId = 
             return call(platform, `${base.twitch}/helix/channels?${new URLSearchParams({ broadcaster_id: a.broadcaster_id })}`,
                 { method: 'PATCH', headers: headers(platform, a, true), body: JSON.stringify(body) });
         }
-        const body = { ...(title != null ? { stream_title: title } : {}), ...(categoryId ? { category_id: Number(categoryId) } : {}), ...(tags ? { custom_tags: tags } : {}) };
+        const kickCategory = categoryId ? kickId(categoryId) : null;
+        if (categoryId && kickCategory === null) throw new Error('Kick cannot take that category id.');
+        const body = { ...(title != null ? { stream_title: title } : {}), ...(kickCategory ? { category_id: kickCategory } : {}), ...(tags ? { custom_tags: tags } : {}) };
         return call(platform, `${base.kick}/public/v1/channels`, { method: 'PATCH', headers: headers(platform, a, true), body: JSON.stringify(body) });
     }
 
@@ -162,4 +175,4 @@ function createChannelInfo({ accounts, fetchImpl = globalThis.fetch, clientId = 
     };
 }
 
-module.exports = { createChannelInfo, search, cleanTitle, cleanTags, PLATFORMS, TITLE_MAX };
+module.exports = { createChannelInfo, search, cleanTitle, cleanTags, kickId, PLATFORMS, TITLE_MAX };

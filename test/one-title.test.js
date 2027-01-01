@@ -6,7 +6,7 @@
 const assert = require('assert');
 const { bootApi, request, serviceToken, userToken, suite, tmpDir, OWNER, OTHER } = require('./helpers');
 const { load } = require('../server/config');
-const { search, cleanTags } = require('../server/channel/info');
+const { search, cleanTags, createChannelInfo } = require('../server/channel/info');
 const { PURPOSES, scopesFor } = require('../server/accounts/providers');
 
 const t = suite('one-title');
@@ -115,6 +115,49 @@ t('a category the platform does not have is never guessed: its own choices come 
     await api.close();
 });
 
+t('kick-id-round-trip: a picked Kick id goes out exactly as given, or is refused before anything is written', async () => {
+    const { api, fake, set } = await boot();
+    for (const id of ['20', '9007199254740991']) {
+        fake.calls.length = 0;
+        const r = await set({ category_ids: { kick: id } });
+        assert.strictEqual(r.status, 200, r.text);
+        assert.deepStrictEqual(on(r, 'kick').category, { id, name: null });
+        const sent = patches(fake);
+        assert.strictEqual(sent.length, 1);
+        assert.strictEqual(JSON.stringify(sent[0].body), `{"category_id":${id}}`, 'the same digits go to Kick');
+    }
+    // Past 2^53 a JSON number names another category (…993 would go out as …992); a leading zero or 0 is no id.
+    for (const id of ['9007199254740993', '9007199254740992', '12345678901234567890', '020', '0']) {
+        fake.calls.length = 0;
+        const r = await set({ title: 'Hello', category_ids: { kick: id } });
+        assert.strictEqual(r.status, 400, id);
+        assert.strictEqual(r.body.code, 'validation.category_ids');
+        assert.deepStrictEqual(fake.calls, [], `nothing at all is sent for ${id}`);
+    }
+    // Twitch's ids are strings and stay strings, whatever their length.
+    fake.calls.length = 0;
+    const tw = await set({ category_ids: { twitch: '9007199254740993' } });
+    assert.deepStrictEqual(on(tw, 'twitch').category, { id: '9007199254740993', name: null });
+    assert.deepStrictEqual(patches(fake).map((c) => c.body), [{ game_id: '9007199254740993' }]);
+
+    // A Kick category whose id has already lost digits in JSON is never offered or sent.
+    fake.calls.length = 0;
+    fake.answer = (c) => (c.url.endsWith('/public/v2/categories') ? { ok: true, status: 200, json: async () => ({ data: [{ id: 2 ** 53, name: 'Counter-Strike 2' }, { id: 21, name: 'Counter-Strike: Source' }] }) } : null);
+    const looked = await set({ category: 'cs2' });
+    assert.strictEqual(on(looked, 'kick').state, 'unsure');
+    assert.deepStrictEqual(on(looked, 'kick').unsure.choices, [{ id: '21', name: 'Counter-Strike: Source' }]);
+    assert.ok(!patches(fake).some((c) => c.url.includes('kick')), 'no Kick write');
+    await api.close();
+
+    // Called directly, without the route's check: still no write with a wrong id.
+    const calls = [];
+    const direct = createChannelInfo({ accounts: { forChannel: async () => ({ account: { token: 't', broadcaster_id: '1' } }) },
+        fetchImpl: async (url, init) => { calls.push([url, init.method]); return { ok: true, status: 204, json: async () => ({}) }; } });
+    const r = await direct.set(OWNER, { category_ids: { kick: '9007199254740993' } });
+    assert.strictEqual(r.platforms.find((p) => p.platform === 'kick').state, 'failed');
+    assert.ok(!calls.some(([url]) => url.includes('kick.com')), 'no Kick write');
+});
+
 t('a missing right or account says how to get it, and a platform failing stops no other', async () => {
     const { api, fake, set } = await boot({ kick: ['user:read', 'chat:write'] });
     fake.answer = (c) => (c.method === 'PATCH' && c.url.includes('twitch') ? { ok: false, status: 403, json: async () => ({}) } : null);
@@ -181,3 +224,5 @@ t('with ban once from main: one account holds both rights, each feature finds it
     for (const s of both.slice(1)) assert.ok(scope.includes(s), s);
     await api.close();
 });
+
+t.run();

@@ -71,7 +71,7 @@ const alwaysOn = require('../always-on');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
-const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
+const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags, kickId } = require('../channel/info');
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
@@ -656,7 +656,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         if (channelOff(req, res)) return undefined;
         return res.json({ categories: searchCategories(String(req.query.q || '').slice(0, 100)) });
     }));
-    const platformId = (v) => typeof v === 'string' && /^[0-9]{1,20}$/.test(v);
+    // Twitch's ids are strings and stay strings; Kick's go out as JSON numbers, so one past 2^53 would arrive as another.
+    const platformId = (k, v) => typeof v === 'string' && /^[0-9]{1,20}$/.test(v) && (k !== 'kick' || kickId(v) !== null);
     router.put('/streams/:id/channel-info', guard('openre.stream.write'), handle(async (req, res) => {
         if (channelOff(req, res)) return undefined;
         const d = await store.definitions.get(req.params.id);
@@ -674,8 +675,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         }
         if (b.category_ids !== undefined) {
             const ids = b.category_ids;
-            if (!ids || typeof ids !== 'object' || Array.isArray(ids) || Object.entries(ids).some(([k, v]) => !['twitch', 'kick'].includes(k) || !platformId(v))) {
-                return fail(req, res, 400, 'validation.category_ids', 'category_ids is { twitch?, kick? }, each the platform\'s id as a string of digits');
+            if (!ids || typeof ids !== 'object' || Array.isArray(ids) || Object.entries(ids).some(([k, v]) => !['twitch', 'kick'].includes(k) || !platformId(k, v))) {
+                return fail(req, res, 400, 'validation.category_ids', 'category_ids is { twitch?, kick? }, each the platform\'s id as a string of digits (Kick\'s 1 to 9007199254740991)');
             }
             change.category_ids = ids;
         }
