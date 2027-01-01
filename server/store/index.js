@@ -12,6 +12,7 @@ const { createWorkers } = require('./workers');
 const { createSessions } = require('./sessions');
 const { createOutputs } = require('./outputs');
 const { createRecordings } = require('./recordings');
+const { createAlwaysOn } = require('./always-on');
 const { createAccounts } = require('../accounts/store');
 const { createProviders } = require('../accounts/providers');
 
@@ -39,9 +40,10 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const sessions = createSessions({ db, config, events, clock, definitions, workers });
     const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
+    const alwaysOn = createAlwaysOn({ db, clock });
     // Twitch and Kick accounts a person connected (server/accounts): the chat relay writes as them.
     const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
-    return { definitions, workers, sessions, outputs, recordings, accounts };
+    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {
