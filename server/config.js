@@ -39,6 +39,15 @@ function load(env = process.env) {
         // Never set in /etc/openvibe/openre.env (scripts/cutover-preflight.js checks that).
         drill: bool(env.OPENRE_DRILL, false),
 
+        // ── Live's one feed (ORFEED) ────────────────────────────
+        // Live hands a running stream's media to the WebRTC worker here as plain RTP from its media plane
+        // (POST /api/v1/live-feeds). Off by default: Live keeps restreaming itself until both halves are there.
+        // liveUrl: where a new worker generation asks Live to send the feed to it (PUT /internal/openre/feeds/:id).
+        liveFeed: {
+            enabled: bool(env.OPENRE_LIVE_FEED, false),
+            liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
+        },
+
         // ── Identity: OpenVibe.Network ──────────────────────────
         networkUrl: trim(env.OV_NETWORK_URL || 'https://openvibe.network'),
         networkInternalUrl: trim(env.OV_NETWORK_INTERNAL_URL || 'http://127.0.0.1:4000'),
@@ -92,6 +101,16 @@ function load(env = process.env) {
             internalPortMax: int(env.OPENRE_RTMP_INTERNAL_PORT_MAX, 19399),
             chunkSize: int(env.OPENRE_RTMP_CHUNK_SIZE, 60000),
             maxPublishersPerWorker: int(env.OPENRE_RTMP_MAX_PUBLISHERS, 64),
+        },
+
+        // ── The stream that never drops (RTMP, workers/hold-relay.js) ──
+        // Off by default. On: a source that stops without a proper end keeps every reader connected to a
+        // "Back in a moment" card for `minutes` (0 = off), and a reconnect with the stream's key goes on in the
+        // same session. stallMs: no media for this long counts as gone even while the connection hangs.
+        hold: {
+            enabled: bool(env.OPENRE_HOLD, false) && int(env.OPENRE_HOLD_MINUTES, 5) > 0,
+            minutes: Math.min(Math.max(int(env.OPENRE_HOLD_MINUTES, 5), 0), 60),
+            stallMs: Math.max(int(env.OPENRE_HOLD_STALL_MS, 3000), 500),
         },
 
         // ── Ingest (JSMPEG) ─────────────────────────────────────
@@ -180,9 +199,18 @@ function load(env = process.env) {
             // Static OpenSSL ffmpeg for rtmps:// (GnuTLS rekeying issue, same as Live).
             ffmpegOpenSslPath: env.OPENRE_FFMPEG_OPENSSL_PATH || '',
             maxPerStream: int(env.OPENRE_MAX_DESTINATIONS, 10),
+            // A stream that runs on its owner's own machine (where: own) has no number of places from us; this only
+            // stops a runaway script from writing rows without end.
+            maxPerOwnStream: int(env.OPENRE_OWN_MAX_DESTINATIONS, 500),
+            // Own machines (OpenVibe.Link, worker kind restream-own): off until switched on.
+            ownMachines: bool(env.OPENRE_OWN_MACHINES, false),
             // SSRF: destinations may not point at loopback/private/link-local addresses unless
             // this is on (tests; a LAN restream box). Checked on write and again before ffmpeg.
             allowPrivateHosts: bool(env.OPENRE_DEST_ALLOW_PRIVATE, false),
+            // RobotStreamer as a destination (server/robotstreamer.js): off until tried once on the owner's lab robot.
+            // Its API address is RobotStreamer's own; only a test (NODE_ENV=test) may name a fake one on 127.0.0.1.
+            robotstreamer: bool(env.OPENRE_ROBOTSTREAMER, false),
+            robotstreamerApi: nodeEnv === 'test' && env.OPENRE_ROBOTSTREAMER_API ? env.OPENRE_ROBOTSTREAMER_API : 'https://api.robotstreamer.com',
             logsPerOutput: int(env.OPENRE_OUTPUT_LOG_LIMIT, 200),
             // Backoff, circuit breaker and live-ack timings (ported from Live's restream manager).
             restartBaseMs: int(env.OPENRE_RESTART_BASE_MS, 5000),
@@ -202,6 +230,34 @@ function load(env = process.env) {
             // missing: rows still commit with every change and wait for the relay.
             publish: env.EVENTS_PUBLISH !== 'off',
             intervalMs: int(env.EVENTS_RELAY_INTERVAL_MS, 1000),
+        },
+
+        // ── Chat of outside platforms (server/chat/relay.js) ────
+        // Off until Live's own relay is switched off for the same channels (design: one system, step ORRELAY),
+        // so a line is never relayed twice. On: the coordinator reads the chat of every destination whose owner
+        // switched chat_read on, and sends each line to OpenVibe.Events.
+        chat: {
+            enabled: bool(env.OPENRE_CHAT_RELAY, false),
+            // Live's backoff: 5 s, ×1.5 each failure, at most 60 s.
+            reconnectBaseMs: int(env.OPENRE_CHAT_RECONNECT_BASE_MS, 5000),
+            reconnectMaxMs: int(env.OPENRE_CHAT_RECONNECT_MAX_MS, 60000),
+            // Lines per destination per minute sent on; the rest are counted as held back (a raid must not flood
+            // the outbox).
+            maxLinesPerMinute: int(env.OPENRE_CHAT_MAX_LINES_PER_MINUTE, 600),
+            // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
+            // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
+            relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+        },
+
+        // ── Connected accounts (server/accounts) ────────────────
+        // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
+        // own sign-in, and the chat relay writes as that account. Each app's redirect URI is
+        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch and Kick apps, so the accounts brought over
+        // from Live (scripts/accounts-from-live.js) keep renewing.
+        accounts: {
+            enabled: bool(env.OPENRE_ACCOUNTS, false),
+            twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
+            kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
         },
 
         // ── Recording requests (OpenVibe.Media) ─────────────────

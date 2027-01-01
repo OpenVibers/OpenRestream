@@ -47,6 +47,19 @@ const PLATFORMS = Object.freeze([
         controls: Object.freeze(['recording', 'visibility']),
     }),
     Object.freeze({
+        id: 'robotstreamer',
+        name: 'RobotStreamer',
+        usual_server: null,
+        channel_format: Object.freeze({
+            label: 'robot id',
+            pattern: '^[1-9][0-9]{0,11}$',
+        }),
+        transports: Object.freeze(['webrtc']),
+        controls: Object.freeze([]),
+        // Listed only while OPENRE_ROBOTSTREAMER is on (config.outputs.robotstreamer).
+        setting: 'robotstreamer',
+    }),
+    Object.freeze({
         id: 'custom',
         name: 'Custom RTMP, RTMPS or SRT server',
         usual_server: null,
@@ -56,8 +69,9 @@ const PLATFORMS = Object.freeze([
     }),
 ]);
 
-function platformsDocument() {
-    return { platforms: PLATFORMS };
+/** The list, without the platforms whose setting is off (outputs = config.outputs). */
+function platformsDocument(outputs = {}) {
+    return { platforms: PLATFORMS.filter((p) => !p.setting || outputs[p.setting]).map(({ setting, ...p }) => p) };
 }
 
 function addPublicHeaders(res) {
@@ -66,12 +80,12 @@ function addPublicHeaders(res) {
 }
 
 /** Mount GET/HEAD/OPTIONS on the exact public resource before the credentialed /api/v1 middleware. */
-function mountPublicPlatforms(app) {
+function mountPublicPlatforms(app, outputs = {}) {
     const exact = (req, res, next, run) => req.path === PATH ? run() : next();
     function get(req, res, next) {
         return exact(req, res, next, () => {
             addPublicHeaders(res);
-            res.set('Cache-Control', 'public, max-age=60, must-revalidate').json(platformsDocument());
+            res.set('Cache-Control', 'public, max-age=60, must-revalidate').json(platformsDocument(outputs));
         });
     }
     app.route(PATH).head(get).get(get).options((req, res, next) => exact(req, res, next, () => {

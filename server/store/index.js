@@ -12,6 +12,8 @@ const { createWorkers } = require('./workers');
 const { createSessions } = require('./sessions');
 const { createOutputs } = require('./outputs');
 const { createRecordings } = require('./recordings');
+const { createAccounts } = require('../accounts/store');
+const { createProviders } = require('../accounts/providers');
 
 /**
  * The handle every store gets: its transactions are SERIALIZABLE. Several OpenRestream processes change the same rows (a
@@ -35,9 +37,11 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const definitions = createDefinitions({ db, config, events, clock });
     const workers = createWorkers({ db, config, clock });
     const sessions = createSessions({ db, config, events, clock, definitions, workers });
-    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions });
+    const outputs = createOutputs({ db, config, events, clock, box, definitions, sessions, fetchImpl });
     const recordings = createRecordings({ db, config, events, clock, definitions, sessions, workers, log, fetchImpl });
-    return { definitions, workers, sessions, outputs, recordings };
+    // Twitch and Kick accounts a person connected (server/accounts): the chat relay writes as them.
+    const accounts = createAccounts({ db, box, clock, providers: createProviders({ config, fetchImpl }), definitions, log });
+    return { definitions, workers, sessions, outputs, recordings, accounts };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {

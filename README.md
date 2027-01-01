@@ -146,6 +146,11 @@ Written to `event_outbox` in the same transaction as the change (openvibe-sdk `c
 | `openre.recording.requested` | `recording` | Media accepted the recording request (Media app + VOD id) |
 | `openre.recording.failed` | `recording` | a recording could not start (e.g. `recording is not available for jsmpeg`) |
 | `openre.key.rotated` | `stream` | new key id + hint, retired key ids, grace end |
+| `openre.chat.message` | `chat_line` | a line of a destination's Twitch chat (writer, badges, emotes, reply, born on); only with `OPENRE_CHAT_RELAY=on` and the destination's `chat_read` on; `echo: true` when it is our own copy written there by one chat everywhere (`OPENRE_CHAT_RELAY_OUT`, destinations with `chat_write` on) |
+| `openre.chat.deleted` | `destination` | the platform took lines away (ids, one writer, or all) |
+| `openre.chat.status` | `destination` | a chat connected, is reconnecting (reason in plain words) or stopped |
+
+Chat lines are not written inside a transaction: there is no change to go with them. Their payload schemas are proposed in [docs/capabilities-proposal/events/](docs/capabilities-proposal/events/).
 
 ## Playback
 
@@ -228,6 +233,34 @@ mirror makes each session a live stream on `openvibe.live/@username`, with chat,
 - **Config:** `OV_LIVE_INTERNAL_URL` (default `http://127.0.0.1:3000`). `OPENRE_LIVE_LINK=off` turns linking off, and
   it is off in a restore drill and without `OV_OAUTH_CLIENT_SECRET`.
 - **Test:** `test/live-link.test.js`.
+
+## Live's one feed
+
+A stream on Live's media plane with at least one destination on is handed over once, on this server, without a second
+encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by default):
+
+- **Announce:** Live (`svc:live`, capability `openre.stream.write`, `X-OV-Subject` = the owner) sends
+  `POST /api/v1/live-feeds { live_slot_id, live_stream_id, codecs: { video, audio } }`, where `codecs` are the RTP
+  parameters of the plane's plain consumers. The stream is the one whose `live:managed_stream` ref is the slot. The
+  answer is `{ feed: { session_id, video: { ip, port, rtcp_port }, audio } }`; the plane sends plain RTP there (it has
+  `can: plain`). 409 `openre.feed_no_destination` while no destination is on: enabled, not held, with a stream key, on
+  a stream that is not record-only (`store.outputs.canSend`, the coordinator's rule). Two announces at once get one
+  session and its ports. No recording is asked of Media for it: Live records its own stream.
+- **Why plain RTP, not WHIP:** the plane's mediasoup is ICE-lite and cannot dial our ICE-lite SFU, so WHIP would need a
+  new WebRTC client in Live. With plain RTP, one PlainRTP producer per kind goes into the WebRTC worker's router, and
+  the stream is an ordinary WebRTC session: outputs, health, the circuit breaker, delivery receipts and thumbnails work
+  as they do.
+- **Live restarting:** the plane keeps sending. A repeated announce gets the same session and ports.
+- **A worker being replaced:** when its generation drains, the feed's session ends (`feed_handover`) and the newest
+  generation takes the feed and asks Live to send it to its own ports
+  (`PUT <OV_LIVE_INTERNAL_URL>/internal/openre/feeds/<live_stream_id>`, Network token for `openvibe.live`). A newer
+  generation or Live that times out or answers 5xx is asked again; with no newer generation the feed stays on the
+  draining one until one is ready or the drain deadline.
+- **Stops** when no RTP came for `OPENRE_WEBRTC_MEDIA_STALL_MS` (`feed_stopped`), when Live ends the session
+  (`POST /api/v1/sessions/:id/end`), or when no destination is on (`no_destination`).
+- **Tests:** `test/live-feed.test.js` (real ffmpeg as the plane), `test/live-feed-e2e.test.js` (mediasoup, a fake
+  destination and a dead one), `test/live-feed-faults.test.js` (two announces at once, the destination rule, a disabled
+  stream, an older or absent worker, no second recording, the hand-over and Live answering 5xx).
 
 ## Live integration (patch)
 

@@ -48,7 +48,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     // Public streaming capability discovery (Streaming Core order step 8): anonymous metadata, before credentialed /api/v1.
     require('./streaming-capabilities').mountPublicCapabilities(app, { config, contracts });
     // Public destination-platform list (plan 66): one typed list for Live, the SDK and the site, before /api/v1 auth.
-    require('./platforms').mountPublicPlatforms(app);
+    require('./platforms').mountPublicPlatforms(app, config.outputs);
     // One W3C trace across services (openvibe-shared/trace): calls made while serving a request carry its traceparent.
     require('openvibe-shared/trace').install(app);
     app.use((req, res, next) => {
@@ -182,6 +182,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     // Control first (openre.resource.control: suspend or resume a person's definition), then the index.
     app.use('/api/v1/resources/control', require('./registry/resource-control').router({ db, store, guard: auth.guard('openre.resource.control') }));
     app.use('/api/v1/resources', resourceIndex.router({ db, guard: auth.guard('openre.resource.read') }));
+    // A person's own machine (OpenVibe.Link, kind restream-own): off until OPENRE_OWN_MACHINES is on.
+    app.use('/api/v1', require('./api/own-machines').createOwnMachinesRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
 
     // Public HTTP-FLV playback of a live session, proxied from the worker that holds it. A viewer
@@ -204,6 +206,11 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     });
 
     app.use('/auth', createSsoRoutes({ config, auth, fetchImpl }));
+    // Connecting Twitch and Kick with the platform's own sign-in (server/accounts/routes.js, OPENRE_ACCOUNTS, off by default).
+    if (config.accounts.enabled) {
+        const { createProviders } = require('./accounts/providers');
+        app.use('/accounts', require('./accounts/routes').createAccountRoutes({ config, auth, accounts: store.accounts, providers: createProviders({ config, fetchImpl }) }));
+    }
     // Crawl and machine-readability artifacts (robots.txt, sitemap.xml, llms.txt): openvibe-shared/seo.
     app.use('/', createDiscoveryRoutes({ config, releaseLastmod: release.full().released_at === release.full().booted_at ? undefined : release.full().released_at }));
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the two

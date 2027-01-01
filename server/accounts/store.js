@@ -1,0 +1,126 @@
+'use strict';
+/**
+ * Connected accounts (migrations/0012): one a person and platform, tokens sealed in the destination-key box.
+ *
+ *   connect(owner, platform, tokens, who)   after the platform's sign-in: a new generation, state connected
+ *   list(owner)                             what the Go live panel shows; never a token
+ *   remove(owner, platform)                 forgets it here (and, best effort, at the platform)
+ *   token(owner, platform)                  a working access token, renewed a minute before it ends, or null
+ *   forDestination(target)                  what server/chat/writers.js writes as, for a destination of the
+ *                                           owner's own channel with the chat right, or null
+ *   bring(owner, platform, fields)          scripts/accounts-from-live.js: never over an account connected here
+ *
+ * Renewing: one at a time an account in this process; the new tokens are written only while the generation is the
+ * one read, so a person who connected again meanwhile keeps their new sign-in. When the platform refuses the renewal
+ * the account says, in plain words, to connect again; a platform that did not answer is tried at the next need.
+ */
+const { PROVIDERS, purposesOf, scopeList } = require('./providers');
+
+const EARLY_MS = 60_000;
+const fold = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function createAccounts({ db, box, clock = { now: () => Date.now() }, providers, definitions, log = console }) {
+    const now = () => clock.now();
+    const q = {
+        get: db.prepare('SELECT * FROM connected_accounts WHERE owner_subject = ? AND platform = ?'),
+        list: db.prepare('SELECT * FROM connected_accounts WHERE owner_subject = ? ORDER BY platform'),
+        upsert: db.prepare(`INSERT INTO connected_accounts (owner_subject, platform, account_id, login, name, scopes, access_enc, refresh_enc,
+                expires_at, state, error, source, generation, created_at, updated_at)
+            VALUES (@owner, @platform, @account_id, @login, @name, @scopes, @access, @refresh, @expires, 'connected', NULL, @source, 1, @now, @now)
+            ON CONFLICT (owner_subject, platform) DO UPDATE SET account_id = @account_id, login = @login, name = @name, scopes = @scopes,
+                access_enc = @access, refresh_enc = @refresh, expires_at = @expires, state = 'connected', error = NULL, source = @source,
+                generation = connected_accounts.generation + 1, updated_at = @now`),
+        bring: db.prepare(`INSERT INTO connected_accounts (owner_subject, platform, account_id, login, name, scopes, access_enc, refresh_enc,
+                expires_at, state, source, created_at, updated_at)
+            VALUES (@owner, @platform, @account_id, @login, @name, @scopes, @access, @refresh, @expires, 'connected', 'live', @now, @now)
+            ON CONFLICT (owner_subject, platform) DO NOTHING`),
+        renewed: db.prepare(`UPDATE connected_accounts SET access_enc = @access, refresh_enc = COALESCE(@refresh, refresh_enc), expires_at = @expires,
+                scopes = CASE WHEN @scopes = '' THEN scopes ELSE @scopes END, updated_at = @now
+            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation`),
+        takenBack: db.prepare(`UPDATE connected_accounts SET state = 'connect_again', error = @error, updated_at = @now
+            WHERE owner_subject = @owner AND platform = @platform AND generation = @generation`),
+        remove: db.prepare('DELETE FROM connected_accounts WHERE owner_subject = ? AND platform = ? RETURNING platform, access_enc'),
+    };
+    const renewing = new Map();
+
+    const view = (r) => ({
+        platform: r.platform,
+        state: r.state,
+        login: r.login,
+        name: r.name || r.login,
+        can: purposesOf(r.platform, r.scopes),
+        message: r.state === 'connect_again' ? (r.error || `${PROVIDERS[r.platform].name} took the sign-in back. Connect ${PROVIDERS[r.platform].name} again.`) : null,
+        connected_at: new Date(Number(r.updated_at)).toISOString(),
+    });
+    const sealed = (t) => ({ access: box.seal(t.access), refresh: t.refresh ? box.seal(t.refresh) : null, expires: t.expiresIn ? now() + t.expiresIn : null });
+
+    async function connect(owner, platform, tokens, who) {
+        await q.upsert.run({ owner, platform, ...who, scopes: tokens.scopes.join(' '), ...sealed(tokens), source: 'openre', now: now() });
+        return view(await q.get.get(owner, platform));
+    }
+
+    async function renew(r) {
+        const gen = Number(r.generation);
+        const where = { owner: r.owner_subject, platform: r.platform, generation: gen, now: now() };
+        try {
+            const t = await providers.renew(r.platform, box.open(r.refresh_enc));
+            // Connected again meanwhile (maybe another account): neither written nor handed out; the next need reads the new one.
+            const res = await q.renewed.run({ ...where, ...sealed(t), scopes: t.scopes.join(' ') });
+            return res.changes > 0 ? t.access : null;
+        } catch (err) {
+            if (err && err.takenBack) {
+                const name = PROVIDERS[r.platform].name;
+                await q.takenBack.run({ ...where, error: `${name} took the sign-in back. Connect ${name} again in Go live.` });
+            } else log.warn(`[accounts] ${r.platform} renewal for ${r.owner_subject} waits: ${err && err.message}`);
+            return null;
+        }
+    }
+
+    async function token(owner, platform) {
+        const r = await q.get.get(owner, platform);
+        if (!r || r.state !== 'connected' || !r.access_enc) return null;
+        if (!r.expires_at || Number(r.expires_at) - now() > EARLY_MS) return { token: box.open(r.access_enc), row: r };
+        if (!r.refresh_enc) return null;
+        const key = `${owner}:${platform}:${r.generation}`;
+        if (!renewing.has(key)) renewing.set(key, renew(r).finally(() => renewing.delete(key)));
+        const access = await renewing.get(key);
+        return access ? { token: access, row: r } : null;
+    }
+
+    async function forDestination(target) {
+        if (!target || !PROVIDERS[target.platform]) return null;
+        const d = await definitions.row(target.stream_id);
+        if (!d) return null;
+        // Only the owner's own channel: their account is its broadcaster, and nobody else's chat is written as them.
+        const fits = (r) => r && purposesOf(r.platform, r.scopes).includes('chat') && fold(r.login) !== '' && fold(r.login) === fold(target.room);
+        if (!fits(await q.get.get(d.owner_subject, target.platform))) return null;
+        // Checked again on the row the token came from: a connect in between may have been another account.
+        const t = await token(d.owner_subject, target.platform);
+        if (!t || !fits(t.row)) return null;
+        return { token: t.token, user_id: t.row.account_id, login: t.row.login, broadcaster_id: t.row.account_id, moderator: true, can_delete: false };
+    }
+
+    async function remove(owner, platform) {
+        // The row deleted is the one revoked, even when a connect came just before.
+        const r = await q.remove.get(owner, platform);
+        if (!r) return false;
+        if (r.access_enc && providers.configured(platform)) await providers.revoke(platform, box.open(r.access_enc)).catch(() => {});
+        return true;
+    }
+
+    async function bring(owner, platform, f) {
+        const t = { access: f.access_token, refresh: f.refresh_token || null, expiresIn: null };
+        const s = sealed(t);
+        const res = await q.bring.run({ owner, platform, account_id: String(f.account_id), login: f.login ? String(f.login).toLowerCase() : null, name: f.name || null,
+            scopes: scopeList(f.scope).join(' '), access: s.access, refresh: s.refresh, expires: f.expires_at ? Number(f.expires_at) : null, now: now() });
+        return res.changes > 0;
+    }
+
+    return {
+        connect, token, forDestination, remove, bring,
+        list: async (owner) => (await q.list.all(owner)).map(view),
+        get: async (owner, platform) => { const r = await q.get.get(owner, platform); return r ? view(r) : null; },
+    };
+}
+
+module.exports = { createAccounts };
