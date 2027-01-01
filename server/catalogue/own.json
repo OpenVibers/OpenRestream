@@ -53,9 +53,9 @@
    "aka": [],
    "can": {
     "video": true,
-    "chat_read": false,
+    "chat_read": true,
     "chat_write": false,
-    "log": false,
+    "log": true,
     "controls": false,
     "link": false
    },
@@ -75,7 +75,7 @@
      "aac"
     ],
     "simulcast": "allowed",
-    "note": "Your own Owncast server: rtmp://your-server:1935/live and the key from its admin page."
+    "note": "Your own Owncast server: rtmp://your-server:1935/live and the key from its admin page; its web address brings its chat into the one chat."
    },
    "languages": [
     "any"

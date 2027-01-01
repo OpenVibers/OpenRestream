@@ -65,6 +65,7 @@ const DESTINATIONS = [
     { id: 'twitch', name: 'Twitch', server: 'rtmps://live.twitch.tv/app', channel: 'channel name', text: 'Your Twitch ingest server and stream key from the Twitch dashboard.' },
     { id: 'youtube', name: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2', channel: 'channel ID (UC…)', text: 'The RTMP or RTMPS URL and stream key from YouTube Studio\'s Go live page.' },
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
+    { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
@@ -578,7 +579,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
 <label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
 <p class="muted" id="dest-server-hint">Empty uses the platform's nearest server, such as Twitch rtmps://live.twitch.tv/app or YouTube rtmp://a.rtmp.youtube.com/live2. Where the platform has none to share (Kick, TikTok …), paste the URL from the page with your key. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
 <div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
-<label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
+<label for="dest-channel">Channel (optional, for viewer counts and chat)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="200" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
 ${shapeFields(x)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
