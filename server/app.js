@@ -204,6 +204,11 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     });
 
     app.use('/auth', createSsoRoutes({ config, auth, fetchImpl }));
+    // Connecting Twitch and Kick with the platform's own sign-in (server/accounts/routes.js, OPENRE_ACCOUNTS, off by default).
+    if (config.accounts.enabled) {
+        const { createProviders } = require('./accounts/providers');
+        app.use('/accounts', require('./accounts/routes').createAccountRoutes({ config, auth, accounts: store.accounts, providers: createProviders({ config, fetchImpl }) }));
+    }
     // Crawl and machine-readability artifacts (robots.txt, sitemap.xml, llms.txt): openvibe-shared/seo.
     app.use('/', createDiscoveryRoutes({ config, releaseLastmod: release.full().released_at === release.full().booted_at ? undefined : release.full().released_at }));
     // The agent layer (openvibe-shared/agent-layer): /.well-known/agent.json, and the Markdown twins of the two

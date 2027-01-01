@@ -221,6 +221,17 @@ function load(env = process.env) {
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
         },
 
+        // ── Connected accounts (server/accounts) ────────────────
+        // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's
+        // own sign-in, and the chat relay writes as that account. Each app's redirect URI is
+        // <BASE_URL>/accounts/<platform>/callback; use Live's own Twitch and Kick apps, so the accounts brought over
+        // from Live (scripts/accounts-from-live.js) keep renewing.
+        accounts: {
+            enabled: bool(env.OPENRE_ACCOUNTS, false),
+            twitch: { clientId: env.TWITCH_CLIENT_ID || '', clientSecret: env.TWITCH_CLIENT_SECRET || '' },
+            kick: { clientId: env.KICK_CLIENT_ID || '', clientSecret: env.KICK_CLIENT_SECRET || '' },
+        },
+
         // ── Recording requests (OpenVibe.Media) ─────────────────
         media: {
             url: trim(env.MEDIA_URL || 'http://127.0.0.1:4100'),
