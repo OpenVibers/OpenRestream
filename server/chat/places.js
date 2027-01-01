@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Chat places (migrations/0024): a Discord channel or a Telegram group that a stream's one chat also writes in, beside
+ * Chat places (migrations/0025): a Discord channel or a Telegram group that a stream's one chat also writes in, beside
  * its destinations (server/chat/relay-out.js), at most MAX_A_STREAM a stream. A place is
  *   { id, stream_id, platform: 'discord' | 'telegram', name, on, room, has_secret, hint, state: ready | connect_again,
  *     writes (the one chat writes there: placeWrites), message }

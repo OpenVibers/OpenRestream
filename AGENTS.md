@@ -75,7 +75,7 @@ pings, no previews); YouTube `liveChatMessages.insert` counting the day's quota 
 (`OPENRE_CHAT_YOUTUBE_UNITS`, 3000: fewer lines a window, so more gathered, as it runs low; stops in plain words at the
 end); Telegram as the streamer's bot; Owncast by `POST /api/integrations/chat/send` with the access token pasted on the destination
 (`chat_token`, sealed like the key, `has_chat_token`; our copy comes back known by its text from a bot). Chat places
-(`server/chat/places.js`, `server/api/chat-places.js`, migration 0024, table `chat_places`, same switch): a Discord channel
+(`server/chat/places.js`, `server/api/chat-places.js`, migration 0025, table `chat_places`, same switch): a Discord channel
 (secret: its webhook address) or a Telegram group (secret: the streamer's own bot token, `room`: chat id or @name) of a
 stream, at most 5, in the destinations' route style and checks; the secret sealed in the destination-key box, answered only
 as `has_secret` + `hint` (last 4); `POST /api/v1/chat-places/:id/test` sends "OpenVibe is connected to this chat." and says
