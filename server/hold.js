@@ -1,7 +1,7 @@
 'use strict';
 /**
  * The streamer's own hold (workers/hold-relay.js): how long a lost source is held on the card, and the card's colours.
- * Stored on the stream (stream_definitions.hold_minutes, hold_background, hold_text; migration 0018). The server switch
+ * Stored on the stream (stream_definitions.hold_minutes, hold_background, hold_text; migration 0019). The server switch
  * OPENRE_HOLD still says whether this OpenRestream holds at all.
  */
 const MINUTES = Object.freeze([0, 2, 5, 15, 60]);
