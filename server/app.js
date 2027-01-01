@@ -182,6 +182,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     // Control first (openre.resource.control: suspend or resume a person's definition), then the index.
     app.use('/api/v1/resources/control', require('./registry/resource-control').router({ db, store, guard: auth.guard('openre.resource.control') }));
     app.use('/api/v1/resources', resourceIndex.router({ db, guard: auth.guard('openre.resource.read') }));
+    // A person's own machine (OpenVibe.Link, kind restream-own): off until OPENRE_OWN_MACHINES is on.
+    app.use('/api/v1', require('./api/own-machines').createOwnMachinesRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
 
     // Public HTTP-FLV playback of a live session, proxied from the worker that holds it. A viewer

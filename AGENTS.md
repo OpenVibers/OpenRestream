@@ -59,6 +59,15 @@ service principals and typed tokens such as realtime tickets/FedCM assertions ar
 their own streams; Network role `admin` is staff. UI forms carry a CSRF token derived from the session
 cookie; cookies are SameSite=Lax.
 
+**A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
+machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
+`on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
+with `where: own` has its outputs given only to that person's ready machines (the least loaded first), never to our
+server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
+`where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
+(`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
+its outputs with a new epoch; an older epoch's report changes nothing. A machine token opens no other route.
+
 ## Secrets and security
 
 Ingest keys are 256-bit (`ork_` + 43 base64url), SHA-256 at rest, compared by indexed lookup inside the

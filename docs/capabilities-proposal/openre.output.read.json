@@ -17,6 +17,7 @@
     "GET /api/v1/streams/:id/destinations",
     "GET /api/v1/sessions/:id/outputs",
     "GET /api/v1/destinations/:id/logs",
-    "GET /api/v1/outputs/:id/logs"
+    "GET /api/v1/outputs/:id/logs",
+    "GET /api/v1/own-machines"
   ]
 }
