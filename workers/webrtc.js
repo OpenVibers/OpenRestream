@@ -538,7 +538,7 @@ function createWebrtc({ rt, log = console, exit = (code) => process.exit(code), 
     }
 
     async function sourceBack(sess) {
-        if (!sess.held || sess.ended) return;   // once: the relay (its first packet) and the feed's watch (its bytes) both say so
+        if (!sess.held || sess.ended) return;   // once: the relay (an output on the source again) or the feed's watch (RTP, no output)
         clearTimeout(sess.held.timer);
         sess.timers.delete(sess.held.timer);
         sess.held = null;

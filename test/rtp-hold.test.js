@@ -109,20 +109,21 @@ t('source → card → source: one SSRC and payload type, no step back or hole, 
     await waitFor(() => out.got.length > 25, { what: 'the card at the output' });
     assert.strictEqual(cards.length, 1, 'one card encoder');
     assert.match(cards[0].args.join(' '), /s=320x240/, 'the source\'s own size');
-    // Back from a new sender (a new consumer: its own SSRC and numbers): its first packet ends the hold, and a key frame
-    // is asked for at once; the output goes on from the key frame.
+    // Back from a new sender (a new consumer: its own SSRC and numbers): its first packet switches the relay, and a key
+    // frame is asked for at once; the output goes on from the key frame, and only then is the hold over for the worker.
     const back = sender();
     let seq2 = 9;
     let ts2 = 4000000000;
     asks = 0;
     for (let i = 0; i < 3; i++) await send(back, vp8(seq2++, ts2 += 3000, 0x99), to.video.port);
     await waitFor(() => relay.state() === 'source', { what: 'the comeback' });
-    assert.strictEqual(comebacks, 1, 'the worker is told once');
     assert.ok(asks >= 1, 'a key frame is asked for at once');
     await sleep(50);
+    assert.strictEqual(comebacks, 0, 'no picture of the source is out yet: the hold time goes on');
     const before = out.got.length;
     for (let i = 0; i < 10; i++) { await send(back, vp8(seq2++, ts2 += 3000, 0x99, { key: i === 0 }), to.video.port); await sleep(10); }
     await waitFor(() => cards[0].killed, { what: 'the card stopped once the output is back' });
+    assert.strictEqual(comebacks, 1, 'the worker is told once, when the output shows the source again');
     const got = out.got;
     const fromBack = got.slice(before).findIndex(x => x.key);
     assert.ok(fromBack >= 0, 'the new sender\'s key frame reached the output');
@@ -165,6 +166,28 @@ t('an output that joins while the source is away starts the card; lost again bef
     assert.ok(to.video.port > 0);
     relay.close();
     assert.ok(cards[0].killed, 'closed with the session');
+    out.close();
+});
+
+t('lost and back before the card\'s first key frame: the output never left the source, and its next packet ends the hold', async () => {
+    const out = await sink();
+    let comebacks = 0;
+    const quiet = () => { const p = new EventEmitter(); p.stderr = new EventEmitter(); p.kill = () => {}; return p; };   // a card that sends nothing yet
+    const relay = createRtpHold({ sessionId: 'ses_test4', config: { outputs: { ffmpegPath: 'ffmpeg' } }, log: silent, spawnImpl: quiet, onSource: () => { comebacks++; } });
+    const to = await relay.open('h1', { video: out.port, audio: 0 });
+    relay.describe('h1', 'video', { payloadType: 101, clockRate: 90000, mimeType: 'video/VP8', ssrc: 3 });
+    const src = sender();
+    await send(src, vp8(1, 1, 0x77, { key: true }), to.video.port);
+    await waitFor(() => out.got.length === 1, { what: 'the source at the output' });
+    assert.strictEqual(relay.sourceQuietMs() < 5000, true);
+    relay.lost();
+    assert.strictEqual(comebacks, 0);
+    await send(src, vp8(2, 3001, 0x77), to.video.port);
+    await waitFor(() => out.got.length === 2, { what: 'the source still at the output' });
+    assert.strictEqual(relay.state(), 'source');
+    assert.strictEqual(comebacks, 1, 'its picture went out: the hold is over');
+    relay.close();
+    src.close();
     out.close();
 });
 

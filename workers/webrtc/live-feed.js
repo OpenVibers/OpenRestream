@@ -161,7 +161,10 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
 
     /**
      * Live on the first RTP; over when none came for mediaStallMs. With the hold (sess.relay) a live feed with no RTP for
-     * config.hold.stallMs is a lost source instead: the card, the stream's own minutes; RTP again is its comeback.
+     * config.hold.stallMs is a lost source instead: the card, the stream's own minutes, run once from the loss. RTP again
+     * is not yet the comeback: the hold ends when an output shows the source again (the relay's onSource, at a key
+     * frame); RTP that comes and goes without a picture puts the card back, and the time goes on. A held feed with no
+     * output to show it to is back on its first RTP.
      */
     function watch(sess) {
         const stallMs = Math.max(1000, Number(config.webrtc.mediaStallMs) || 20000);
@@ -175,10 +178,14 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
             if (bytes > (sess.feed.seen || 0)) {
                 sess.feed.seen = bytes;
                 quietSince = Date.now();
-                if (sess.held) await worker.sourceBack(sess);
+                if (sess.held && !(sess.relay.outputs() > 0)) await worker.sourceBack(sess);
                 await worker.goLive(sess);
             } else if (sess.relay && sess.live) {
-                if (!sess.held && Date.now() - quietSince >= Math.max(500, Number(config.hold.stallMs) || 3000)) await worker.sourceLost(sess);
+                const holdStallMs = Math.max(500, Number(config.hold.stallMs) || 3000);
+                const quiet = Date.now() - quietSince >= holdStallMs;
+                if (quiet && !sess.held) await worker.sourceLost(sess);
+                // Came and went with no picture out (the relay's own last packet: the transport's count may lag it).
+                else if (quiet && sess.relay.state() === 'source' && sess.relay.sourceQuietMs() >= holdStallMs) sess.relay.lost();
             } else if (Date.now() - quietSince >= stallMs) {
                 log.log(`[webrtc] Live feed ${sess.sessionId}: no RTP for ${Math.round(stallMs / 1000)} s; ending it`);
                 return worker.safe(worker.endSession(sess.sessionId, 'feed_stopped'), 'feed stall end');

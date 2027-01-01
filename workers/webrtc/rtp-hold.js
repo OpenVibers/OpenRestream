@@ -101,13 +101,18 @@ async function bindPair(onMessage) {
 function closePair(p) { for (const s of [p && p.rtp, p && p.rtcp]) { try { if (s) s.close(); } catch { /* closed */ } } }
 
 /**
- * createRtpHold({ sessionId, look, config, log, spawnImpl, askKeyframe, onSource }) → { open, describe, remove, lost, back, state, close }
+ * createRtpHold({ sessionId, look, config, log, spawnImpl, askKeyframe, onSource }) → { open, describe, remove, lost, back, state, close,
+ * outputs, sourceQuietMs }
  * look(): the stream's { background, text }. askKeyframe(): ask the source for a key frame (the outputs' consumers).
- * onSource(): the source sent again while held (the relay is back on it already; the worker ends the hold).
+ * onSource(): after lost(), the source's pictures are out again: an output is back on the source at its key frame (an
+ * output with no video: its sound). The worker ends the hold then, not at the source's first packet, as the RTMP hold does
+ * (workers/rtmp-ingest.js): the streamer's hold time runs once, from the loss until the source is seen again.
  */
 function createRtpHold({ sessionId, look = () => ({}), config, log = console, spawnImpl = spawn, askKeyframe = () => {}, onSource = () => {}, now = Date.now }) {
     const legs = new Map();   // egress handle → { video, audio }: { pair, target, pt, clock, codec, ssrc, seg, last }
     let held = false;
+    let waiting = false;      // lost() and no output back on the source yet: onSource() is still to come
+    let sourceAt = 0;         // when the source's last packet came, to any output
     let closed = false;
     let card = null;          // { proc, video, audio } while the card runs
     let size = null;          // the source's picture size, from its key frames
@@ -120,8 +125,8 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
         if (from === 'source' && k.from && rinfo && rinfo.port !== k.from) return;   // only this output's own consumer
         if (from === 'source' && r.pt !== k.pt) return;   // RTX and anything else the output was not told of
         // The source's first packet while held is its comeback: switching now, not at the worker's next look, keeps the
-        // key frame it very likely starts with.
-        if (from === 'source' && held) { back(); onSource(); }
+        // key frame it very likely starts with. The hold ends when an output shows it (below).
+        if (from === 'source') { sourceAt = now(); if (held) back(); }
         const video = k.kind === 'video';
         if (from === 'source' && video && /vp8/i.test(k.codec)) { const s = vp8Size(b, r); if (s) size = s; }
         if (!k.seg || k.seg.from !== from || k.seg.ssrc !== r.ssrc) {
@@ -146,6 +151,7 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
         out.writeUInt32BE(k.ssrc, 8);
         if (!k.last || ((seq - k.last.seq) & 0xffff) < 0x8000) k.last = { seq, ts, at: now() };
         k.pair.rtp.send(out, k.target, '127.0.0.1');
+        if (from === 'source' && waiting && k.picture) { waiting = false; onSource(); }
     }
 
     /** An output's kinds: the ports its consumers send to (→ { video: { port, rtcpPort } | null, audio }). */
@@ -160,6 +166,7 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
             answer[kind] = { port: k.pair.port, rtcpPort: k.pair.rtcpPort };
         }
         if (closed) { for (const k of Object.values(leg)) closePair(k.pair); throw new Error('the session ended'); }
+        for (const k of Object.values(leg)) k.picture = k.kind === 'video' || !leg.video;   // what shows the source is back
         legs.set(handle, leg);
         return answer;
     }
@@ -224,6 +231,7 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
     function lost() {
         if (held || closed) return;
         held = true;
+        waiting = true;
         log.log(`[hold] ${sessionId}: source stopped; the card is on`);
         if (card) return;   // still on for an output that had not switched back yet
         startCard().catch((err) => log.error(`[hold] ${sessionId}: card failed: ${err.message}`));
@@ -249,7 +257,8 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
         for (const h of [...legs.keys()]) remove(h);
     }
 
-    return { open, describe, remove, lost, back, close, state: () => (closed ? 'closed' : held ? 'card' : 'source'), outputs: () => legs.size };
+    return { open, describe, remove, lost, back, close, state: () => (closed ? 'closed' : held ? 'card' : 'source'), outputs: () => legs.size,
+        sourceQuietMs: () => (sourceAt ? now() - sourceAt : Infinity) };
 }
 
 module.exports = { createRtpHold, rtpInfo, isKeyframe, vp8Size, rtpCardArgs };

@@ -128,7 +128,7 @@ t('teardown of the API part', async () => {
 });
 
 // ── The feed part alone: a stand-in worker, the real store for the destination rule ──
-function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 } } = {}) {
+function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 }, worker: own = {}, sfu = gatedSfu(), config: more = {} } = {}) {
     const sessions = new Map();
     const ended = [];
     const pending = [];
@@ -145,14 +145,14 @@ function part({ next = null, fetchImpl, me = { id: 'wrk_old', generation: 1 } } 
         endSessionRecord: async (s, reason) => w.endSession(s.sessionId, reason),
         startThumbnails() {}, timer() {}, withHold() {},
         safe: (p) => { pending.push(Promise.resolve(p)); return p; },
+        ...own,
     };
     const store = {
         definitions: { get: async (id) => ({ id, state: 'active' }) },
         outputs: api.rt.store.outputs,
         workers: { newestReady: async () => next },
     };
-    const config = { oauth: { clientId: 'openre', clientSecret: 'fixture-client-secret' }, networkInternalUrl: 'http://network.test', liveFeed: { liveUrl: 'http://live.test' }, webrtc: { mediaStallMs: 600000 } };
-    const sfu = gatedSfu();
+    const config = { oauth: { clientId: 'openre', clientSecret: 'fixture-client-secret' }, networkInternalUrl: 'http://network.test', liveFeed: { liveUrl: 'http://live.test' }, webrtc: { mediaStallMs: 600000 }, ...more };
     const f = createLiveFeeds({ store, config, sfu, worker: w, log: silent, fetchImpl, retryMs: [0, 0, 0, 0] });
     return { f, sessions, ended, pending, sfu };
 }
@@ -269,6 +269,53 @@ t('draining with no newer generation keeps the feed here (it ended at once, the 
     assert.strictEqual(posts[1].url, 'http://127.0.0.1:4999/feed');
     assert.strictEqual(posts[1].body.handover, true);
     assert.strictEqual(posts[1].body.live_stream_id, '9101');
+});
+
+t('a held feed with outputs is back when they show the source, not at its first RTP; RTP that stops again brings the card back, the time going on', async () => {
+    const s = await stream();
+    let bytes = 0;
+    const checks = [];   // the feed's watch, one look at a time
+    const calls = [];
+    const relay = { n: 1, on: 'source', quiet: 0, outputs: () => relay.n, state: () => relay.on, sourceQuietMs: () => relay.quiet, lost() { calls.push('card again'); relay.on = 'card'; } };
+    const sfu = gatedSfu();
+    sfu.createPlainProducer = async () => ({ transport: { getStats: async () => [{ bytesReceived: bytes }] }, producerId: 'p1', port: 31000, rtcpPort: null });
+    const p = part({ sfu, config: { hold: { stallMs: 500 } }, worker: {
+        timer: (sess, fn) => { checks.push(fn); },
+        goLive: async (sess) => { sess.live = true; },
+        withHold: (sess) => { sess.relay = relay; },
+        sourceLost: async (sess) => { calls.push('lost'); sess.held = { since: Date.now() }; relay.on = 'card'; },
+        sourceBack: async (sess) => { calls.push('back'); sess.held = null; },
+    } });
+    assert.strictEqual((await p.f.take(feedOf(s.definition.id))).status, 201);
+    const sess = [...p.sessions.values()][0];
+    /** One look of the watch, the clock `ahead` ms on (no waiting: the quiet time is read from Date.now). */
+    const look = async (ahead = 0) => {
+        const real = Date.now;
+        const at = real() + ahead;
+        Date.now = () => at;
+        try { await checks.shift()(); } finally { Date.now = real; }
+    };
+    bytes = 100;
+    await look();
+    assert.strictEqual(sess.live, true);
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost'], 'no RTP for the hold\'s stall time: the source is lost');
+    bytes = 200;
+    relay.on = 'source';   // the relay takes the comeback's first packet and waits for its key frame
+    await look();
+    assert.deepStrictEqual(calls, ['lost'], 'RTP alone, no picture out yet: still held, the time of this loss goes on');
+    assert.ok(sess.held);
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost'], 'the relay had a packet of it just now (the transport\'s count lags): not yet');
+    relay.quiet = 1000;
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost', 'card again'], 'it stopped again with no picture out: the card, not a new hold time');
+    await look(1000);
+    assert.deepStrictEqual(calls, ['lost', 'card again'], 'once');
+    relay.n = 0;   // no output to show it to: its RTP is the comeback
+    bytes = 300;
+    await look();
+    assert.deepStrictEqual(calls, ['lost', 'card again', 'back']);
 });
 
 t('teardown', async () => {
