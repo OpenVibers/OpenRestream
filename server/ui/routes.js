@@ -71,9 +71,9 @@ const DESTINATIONS = [
 const ROBOT = { id: 'robotstreamer', name: 'RobotStreamer', channel: 'robot id (needed)' };
 // A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
 // custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
-const platformOf = (id) => {
+const platformOf = (id, outputs = {}) => {
     const p = catalogue.entry(id);
-    if (!p) return null;
+    if (!p || (p.setting && !outputs[p.setting])) return null;   // a place that waits for its setting is not offered
     const near = catalogue.nearestServer(p);
     return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: ([...DESTINATIONS, ROBOT].find((x) => x.id === id) || {}).channel || null };
 };
@@ -569,7 +569,7 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
         const picker = platformPicker(cur, config.outputs);
-        const channelLabels = [...DESTINATIONS, ...(config.outputs.robotstreamer || cur === ROBOT.id ? [ROBOT] : [])].filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
+        const channelLabels = [...DESTINATIONS, ...(config.outputs.robotstreamer ? [ROBOT] : [])].filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
         // timeout) is judged against what the owner saw, not against what the first save already wrote.
@@ -630,7 +630,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
-        const p = platformOf(platform);
+        const p = platformOf(platform, config.outputs);
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }

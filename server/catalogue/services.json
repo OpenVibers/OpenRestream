@@ -8,6 +8,14 @@
    "aka": [
     "Restream"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -145,6 +153,14 @@
    "aka": [
     "Castr.io"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -312,6 +328,14 @@
    "aka": [
     "livepush.io"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -414,6 +438,14 @@
    "aka": [
     "Switchboard"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -449,6 +481,14 @@
    "id": "streamway",
    "name": "Streamway",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -491,6 +531,14 @@
    "aka": [
     "PolyStreamer.com"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -564,6 +612,14 @@
     "Konduit",
     "The Konduit"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -602,6 +658,14 @@
     "IRL Toolkit",
     "irl.run"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -695,6 +759,14 @@
     "VRChat",
     "VR CDN"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -733,6 +805,14 @@
     "Vault",
     "CommanderRoot"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -776,6 +856,14 @@
     "WP Stream",
     "WordPress"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -836,6 +924,14 @@
    "id": "uscreen",
    "name": "Uscreen",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -871,6 +967,14 @@
    "id": "viloud",
    "name": "Viloud",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -908,6 +1012,14 @@
    "aka": [
     "Lightcast"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -955,6 +1067,14 @@
    "aka": [
     "Luzento.com"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -990,6 +1110,14 @@
    "id": "lovecast",
    "name": "Lovecast",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1027,6 +1155,14 @@
    "aka": [
     "Enchant"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1064,6 +1200,14 @@
    "aka": [
     "EventLive"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1099,6 +1243,14 @@
    "id": "phonelivestreaming",
    "name": "PhoneLiveStreaming",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1137,6 +1289,14 @@
     "Cloudflare",
     "Stream Live"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -1180,6 +1340,14 @@
    "aka": [
     "Mux Video"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -1246,6 +1414,14 @@
     "AWS IVS",
     "Amazon Interactive Video"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [
@@ -1278,6 +1454,14 @@
    "aka": [
     "apivideo"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1315,6 +1499,14 @@
    "aka": [
     "Bitmovin Streams"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1350,6 +1542,14 @@
    "id": "dacast",
    "name": "Dacast",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1380,6 +1580,14 @@
    "id": "vindral",
    "name": "Vindral",
    "aka": [],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1419,6 +1627,14 @@
     "Dolby.io",
     "OptiView"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1497,6 +1713,14 @@
     "bintu",
     "nanocosmos"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1562,6 +1786,14 @@
     "LiveKit Cloud",
     "LiveKit Ingress"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1595,6 +1827,14 @@
     "Agora Media Gateway",
     "agora.io"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1630,6 +1870,14 @@
     "Muvi Live",
     "Muvi One"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 3,
    "protocols": [
@@ -1663,6 +1911,14 @@
     "Teams town hall",
     "Teams Premium"
    ],
+   "can": {
+    "video": true,
+    "chat_read": false,
+    "chat_write": false,
+    "log": false,
+    "controls": false,
+    "link": false
+   },
    "kind": "key",
    "tier": 2,
    "protocols": [

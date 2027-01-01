@@ -35,6 +35,15 @@ t('every entry is complete', () => {
         // A place reached by its own sender (kind connect: RobotStreamer over WebRTC) waits for a setting until it is tried.
         assert.ok(p.protocols.length && p.protocols.every((x) => ['rtmp', 'rtmps', 'srt'].includes(x) || (p.kind === 'connect' && x === 'webrtc')), `${at} protocols we can send`);
         assert.strictEqual(p.kind === 'connect', typeof p.setting === 'string', `${at} a connect place names the setting it waits for`);
+        // What OpenVibe may do there: every ability stated, true or false, and nothing else.
+        assert.deepStrictEqual(Object.keys(p.can), [...catalogue.ABILITIES], `${at} can states every ability, in order`);
+        assert.ok(Object.values(p.can).every((v) => typeof v === 'boolean'), `${at} can is true or false`);
+        if (p.can.chat_write || p.can.log) assert.ok(p.can.chat_read, `${at} chat is read before it is sent or kept`);
+        if (p.channel !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.channel).filter((k) => !['label', 'pattern', 'normalize', 'url'].includes(k)), [], `${at} channel fields`);
+            assert.ok(p.channel.label && new RegExp(p.channel.pattern) && /^https:\/\/[^{}]+\{channel\}$/.test(p.channel.url), `${at} channel label, pattern and address`);
+        }
+        assert.ok(p.keeps === undefined || (Array.isArray(p.keeps) && p.keeps.every((k) => ['recording', 'visibility'].includes(k))), `${at} keeps`);
         assert.ok(https(p.key_page), `${at} key page is an https link`);
         assert.ok(https(p.docs), `${at} docs is an https link`);
         const l = p.limits;
@@ -99,6 +108,18 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.strictEqual(catalogue.placeCount({ robotstreamer: true }), catalogue.CATALOGUE.length - 1);
 });
 
+t('one list decides what each place may do: RobotStreamer video, controls and link, never chat or its log', () => {
+    const rs = catalogue.entry('robotstreamer');
+    assert.ok(rs, 'RobotStreamer is in the list');
+    assert.deepStrictEqual(rs.can, { video: true, chat_read: false, chat_write: false, log: false, controls: true, link: true });
+    for (const a of ['chat_read', 'chat_write', 'log']) assert.strictEqual(catalogue.can('robotstreamer', a), false, `RobotStreamer ${a}`);
+    assert.strictEqual(catalogue.can('robotstreamer', 'video'), true);
+    for (const id of ['twitch', 'kick', 'youtube']) assert.strictEqual(catalogue.can(id, 'chat_read'), true, `${id} chat is read`);
+    assert.strictEqual(catalogue.can('no-such-place', 'video'), false, 'an unknown place may do nothing');
+    assert.throws(() => catalogue.can('twitch', 'chat'), /unknown ability/, 'a misspelt ability is a mistake, not a no');
+    assert.deepStrictEqual(catalogue.CATALOGUE.filter((p) => p.can.controls).map((p) => p.id), ['robotstreamer'], 'robots only where they are');
+});
+
 t('a session card names a place by the catalogue, and your own server as custom, never by its row id', () => {
     const cards = require('../server/ui/cards');
     const html = cards.session({ id: 'ses_1', state: 'live', created_at: 1 }, null, [], [
@@ -133,6 +154,7 @@ t('the picker offers every place, 18+ closed, and saves one as the store allows'
         assert.strictEqual((await post({ platform: 'castr', stream_key: 'castr_key_1111' })).status, 303);
         assert.strictEqual((await post({ platform: 'picarto', server_url: 'rtmp://live.eu-west1.picarto.tv/golive', stream_key: 'pic_key_2222' })).status, 303);
         assert.strictEqual((await post({ platform: 'no-such-place', server_url: 'rtmp://ingest.example.com/app', stream_key: 'x_3333' })).status, 400, 'an unknown place is refused');
+        assert.strictEqual((await post({ platform: 'robotstreamer', server_url: 'rtmp://ingest.example.com/app', stream_key: 'x_4444' })).status, 400, 'a place that waits for its setting is refused');
         const [castr, picarto] = await api.rt.store.outputs.destinations(def.id);
         assert.deepStrictEqual([castr.platform, castr.name, castr.server_url], ['custom', 'Castr', 'rtmp://cg.castr.io/static'], 'saved as custom with its nearest server and its name');
         assert.deepStrictEqual([picarto.platform, picarto.server_url], ['custom', 'rtmp://live.eu-west1.picarto.tv/golive'], 'a server chosen is kept');
