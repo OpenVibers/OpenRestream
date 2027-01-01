@@ -5,7 +5,7 @@
 const assert = require('assert');
 const dgram = require('dgram');
 const { EventEmitter } = require('events');
-const { createRtpHold, rtpInfo, isKeyframe, vp8Size, rtpCardArgs } = require('../workers/webrtc/rtp-hold');
+const { createRtpHold, rtpInfo, isKeyframe, vp8Size, rtpCardArgs, segmentIndex } = require('../workers/webrtc/rtp-hold');
 const { suite, sleep, waitFor, silent } = require('./helpers');
 
 const t = suite('rtp-hold');
@@ -124,7 +124,7 @@ t('source → card → source: one SSRC and payload type, no step back or hole, 
     for (let i = 0; i < 10; i++) { await send(back, vp8(seq2++, ts2 += 3000, 0x99, { key: i === 0 }), to.video.port); await sleep(10); }
     await waitFor(() => cards[0].killed, { what: 'the card stopped once the output is back' });
     assert.strictEqual(comebacks, 1, 'the worker is told once, when the output shows the source again');
-    const got = out.got;
+    const got = out.got.slice();   // a copy: what came after the card stopped is compared with it below
     const fromBack = got.slice(before).findIndex(x => x.key);
     assert.ok(fromBack >= 0, 'the new sender\'s key frame reached the output');
     for (let i = 0; i < got.length; i++) {
@@ -144,6 +144,52 @@ t('source → card → source: one SSRC and payload type, no step back or hole, 
     assert.strictEqual(relay.outputs(), 0);
     src.close();
     back.close();
+    out.close();
+});
+
+t('rtp-hold::long-segment: a segment is measured from its latest packet, so a source that never stops is never cut off', () => {
+    // One source from its first key frame, seq 101, for 32769 + 100 packets and through the 65535 → 0 wrap: every one has
+    // its own place, one after the other.
+    const seg = { lastSeq: 101, lastAt: 0 };
+    for (let i = 0; i < 32869 + 65536; i++) assert.strictEqual(segmentIndex(seg, (101 + i) & 0xffff), i, `packet ${i} of the segment`);
+    // Across the wrap: 65534 → 65535 → 0 → 1.
+    const wrap = { lastSeq: 65534, lastAt: 0 };
+    assert.deepStrictEqual([65534, 65535, 0, 1].map((q) => segmentIndex(wrap, q)), [0, 1, 2, 3]);
+    // A late packet (reordered) keeps its place; a packet from before the segment began stays out, however long it has run.
+    assert.strictEqual(segmentIndex(wrap, 0), 2, 'late, in its place');
+    assert.strictEqual(segmentIndex(wrap, 65533), -1, 'from before the switch');
+    assert.strictEqual(segmentIndex(wrap, 2), 4, 'and on from the latest');
+    const long = { lastSeq: 500, lastAt: 0 };
+    for (let i = 1; i <= 40000; i++) segmentIndex(long, (500 + i) & 0xffff);
+    assert.strictEqual(segmentIndex(long, (500 + 40000 - 100) & 0xffff), 39900, 'late, deep into a long segment');
+    assert.strictEqual(segmentIndex(long, (500 + 40001) & 0xffff), 40001);
+});
+
+t('rtp-hold::long-segment through the relay: 32869 packets of one source all reach the output, in order, across the wrap', async () => {
+    const out = await sink();
+    const relay = createRtpHold({ sessionId: 'ses_long', config: { outputs: { ffmpegPath: 'ffmpeg' } }, log: silent, spawnImpl: fakeSpawn([]) });
+    const to = await relay.open('h1', { video: out.port, audio: 0 });
+    relay.describe('h1', 'video', { payloadType: 101, clockRate: 90000, mimeType: 'video/VP8', ssrc: 0x1234 });
+    const src = sender();
+    const total = 32869;
+    // Sent in batches, each taken in before the next, so no packet is lost on loopback and a missing one is the relay's.
+    for (let i = 0; i < total;) {
+        const upTo = Math.min(total, i + 200);
+        for (; i < upTo; i++) await send(src, vp8(101 + i, 1000 + i * 3000, 0x77, { key: i === 0 }), to.video.port);
+        // After the first batch, a packet from before the segment began (the source's own inter frame, seq 100, reordered
+        // past its key frame) comes in: it stays out, and the next one takes the next place.
+        if (i === 200) await send(src, vp8(100, 1, 0x77), to.video.port);
+        await waitFor(() => out.got.length === upTo, { what: `${upTo} packets at the output`, intervalMs: 2 });
+    }
+    assert.strictEqual(out.got.length, total, 'every packet of the source, none more');
+    const first = out.got[0].seq;
+    out.got.forEach((x, i) => {
+        assert.strictEqual(x.seq, (first + i) & 0xffff, `packet ${i} in its place`);
+        assert.strictEqual(x.ts, (out.got[0].ts + i * 3000) >>> 0, `packet ${i} at its time`);
+        assert.strictEqual(x.ssrc, 0x1234);
+    });
+    relay.close();
+    src.close();
     out.close();
 });
 

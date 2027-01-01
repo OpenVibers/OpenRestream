@@ -62,6 +62,19 @@ function isKeyframe(codec, b, r) {
     return false;
 }
 
+/**
+ * Where an input packet falls in its segment: how many packets after the segment's first (sequence wraps counted), or -1
+ * for a packet from before the segment began. Measured from the latest packet taken, not the first, so a source that
+ * never stops stays in one segment however long it runs; a step back is a late packet, placed where it belongs.
+ */
+function segmentIndex(seg, seq) {
+    const step = (((seq - seg.lastSeq) & 0xffff) ^ 0x8000) - 0x8000;   // -32768..32767 from the latest taken
+    const at = seg.lastAt + step;
+    if (at < 0) return -1;
+    if (step > 0) { seg.lastSeq = seq & 0xffff; seg.lastAt = at; }
+    return at;
+}
+
 /** A VP8 key frame's picture size ({ width, height }), or null. */
 function vp8Size(b, r) {
     const p = b.subarray(r.off, r.end);
@@ -136,12 +149,12 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
                 return;
             }
             const gap = k.last ? Math.max(1, now() - k.last.at) : 0;
-            k.seg = { from, ssrc: r.ssrc, inSeq: r.seq, inTs: r.ts,
+            k.seg = { from, ssrc: r.ssrc, lastSeq: r.seq, lastAt: 0, inTs: r.ts,
                 outSeq: k.last ? (k.last.seq + 1) & 0xffff : r.seq, outTs: k.last ? (k.last.ts + Math.round(gap * k.clock / 1000)) >>> 0 : r.ts };
             if (video && k.last) log.log(`[hold] ${sessionId}: an output is on the ${from === 'card' ? 'card' : 'source again'}`);
         }
-        const d = (r.seq - k.seg.inSeq) & 0xffff;
-        if (d >= 0x8000) return;   // from before the switch
+        const d = segmentIndex(k.seg, r.seq);
+        if (d < 0) return;   // from before the switch
         const out = Buffer.from(b);
         const seq = (k.seg.outSeq + d) & 0xffff;
         const ts = (k.seg.outTs + (r.ts - k.seg.inTs)) >>> 0;
@@ -261,4 +274,4 @@ function createRtpHold({ sessionId, look = () => ({}), config, log = console, sp
         sourceQuietMs: () => (sourceAt ? now() - sourceAt : Infinity) };
 }
 
-module.exports = { createRtpHold, rtpInfo, isKeyframe, vp8Size, rtpCardArgs };
+module.exports = { createRtpHold, rtpInfo, isKeyframe, vp8Size, rtpCardArgs, segmentIndex };
