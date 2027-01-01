@@ -26,7 +26,8 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
         }
         if (res.status === 401) throw new Error(`${place} no longer accepts the sign-in. Connect ${place} again in Go live.`);
         if (res.status === 403) throw new Error(`${place} does not let this account write in that chat.`);
-        if (res.status === 429) throw new Error(`${place} says we wrote too fast. We write less for a while.`);
+        // Refused, so not posted: the relay waits a whole window and then tries the line again.
+        if (res.status === 429) throw Object.assign(new Error(`${place} says we wrote too fast. We write less for a while.`), { rateLimited: true });
         if (!res.ok) throw new Error(`${place} answered with an error (${res.status}).`);
         return res.status === 204 ? {} : res.json().catch(() => ({}));
     }

@@ -92,6 +92,8 @@ function createChatRelay({ config, events, drivers = {}, out = null, clock = { n
         const what = d && d.all === true ? { all: true } : ids.length ? { ids } : (d && (d.writer_id || d.writer_login))
             ? { writer: { id: str(d.writer_id, 100), login: str(d.writer_login, 100) } } : null;
         if (out && ids.length) out.deleted(ids.map((id) => `${b.target.platform}:${id}`));
+        // A ban, a timeout or a clear takes the lines away too: their copies waiting or out elsewhere follow.
+        else if (out && what) out.deletedFrom({ stream_id: b.target.stream_id, platform: b.target.platform, ...(what.all ? { all: true } : { writer_id: what.writer.id, writer_login: what.writer.login }) });
         if (what) emit(b, TYPES.chatDeleted, { type: 'destination', id: b.target.destination_id }, { ids: [], writer: null, all: false, ...what }, 'important');
     }
 
