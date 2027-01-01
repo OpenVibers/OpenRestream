@@ -72,24 +72,46 @@ function lineOf(m) {
     };
 }
 
-function createTwitchDriver({ url = TWITCH_IRC, WebSocketImpl = WebSocket } = {}) {
+/**
+ * A connection that never answers, or goes quiet, is given up so the relay reconnects: Twitch must have joined the
+ * room within answerMs of the connect (a blackholed or slow server hangs the WebSocket handshake forever otherwise), and
+ * a joined connection silent for quietMs is asked with a PING and closed when nothing comes back within answerMs
+ * (Twitch pings about every five minutes; a half-open TCP connection would otherwise read nothing, forever, as if fine).
+ */
+function createTwitchDriver({ url = TWITCH_IRC, WebSocketImpl = WebSocket, answerMs = 15000, quietMs = 360000 } = {}) {
     function connect(room, on) {
         const ws = new WebSocketImpl(url);
         let done = false;
         let error = null;
         let joined = false;
-        const end = (why) => { if (!done) { done = true; on.closed(why); } };
+        let asked = false;
+        let timer = null;
+        const giveUp = (why) => { error = error || why; try { ws.terminate(); } catch { /* already gone */ } };
+        const watch = () => {
+            clearTimeout(timer);
+            if (done) return;
+            timer = setTimeout(() => {
+                if (done) return;
+                if (!joined) giveUp('Twitch chat did not answer in time.');
+                else if (asked) giveUp('Twitch chat stopped answering.');
+                else { asked = true; try { ws.send('PING :openre'); } catch { /* closing */ } watch(); }
+            }, joined && !asked ? quietMs : answerMs);
+            if (timer.unref) timer.unref();
+        };
+        const end = (why) => { clearTimeout(timer); if (!done) { done = true; on.closed(why); } };
+        watch();
         ws.on('open', () => {
             ws.send(`NICK justinfan${Math.floor(Math.random() * 99999) + 1}`);
             ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
             ws.send(`JOIN #${room}`);
         });
         ws.on('message', (data) => {
+            asked = false;
             for (const raw of data.toString().split('\r\n')) {
                 const m = raw && parseIrc(raw);
                 if (!m) continue;
                 if (m.command === 'PING') ws.send(`PONG :${m.trailing || 'tmi.twitch.tv'}`);
-                else if (!joined && (m.command === 'JOIN' || m.command === 'ROOMSTATE')) { joined = true; on.open(); }
+                else if (!joined && (m.command === 'JOIN' || m.command === 'ROOMSTATE')) { joined = true; watch(); on.open(); }
                 else if (m.command === 'PRIVMSG') on.line(lineOf(m));
                 else if (m.command === 'CLEARMSG' && m.tags['target-msg-id']) on.deleted({ ids: [m.tags['target-msg-id']] });
                 else if (m.command === 'CLEARCHAT') on.deleted(m.trailing ? { writer_id: m.tags['target-user-id'] || null, writer_login: m.trailing } : { all: true });
@@ -99,12 +121,14 @@ function createTwitchDriver({ url = TWITCH_IRC, WebSocketImpl = WebSocket } = {}
                     ws.close();
                 }
             }
+            if (joined) watch();
         });
         ws.on('error', (err) => { error = error || `Could not reach Twitch chat (${err.code || err.message}).`; });
         ws.on('close', () => end(error || 'Twitch chat closed the connection.'));
         return {
             close() {
                 done = true;
+                clearTimeout(timer);
                 try { ws.close(1000); } catch { /* not open yet */ }
             },
         };

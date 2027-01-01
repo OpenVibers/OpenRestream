@@ -31,7 +31,10 @@ function cleanLine(l, at) {
     const text = str(l && l.text, TEXT_MAX);
     if (!text || !str(l.id, 100)) return null;
     const w = l.writer || {};
+    // A time the platform sent that no Date can hold (Twitch's tmi-sent-ts is only a string of digits) would throw in
+    // toISOString inside the socket's handler and end the coordinator; the line is then dated when it came in.
     const born = Number(l.born_at);
+    const bornOk = Number.isFinite(born) && born > 0 && !Number.isNaN(new Date(born).getTime());
     return {
         id: str(l.id, 100),
         text,
@@ -44,7 +47,7 @@ function cleanLine(l, at) {
             .map((e) => ({ id: str(e && e.id, 100), name: str(e && e.name, 100), start: e && e.start, end: e && e.end }))
             .filter((e) => e.id && Number.isInteger(e.start) && Number.isInteger(e.end)),
         reply_to: str(l.reply_to, 100),
-        born_at: new Date(Number.isFinite(born) && born > 0 ? born : at).toISOString(),
+        born_at: new Date(bornOk ? born : at).toISOString(),
     };
 }
 
@@ -53,11 +56,15 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
     const writing = new Set();
+    // The coordinator's lease runs until this time (hold(until)). Past it another coordinator may already read the
+    // same chats, so nothing is written any more until a tick renews it: a line is never sent by two processes.
+    let holdUntil = Infinity;
+    const holding = () => now() < holdUntil;
 
     // One chain a bridge: its events are written in the order the platform sent them.
     function emit(b, type, subject, payload, priority = 'low') {
         const t = b.target;
-        b.chain = b.chain.then(() => events.enqueue({
+        b.chain = b.chain.then(() => holding() && events.enqueue({
             event_type: type, actor: { type: 'service', id: 'openre' }, subject, visibility: 'internal', priority,
             payload: { session_id: t.session_id, stream_id: t.stream_id, destination_id: t.destination_id, platform: t.platform, room: t.room, ...payload },
         })).catch((err) => log.warn(`[chat] ${t.platform} ${t.destination_id}: event not written (${err && err.message})`));
@@ -92,6 +99,11 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
         if (what) emit(b, TYPES.chatDeleted, { type: 'destination', id: b.target.destination_id }, { ids: [], writer: null, all: false, ...what }, 'important');
     }
 
+    /** A line the relay cannot handle is dropped with a warning (never its words); it must not end the coordinator. */
+    function guard(b, fn) {
+        try { fn(); } catch (err) { log.warn(`[chat] ${b.target.platform} ${b.target.destination_id}: a line was dropped (${err && err.message})`); }
+    }
+
     function connect(b) {
         if (b.stopped) return;
         const conn = {};
@@ -110,8 +122,8 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
         try {
             b.handle = drivers[b.target.platform].connect(b.target.room, {
                 open: () => { if (mine()) { b.delay = reconnectBaseMs; setState(b, 'connected'); } },
-                line: (l) => { if (mine()) onLine(b, l); },
-                deleted: (d) => { if (mine()) onDeleted(b, d); },
+                line: (l) => { if (mine()) guard(b, () => onLine(b, l)); },
+                deleted: (d) => { if (mine()) guard(b, () => onDeleted(b, d)); },
                 closed,
             });
         } catch (err) {
@@ -146,6 +158,8 @@ function createChatRelay({ config, events, drivers = {}, clock = { now: () => Da
 
     return {
         sync,
+        /** The caller's lease ends at `until` (ms, the relay's clock): nothing is written from then on until it is renewed. */
+        hold: (until) => { holdUntil = until; },
         stopAll: () => { for (const key of [...bridges.keys()]) stop(key); },
         /** Every event asked for so far is written (tests, shutdown). */
         flush: async () => { while (writing.size) await Promise.all([...writing]); },

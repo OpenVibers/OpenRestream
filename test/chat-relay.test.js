@@ -13,7 +13,8 @@ const { runtime, manualClock, suite, OWNER, silent, tmpDir, waitFor, outboxEnvel
 const { load } = require('../server/config');
 const { createCoordinator } = require('../server/coordinator');
 const { createChat } = require('../server/chat');
-const { createChatRelay } = require('../server/chat/relay');
+const net = require('net');
+const { createChatRelay, cleanLine } = require('../server/chat/relay');
 const { createTwitchDriver, parseIrc, lineOf } = require('../server/chat/twitch');
 
 const t = suite('chat-relay');
@@ -101,7 +102,7 @@ t('a live session reads its destination\'s Twitch chat: lines, deletions and sta
     c.send('@target-user-id=7 :tmi.twitch.tv CLEARCHAT #some_one :viewer');
     c.send(':tmi.twitch.tv CLEARCHAT #some_one');
     await waitFor(async () => (await chatEvents()).length >= 5, { what: 'five chat events' });
-    assert.ok(c.got.includes('PONG :tmi.twitch.tv'));
+    await waitFor(() => c.got.includes('PONG :tmi.twitch.tv'), { what: 'the PONG' });
     const evs = await chatEvents();
     assert.deepStrictEqual(evs.map((e) => e.event_type), ['openre.chat.status', 'openre.chat.message', 'openre.chat.deleted', 'openre.chat.deleted', 'openre.chat.deleted']);
     for (const ev of evs) {
@@ -147,12 +148,13 @@ t('a dropped connection says why in plain words and comes back by itself; an end
 });
 
 t('at most OPENRE_CHAT_MAX_LINES_PER_MINUTE lines a destination; the rest are counted as held back', async () => {
-    const { twitch, coordinator, chat, clock, chatEvents, done } = await setup({ OPENRE_CHAT_MAX_LINES_PER_MINUTE: '2' });
+    const { rt, twitch, coordinator, chat, clock, chatEvents, done } = await setup({ OPENRE_CHAT_MAX_LINES_PER_MINUTE: '2' });
     await coordinator.tick();
     const c = await joined(twitch);
     for (const n of [1, 2, 3]) c.send(`@id=l${n} :v!v@v.tmi.twitch.tv PRIVMSG #some_one :line ${n}`);
     await waitFor(() => chat.status()[0].held_back === 1, { what: 'one held back' });
     clock.advance(60000);
+    chat.hold(clock.now() + rt.config.workers.leaseMs); // a minute on, the coordinator has renewed its lease many times
     c.send('@id=l4 :v!v@v.tmi.twitch.tv PRIVMSG #some_one :line 4');
     await waitFor(async () => (await chatEvents()).filter((e) => e.event_type === 'openre.chat.message').length === 3, { what: 'fourth line' });
     assert.deepStrictEqual((await chatEvents()).filter((e) => e.event_type === 'openre.chat.message').map((e) => e.payload.text), ['line 1', 'line 2', 'line 4']);
@@ -190,6 +192,87 @@ t('one destination is read for its newest live session only; a platform without 
     assert.deepStrictEqual(relay.status().map((s) => `${s.session_id}:${s.destination_id}`), ['ses_2:dst_1']);
     assert.deepStrictEqual(connects, ['a']);
     relay.stopAll();
+});
+
+t('a coordinator whose lease ran out sends no line, even before its next tick; a renewed lease sends again', async () => {
+    const { rt, twitch, coordinator, chat, clock, chatEvents, done } = await setup();
+    await coordinator.tick();
+    const c = await joined(twitch);
+    c.send(':justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #some_one');
+    await waitFor(() => chat.status()[0] && chat.status()[0].state === 'connected', { what: 'connected' });
+    const messages = async () => (await chatEvents()).filter((e) => e.event_type === 'openre.chat.message').map((e) => e.payload.text);
+    // The tick hangs (Media slow, the database slow): the lease passes its end while the chat is still open.
+    clock.advance(rt.config.workers.leaseMs);
+    c.send('@id=late-1 :v!v@v.tmi.twitch.tv PRIVMSG #some_one :after the lease');
+    c.send('PING :after-late-1');
+    await waitFor(() => c.got.includes('PONG :after-late-1'), { what: 'the line was read' });
+    assert.deepStrictEqual(await messages(), [], 'another coordinator may read this chat now: the line is not sent twice');
+    await coordinator.tick();
+    c.send('@id=again-1 :v!v@v.tmi.twitch.tv PRIVMSG #some_one :lease renewed');
+    await waitFor(async () => (await messages()).length === 1, { what: 'a line after the renewal' });
+    assert.deepStrictEqual(await messages(), ['lease renewed']);
+    await done();
+});
+
+t('a time Twitch sends that no Date can hold dates the line when it came in and does not end the process', async () => {
+    assert.strictEqual(cleanLine({ id: 'x', text: 'hi', born_at: 99999999999999999 }, 1700000000000).born_at, new Date(1700000000000).toISOString());
+    const { twitch, coordinator, clock, chatEvents, done } = await setup();
+    await coordinator.tick();
+    const c = await joined(twitch);
+    c.send('@id=odd-1;tmi-sent-ts=99999999999999999 :v!v@v.tmi.twitch.tv PRIVMSG #some_one :odd time');
+    c.send('@id=next-1;tmi-sent-ts=1700000000000 :v!v@v.tmi.twitch.tv PRIVMSG #some_one :next');
+    await waitFor(async () => (await chatEvents()).filter((e) => e.event_type === 'openre.chat.message').length === 2, { what: 'both lines' });
+    const [odd, next] = (await chatEvents()).filter((e) => e.event_type === 'openre.chat.message').map((e) => e.payload);
+    assert.deepStrictEqual([odd.text, odd.born_at], ['odd time', new Date(clock.now()).toISOString()]);
+    assert.strictEqual(next.born_at, new Date(1700000000000).toISOString());
+    await done();
+});
+
+t('a line the relay cannot handle is dropped with a warning, never thrown into the driver', () => {
+    const warned = [];
+    let on = null;
+    const relay = createChatRelay({
+        config: load({}), events: { enqueue: async () => {} }, log: { ...silent, warn: (m) => warned.push(m) },
+        drivers: { twitch: { connect: (room, handlers) => { on = handlers; return { close() {} }; } } },
+    });
+    relay.sync([{ session_id: 'ses_1', stream_id: 'std_x', destination_id: 'dst_1', platform: 'twitch', room: 'a' }]);
+    assert.doesNotThrow(() => on.line({ id: 'x', get text() { throw new Error('bad line'); } }));
+    assert.strictEqual(warned.length, 1);
+    assert.match(warned[0], /^\[chat\] twitch dst_1: a line was dropped \(bad line\)$/);
+    relay.stopAll();
+});
+
+t('a Twitch server that never answers, or goes quiet after the join, is given up in plain words', async () => {
+    // Accepts the TCP connection and never answers the WebSocket handshake (slow or blackholed upstream).
+    const mute = net.createServer(() => {});
+    const held = [];
+    mute.on('connection', (s) => held.push(s));
+    await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+    let why = null;
+    const hung = createTwitchDriver({ url: `ws://127.0.0.1:${mute.address().port}`, answerMs: 50 })
+        .connect('some_one', { open() {}, line() {}, deleted() {}, closed: (e) => { why = e; } });
+    await waitFor(() => why, { what: 'the hung connection given up' });
+    assert.strictEqual(why, 'Twitch chat did not answer in time.');
+    hung.close();
+    for (const s of held) s.destroy();
+    await new Promise((r) => mute.close(r));
+
+    // Joins, answers one PING, then says nothing more (a half-open connection).
+    const twitch = await fakeTwitch();
+    let opened = 0;
+    why = null;
+    createTwitchDriver({ url: twitch.url, answerMs: 2000, quietMs: 50 })
+        .connect('some_one', { open: () => { opened++; }, line() {}, deleted() {}, closed: (e) => { why = e; } });
+    const c = await joined(twitch);
+    c.send(':justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #some_one');
+    await waitFor(() => c.got.includes('PING :openre'), { what: 'a PING after the quiet' });
+    c.send(':tmi.twitch.tv PONG tmi.twitch.tv :openre');
+    await waitFor(() => c.got.filter((l) => l === 'PING :openre').length === 2, { what: 'a second PING after the answer' });
+    assert.strictEqual(why, null, 'an answered PING keeps the connection');
+    await waitFor(() => why, { what: 'the quiet connection given up' });
+    assert.strictEqual(why, 'Twitch chat stopped answering.');
+    assert.strictEqual(opened, 1);
+    await twitch.close();
 });
 
 t.run();

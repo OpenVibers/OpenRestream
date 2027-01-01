@@ -36,8 +36,12 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
     const stats = { ticks: 0, lastTickAt: null, lastError: null, holdsLease: false };
 
     async function takeLease() {
-        const ok = (await lease.take.run({ holder, exp: now() + config.workers.leaseMs, now: now() })).changes > 0;
+        const exp = now() + config.workers.leaseMs;
+        const ok = (await lease.take.run({ holder, exp, now: now() })).changes > 0;
         stats.holdsLease = ok;
+        // The chat relay writes nothing once this lease could have passed to another coordinator (a tick that hangs on
+        // Media or the database must not leave two processes sending the same lines).
+        if (ok && chat) chat.hold(exp);
         return ok;
     }
 
