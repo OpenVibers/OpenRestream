@@ -9,6 +9,8 @@
  * Deleting a copy needs moderator:manage:chat_messages (can_delete).
  * Kick (public API POST /public/v1/chat, scope chat:write): Kick publishes no chat limit for its API, so the same 15 in
  * 30 s as Twitch. Deleting needs moderation:chat_message:manage.
+ * Twitch's own raid (channel:manage:raids): raid(login, account) finds the channel and starts it, Twitch counts down;
+ * unraid(account) takes it back.
  * Neither takes a name or picture for each line, and links may be held by a channel's own settings: links off.
  * Errors are in plain words for the streamer's "last error".
  */
@@ -55,6 +57,17 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
             const qs = new URLSearchParams({ broadcaster_id: a.broadcaster_id, moderator_id: a.user_id, message_id: id });
             await call('Twitch', `${base.twitch}/helix/moderation/chat?${qs}`, { method: 'DELETE', headers: json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' }) });
             return true;
+        },
+        async raid(login, a) {
+            const headers = json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' });
+            const u = await call('Twitch', `${base.twitch}/helix/users?${new URLSearchParams({ login })}`, { headers });
+            const to = u && Array.isArray(u.data) ? u.data[0] : null;
+            if (!to || !to.id) throw new Error(`Twitch has no channel called ${login}.`);
+            await call('Twitch', `${base.twitch}/helix/raids?${new URLSearchParams({ from_broadcaster_id: a.broadcaster_id, to_broadcaster_id: String(to.id) })}`, { method: 'POST', headers });
+            return { to_id: String(to.id) };
+        },
+        async unraid(a) {
+            await call('Twitch', `${base.twitch}/helix/raids?${new URLSearchParams({ broadcaster_id: a.broadcaster_id })}`, { method: 'DELETE', headers: json(a.token, { 'Client-Id': a.client_id || env.TWITCH_CLIENT_ID || '' }) });
         },
     };
 

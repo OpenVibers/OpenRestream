@@ -20,6 +20,9 @@
  *   openre.chat.message         a line of an outside platform's chat      subject chat_line (server/chat/relay.js)
  *   openre.chat.deleted         the platform took chat lines away         subject destination
  *   openre.chat.status          a chat connected, reconnects or stopped   subject destination
+ *   openre.raid.counting        a raid's countdown started (who, where to) subject stream (server/raid)
+ *   openre.raid.stopped         the streamer stopped it: nobody goes      subject stream
+ *   openre.raid.go              the countdown ended: everybody goes       subject stream
  * Payloads never carry an ingest key or a destination key.
  */
 const { createClient } = require('openvibe-sdk/core');
@@ -39,6 +42,9 @@ const TYPES = Object.freeze({
     chatMessage: 'openre.chat.message',
     chatDeleted: 'openre.chat.deleted',
     chatStatus: 'openre.chat.status',
+    raidCounting: 'openre.raid.counting',
+    raidStopped: 'openre.raid.stopped',
+    raidGo: 'openre.raid.go',
 });
 
 /**

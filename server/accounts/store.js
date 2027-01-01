@@ -6,8 +6,8 @@
  *   list(owner)                             what the Go live panel shows; never a token
  *   remove(owner, platform)                 forgets it here (and, best effort, at the platform)
  *   token(owner, platform)                  a working access token, renewed a minute before it ends, or null
- *   forDestination(target)                  what server/chat/writers.js writes as, for a destination of the
- *                                           owner's own channel with the chat right, or null
+ *   forDestination(target, purpose)         what server/chat/writers.js writes (or raids) as, for a destination of
+ *                                           the owner's own channel with that right (chat by default), or null
  *   bring(owner, platform, fields)          scripts/accounts-from-live.js: never over an account connected here
  *
  * Renewing: one at a time an account in this process; the new tokens are written only while the generation is the
@@ -87,12 +87,12 @@ function createAccounts({ db, box, clock = { now: () => Date.now() }, providers,
         return access ? { token: access, row: r } : null;
     }
 
-    async function forDestination(target) {
+    async function forDestination(target, purpose = 'chat') {
         if (!target || !PROVIDERS[target.platform]) return null;
         const d = await definitions.row(target.stream_id);
         if (!d) return null;
         // Only the owner's own channel: their account is its broadcaster, and nobody else's chat is written as them.
-        const fits = (r) => r && purposesOf(r.platform, r.scopes).includes('chat') && fold(r.login) !== '' && fold(r.login) === fold(target.room);
+        const fits = (r) => r && purposesOf(r.platform, r.scopes).includes(purpose) && fold(r.login) !== '' && fold(r.login) === fold(target.room);
         if (!fits(await q.get.get(d.owner_subject, target.platform))) return null;
         // Checked again on the row the token came from: a connect in between may have been another account.
         const t = await token(d.owner_subject, target.platform);

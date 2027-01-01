@@ -46,6 +46,13 @@ destination's chat is read only with its `chat_read` on; lines are never logged)
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born; our copies
 coming back are marked `echo` (by the platform's id, else our account + exact text within a minute, each once).
+Raid anywhere (`server/raid/`, `server/api/raid.js`, `OPENRE_RAID`, off by default): `POST|GET|DELETE /api/v1/streams/:id/raid`;
+a live streamer names the next streamer (`to: { place: openvibe|twitch|kick|youtube, channel, name }`), a countdown (10 to
+120 s) starts and `openre.raid.counting` goes out first; stopped during it, nobody goes (`openre.raid.stopped`); at its end,
+never sooner, `openre.raid.go` (Live moves the viewers who saw that raid id's countdown), Twitch's own raid where the target
+is on Twitch (asked for at the start, right `raid` = `channel:manage:raids`, only with `?for=raid`), else one friendly line in
+each other chat as the owner's account (a link only where the writer takes links; Twitch names no other service). The countdown
+lives in the API process: a restart forgets it and nobody is moved.
 Connected accounts (`server/accounts/`, `OPENRE_ACCOUNTS`, off by default): a person's Twitch and Kick, connected once with
 the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `user:write:chat`, `chat:write`), tokens
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer

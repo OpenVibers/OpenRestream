@@ -3,6 +3,7 @@
  * Each platform's own sign-in (OAuth 2 authorization code), asking for the least it needs:
  *   chat   write in the person's own chat as them   Twitch user:write:chat      Kick chat:write
  *   video  read the stream key, to restream          Twitch channel:read:stream_key   Kick channel:read streamkey:read
+ *   raid   start Twitch's own raid (server/raid)     Twitch channel:manage:raids      (Kick has none)
  * Kick also needs user:read to say who signed in; Twitch answers that from /oauth2/validate with no right at all.
  * A sign-in asks for what the person asked for now plus what their account could already do, so connecting for
  * chat never takes the stream key away (Live's accounts come over with video only: scripts/accounts-from-live.js).
@@ -17,7 +18,7 @@ const PROVIDERS = {
     twitch: {
         name: 'Twitch', pkce: false, always: [],
         authorizeUrl: 'https://id.twitch.tv/oauth2/authorize', tokenUrl: 'https://id.twitch.tv/oauth2/token', revokeUrl: 'https://id.twitch.tv/oauth2/revoke',
-        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'] },
+        rights: { chat: ['user:write:chat'], video: ['channel:read:stream_key'], raid: ['channel:manage:raids'] },
     },
     kick: {
         name: 'Kick', pkce: true, always: ['user:read'],
@@ -25,13 +26,13 @@ const PROVIDERS = {
         rights: { chat: ['chat:write'], video: ['channel:read', 'streamkey:read'] },
     },
 };
-const PURPOSES = ['chat', 'video'];
+const PURPOSES = ['chat', 'video', 'raid'];
 
 const scopeList = (s) => (Array.isArray(s) ? s : String(s || '').split(/[\s,]+/)).filter(Boolean);
 /** What a set of scopes lets us do: ['chat', 'video'] where every scope of that purpose is there. */
 const purposesOf = (platform, scopes) => {
     const have = new Set(scopeList(scopes));
-    return PURPOSES.filter((p) => PROVIDERS[platform].rights[p].every((s) => have.has(s)));
+    return PURPOSES.filter((p) => PROVIDERS[platform].rights[p] && PROVIDERS[platform].rights[p].every((s) => have.has(s)));
 };
 const scopesFor = (platform, purposes) => [...new Set([...PROVIDERS[platform].always, ...purposes.flatMap((p) => PROVIDERS[platform].rights[p] || [])])];
 

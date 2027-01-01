@@ -13,6 +13,7 @@ const PREFIX = Object.freeze({
     output: 'out',        // one destination run inside one session
     worker: 'wrk',        // one transport worker process (one generation)
     recording: 'rec',     // recording request to Media
+    raid: 'rad',          // one raid of a stream (server/raid)
 });
 
 const ULID = '[0-9A-HJKMNP-TV-Z]{26}';

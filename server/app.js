@@ -184,6 +184,11 @@ function createApp({ rt, auth, keys, log = console, fetchImpl }) {
     app.use('/api/v1/resources', resourceIndex.router({ db, guard: auth.guard('openre.resource.read') }));
     // A person's own machine (OpenVibe.Link, kind restream-own): off until OPENRE_OWN_MACHINES is on.
     app.use('/api/v1', require('./api/own-machines').createOwnMachinesRouter({ rt, auth }));
+    // Raid anywhere (server/raid): off until OPENRE_RAID is on.
+    if (config.raid.enabled) {
+        const raids = require('./raid').createRaids({ rt, writers: require('./chat/writers').createWriters({ fetchImpl }), accounts: store.accounts, log });
+        app.use('/api/v1', require('./api/raid').createRaidRouter({ rt, auth, raids }));
+    }
     app.use('/api/v1', v1.router);
 
     // Public HTTP-FLV playback of a live session, proxied from the worker that holds it. A viewer
