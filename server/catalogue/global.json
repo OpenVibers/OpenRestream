@@ -1,0 +1,1158 @@
+{
+ "group": "global",
+ "title": "Worldwide",
+ "platforms": [
+  {
+   "id": "twitch",
+   "name": "Twitch",
+   "aka": [],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmps",
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Twitch chooses)",
+     "area": "auto",
+     "url": "rtmps://live.twitch.tv/app"
+    },
+    {
+     "region": "Mumbai",
+     "area": "as",
+     "url": "rtmp://aps30.contribute.live-video.net/app"
+    },
+    {
+     "region": "Seoul",
+     "area": "as",
+     "url": "rtmp://apn20.contribute.live-video.net/app"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://aps10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmp://aps20.contribute.live-video.net/app"
+    },
+    {
+     "region": "Tokyo",
+     "area": "as",
+     "url": "rtmp://apn10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmp://euc10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Ireland",
+     "area": "eu",
+     "url": "rtmp://euw10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Paris",
+     "area": "eu",
+     "url": "rtmp://euw30.contribute.live-video.net/app"
+    },
+    {
+     "region": "Stockholm",
+     "area": "eu",
+     "url": "rtmp://eun10.contribute.live-video.net/app"
+    },
+    {
+     "region": "São Paulo",
+     "area": "sa",
+     "url": "rtmp://sae10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Virginia, US",
+     "area": "na",
+     "url": "rtmp://use10.contribute.live-video.net/app"
+    },
+    {
+     "region": "Ohio, US",
+     "area": "na",
+     "url": "rtmp://use20.contribute.live-video.net/app"
+    },
+    {
+     "region": "Oregon, US",
+     "area": "na",
+     "url": "rtmp://usw20.contribute.live-video.net/app"
+    }
+   ],
+   "key_page": "https://dashboard.twitch.tv/settings/stream",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "allowed",
+    "note": "Twitch's Simulcasting Guidelines let you stream elsewhere at the same time, if the Twitch stream is as good as the others."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://help.twitch.tv/s/article/broadcasting-guidelines",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "youtube",
+   "name": "YouTube",
+   "aka": [
+    "YouTube Live",
+    "YT"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmp",
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Primary",
+     "area": "auto",
+     "url": "rtmp://a.rtmp.youtube.com/live2"
+    },
+    {
+     "region": "Primary, encrypted",
+     "area": "auto",
+     "url": "rtmps://a.rtmps.youtube.com:443/live2"
+    }
+   ],
+   "key_page": "https://studio.youtube.com/channel/UC/livestreaming",
+   "limits": {
+    "bitrate_kbps": 51000,
+    "resolution": "3840x2160",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A new channel may wait 24 hours before its first live stream."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://support.google.com/youtube/answer/2853702",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "facebook",
+   "name": "Facebook",
+   "aka": [
+    "Facebook Live",
+    "FB",
+    "Facebook Gaming",
+    "Meta"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Facebook chooses)",
+     "area": "auto",
+     "url": "rtmps://live-api-s.facebook.com:443/rtmp/"
+    }
+   ],
+   "key_page": "https://www.facebook.com/live/producer",
+   "limits": {
+    "bitrate_kbps": 9000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A live video may last up to 8 hours."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.facebook.com/formedia/tools/facebook-live",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "tiktok",
+   "name": "TikTok",
+   "aka": [
+    "TikTok LIVE",
+    "Douyin (world)"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://livecenter.tiktok.com/producer",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Only accounts TikTok allows get a stream key; the server address comes with it."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.tiktok.com/live/creators/en-US/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "instagram",
+   "name": "Instagram",
+   "aka": [
+    "Instagram Live",
+    "IG",
+    "Meta"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://www.instagram.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1080x1920",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Go live from a computer with \"Streaming software\": the server address and key are made for each live video."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://help.instagram.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "kick",
+   "name": "Kick",
+   "aka": [
+    "kick.com"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://kick.com/dashboard/settings/stream",
+   "limits": {
+    "bitrate_kbps": 8000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "The server address is on the same page as the key."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://help.kick.com/en/articles/7066931-how-to-stream-on-kick-com",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "x",
+   "name": "X",
+   "aka": [
+    "Twitter",
+    "Periscope",
+    "X Live",
+    "Media Studio"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "California, US",
+     "area": "na",
+     "url": "rtmp://ca.pscp.tv:80/x"
+    },
+    {
+     "region": "Oregon, US",
+     "area": "na",
+     "url": "rtmp://or.pscp.tv:80/x"
+    },
+    {
+     "region": "Virginia, US",
+     "area": "na",
+     "url": "rtmp://va.pscp.tv:80/x"
+    },
+    {
+     "region": "Brazil",
+     "area": "sa",
+     "url": "rtmp://br.pscp.tv:80/x"
+    },
+    {
+     "region": "France",
+     "area": "eu",
+     "url": "rtmp://fr.pscp.tv:80/x"
+    },
+    {
+     "region": "Ireland",
+     "area": "eu",
+     "url": "rtmp://ie.pscp.tv:80/x"
+    },
+    {
+     "region": "Germany",
+     "area": "eu",
+     "url": "rtmp://de.pscp.tv:80/x"
+    },
+    {
+     "region": "Australia",
+     "area": "oc",
+     "url": "rtmp://au.pscp.tv:80/x"
+    },
+    {
+     "region": "India",
+     "area": "as",
+     "url": "rtmp://in.pscp.tv:80/x"
+    },
+    {
+     "region": "Japan",
+     "area": "as",
+     "url": "rtmp://jp.pscp.tv:80/x"
+    },
+    {
+     "region": "Korea",
+     "area": "as",
+     "url": "rtmp://kr.pscp.tv:80/x"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://sg.pscp.tv:80/x"
+    }
+   ],
+   "key_page": "https://studio.x.com/producer/sources",
+   "limits": {
+    "bitrate_kbps": 12000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A key frame every 3 seconds."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://help.x.com/en/using-x/how-to-use-live-producer",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "linkedin",
+   "name": "LinkedIn",
+   "aka": [
+    "LinkedIn Live"
+   ],
+   "kind": "key",
+   "tier": 1,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://www.linkedin.com/video/golive/now",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A LinkedIn Live event gives its own server address with its key."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.linkedin.com/help/linkedin/answer/a564446",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "rumble",
+   "name": "Rumble",
+   "aka": [
+    "Rumble Live"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://rumble.com/account/livestreaming",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "The server address is on the same page as the key. A creator deal with Rumble may ask for the stream to be only there."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://rumble.com/live",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "telegram",
+   "name": "Telegram",
+   "aka": [
+    "Telegram Live",
+    "Telegram channel"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://telegram.org/faq",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "In a channel or group: Live stream, then Start with…, shows the server address and key."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://telegram.org/blog/live-streams-forwarding-next-channel",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "vimeo",
+   "name": "Vimeo",
+   "aka": [
+    "Vimeo Live",
+    "Livestream"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Vimeo chooses)",
+     "area": "auto",
+     "url": "rtmps://rtmp-global.cloud.vimeo.com:443/live"
+    }
+   ],
+   "key_page": "https://vimeo.com/events",
+   "limits": {
+    "bitrate_kbps": 20000,
+    "resolution": "3840x2160",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live needs a paid Vimeo plan."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://help.vimeo.com/hc/en-us",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "bigo",
+   "name": "BIGO LIVE",
+   "aka": [
+    "Bigo",
+    "bigo.tv"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.bigo.tv/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "On bigo.tv choose \"Live with OBS\" for the server address and key. Signed hosts stream only on BIGO."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://www.bigo.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "dailymotion",
+   "name": "Dailymotion",
+   "aka": [
+    "DM"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://publish.dailymotion.com/publish-dm"
+    }
+   ],
+   "key_page": "https://www.dailymotion.com/partner/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://faq.dailymotion.com/hc/en-us/sections/360000121307",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "picarto",
+   "name": "Picarto",
+   "aka": [
+    "Picarto.tv"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Picarto chooses)",
+     "area": "auto",
+     "url": "rtmp://live.us.picarto.tv/golive"
+    },
+    {
+     "region": "Los Angeles, US",
+     "area": "na",
+     "url": "rtmp://live.us-losangeles.picarto.tv/golive"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://live.us-dallas.picarto.tv/golive"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://live.us-miami.picarto.tv/golive"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://live.us-newyork.picarto.tv/golive"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://live.eu-west1.picarto.tv/golive"
+    }
+   ],
+   "key_page": "https://picarto.tv/settings/multistream",
+   "limits": {
+    "bitrate_kbps": 3500,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A place for artists making art live."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://picarto.tv/site/faq",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "odysee",
+   "name": "Odysee",
+   "aka": [
+    "LBRY"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://stream.odysee.com/live"
+    }
+   ],
+   "key_page": "https://odysee.com/$/livestream",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://help.odysee.tv/category-livestreaming/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "mixcloud",
+   "name": "Mixcloud",
+   "aka": [
+    "Mixcloud Live"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://rtmp.mixcloud.com/broadcast"
+    }
+   ],
+   "key_page": "https://www.mixcloud.com/live/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1280x720",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live is for Mixcloud Pro; made for DJ sets, with its music licence."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://help.mixcloud.com/hc/en-us/sections/360002591359",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "nimo-tv",
+   "name": "Nimo TV",
+   "aka": [
+    "Nimo",
+    "nimo.tv"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmp://txpush.rtmp.nimo.tv/live/"
+    },
+    {
+     "region": "Worldwide (2)",
+     "area": "auto",
+     "url": "rtmp://alpush.rtmp.nimo.tv/live/"
+    }
+   ],
+   "key_page": "https://www.nimo.tv/i/stream-manager",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "contract",
+    "note": "Signed streamers stream only on Nimo TV."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "id",
+    "th",
+    "vi",
+    "ar",
+    "tr"
+   ],
+   "adult": false,
+   "docs": "https://www.nimo.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "vaughn-live",
+   "name": "Vaughn Live",
+   "aka": [
+    "iNSTAGIB",
+    "Vaughn",
+    "VaughnSoft"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Vint Hill, Virginia, US",
+     "area": "na",
+     "url": "rtmp://live-iad.vaughnsoft.net/live"
+    },
+    {
+     "region": "Vint Hill, Virginia, US (2)",
+     "area": "na",
+     "url": "rtmp://live-iad2.vaughnsoft.net/live"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://live-dfw.vaughnsoft.net/live"
+    },
+    {
+     "region": "Denver, US",
+     "area": "na",
+     "url": "rtmp://live-den.vaughnsoft.net/live"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://live-nyc.vaughnsoft.net/live"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://live-mia.vaughnsoft.net/live"
+    },
+    {
+     "region": "Seattle, US",
+     "area": "na",
+     "url": "rtmp://live-sea.vaughnsoft.net/live"
+    },
+    {
+     "region": "Toronto, Canada",
+     "area": "na",
+     "url": "rtmp://live-tor.vaughnsoft.net/live"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmp://live-ams.vaughnsoft.net/live"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://live-lhr.vaughnsoft.net/live"
+    }
+   ],
+   "key_page": "https://vaughn.live/",
+   "limits": {
+    "bitrate_kbps": 15000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://vaughn.live/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "angelthump",
+   "name": "AngelThump",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (AngelThump chooses)",
+     "area": "auto",
+     "url": "rtmp://ingest.angelthump.com/live"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://nyc-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "San Francisco, US",
+     "area": "na",
+     "url": "rtmp://sfo-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "Toronto, Canada",
+     "area": "na",
+     "url": "rtmp://tor-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://lon-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmp://fra-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmp://ams-ingest.angelthump.com:1935/live"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://sgp-ingest.angelthump.com:1935/live"
+    }
+   ],
+   "key_page": "https://angelthump.com/",
+   "limits": {
+    "bitrate_kbps": 3500,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://angelthump.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "piczel-tv",
+   "name": "Piczel.tv",
+   "aka": [
+    "Piczel"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Boston, US",
+     "area": "na",
+     "url": "rtmp://boston.piczel.tv/live"
+    },
+    {
+     "region": "Boston, US (2)",
+     "area": "na",
+     "url": "rtmp://boston-2.piczel.tv/live"
+    },
+    {
+     "region": "France",
+     "area": "eu",
+     "url": "rtmp://france.piczel.tv/live"
+    },
+    {
+     "region": "Brazil",
+     "area": "sa",
+     "url": "rtmp://brazil.piczel.tv/live"
+    }
+   ],
+   "key_page": "https://piczel.tv/",
+   "limits": {
+    "bitrate_kbps": 2500,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "A place for artists drawing live."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://piczel.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "locals",
+   "name": "Locals",
+   "aka": [
+    "locals.com"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://locals.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live for a creator's community; the server address is on the same page as the key."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://support.locals.com/en/article/obs-configuration-instructions-1ax4r/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "zap-stream",
+   "name": "zap.stream",
+   "aka": [
+    "Nostr",
+    "zapstream"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://zap.stream/dashboard",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live on Nostr, paid by the minute in bitcoin (sats); the server address is on the same page as the key."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://zap.stream/faq",
+   "checked": "2026-12-31"
+  }
+ ]
+}

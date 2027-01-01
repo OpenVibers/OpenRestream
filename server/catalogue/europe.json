@@ -1,0 +1,189 @@
+{
+ "group": "europe",
+ "title": "Europe",
+ "platforms": [
+  {
+   "id": "vk-video-live",
+   "name": "VK Video Live",
+   "aka": [
+    "VK",
+    "VK Video",
+    "VK Play Live",
+    "ВКонтакте",
+    "вк видео"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://live.vkvideo.ru/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "The server address is on the same page as the key."
+   },
+   "languages": [
+    "ru"
+   ],
+   "adult": false,
+   "docs": "https://vk.com/faq19182",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "ok-ru",
+   "name": "OK.ru",
+   "aka": [
+    "Odnoklassniki",
+    "Одноклассники",
+    "OK"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://vsu.mycdn.me/input/"
+    }
+   ],
+   "key_page": "https://ok.ru/video/manager",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ru"
+   ],
+   "adult": false,
+   "docs": "https://ok.ru/help/8/51",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "rutube",
+   "name": "Rutube",
+   "aka": [
+    "Рутуб",
+    "RuTube"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://studio.rutube.ru/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "The server address is on the same page as the key."
+   },
+   "languages": [
+    "ru"
+   ],
+   "adult": false,
+   "docs": "https://rutube.ru/info/faq/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "goodgame",
+   "name": "GoodGame",
+   "aka": [
+    "GoodGame.ru",
+    "Гудгейм",
+    "GG"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Moscow",
+     "area": "eu",
+     "url": "rtmp://msk.goodgame.ru:1940/live"
+    }
+   ],
+   "key_page": "https://goodgame.ru/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ru"
+   ],
+   "adult": false,
+   "docs": "https://goodgame.ru/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "boomstream",
+   "name": "Boomstream",
+   "aka": [
+    "Бумстрим"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://live.boomstream.com/live"
+    }
+   ],
+   "key_page": "https://boomstream.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "ru",
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://boomstream.com/",
+   "checked": "2026-12-31"
+  }
+ ]
+}

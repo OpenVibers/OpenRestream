@@ -13,7 +13,8 @@
  * CSRF: every form carries a token derived from the session cookie (an attacker's page cannot
  * read the cookie, so it cannot produce the token); SameSite=Lax cookies are the second layer.
  */
-const { PLATFORMS, markSvg, markStyle } = require('./platforms');
+const { PLATFORMS, markSvg, markStyle, catalogueMark } = require('./platforms');
+const catalogue = require('../catalogue');
 const crypto = require('crypto');
 const cache = require('openvibe-shared/cache-policy');
 const ovServe = require('openvibe-shared/serve');
@@ -29,7 +30,6 @@ const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
-const { PLATFORMS: PLATFORM_LIST } = require('../platforms');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -67,14 +67,61 @@ const DESTINATIONS = [
     { id: 'kick', name: 'Kick', server: '', channel: 'channel name', text: 'Kick\'s RTMPS server and stream key from your creator dashboard.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
-const platformOf = (id) => DESTINATIONS.find((p) => p.id === id) || null;
-// Whether a platform takes a server's transport (server/platforms.js `transports`: Kick only RTMPS, no SRT but on your own
-// server). A platform not in that list is not judged here.
-const takesServer = (id, url) => {
-    const p = PLATFORM_LIST.find((x) => x.id === id);
-    const scheme = (/^([a-z]+):\/\//i.exec(String(url || '')) || [])[1];
-    return !p || !scheme || p.transports.includes(scheme.toLowerCase());
+// A catalogue entry (server/catalogue) as the form sets it up: the store platform it saves as (twitch, youtube, kick, or
+// custom for every other place), its nearest server (empty where the key page gives the address), its channel label.
+const platformOf = (id) => {
+    const p = catalogue.entry(id);
+    if (!p) return null;
+    const near = catalogue.nearestServer(p);
+    return { id: p.id, name: p.name, store: p.store_platform, server: near ? near.url : '', channel: (DESTINATIONS.find((x) => x.id === id) || {}).channel || null };
 };
+// The catalogue id a saved destination shows as: its platform, or for a custom one the entry its server belongs to.
+const shownId = (d) => (catalogue.entryOfDestination(d) || { id: d.platform }).id;
+// Whether a platform takes a server's transport (the catalogue's protocols: Kick only RTMPS, no SRT but on your own
+// server). A platform not in the catalogue is not judged here.
+const takesServer = (id, url) => {
+    const p = catalogue.entry(id);
+    const scheme = (/^([a-z]+):\/\//i.exec(String(url || '')) || [])[1];
+    return !p || !scheme || p.protocols.includes(scheme.toLowerCase());
+};
+// Another entry's server, where a platform switch must not carry it over.
+const othersServer = (id, url) => catalogue.CATALOGUE.some((p) => p.id !== id && p.servers.some((x) => x.url === url));
+
+/**
+ * The platform picker (restream-0101 step A): every catalogue entry as a radio tile with its mark, the most used ones
+ * open first, then one fold a region or kind, and the 18+ fold last and closed: its entries stay out of a search until
+ * it is opened. Without script it is the folds and the server field; with script the search filters the tiles (by
+ * name, id and other spellings, folded as catalogue.fold does), the key's page follows the choice, and "Server near"
+ * offers the platform's servers, the nearest chosen, writing the one picked into the server field.
+ */
+function platformPicker(cur) {
+    const tile = (p) => {
+        const m = catalogueMark(p);
+        const near = catalogue.nearestServer(p);
+        const sub = p.kind === 'own' ? 'Your own URL and key' : p.servers.length ? 'Server filled in for you' : 'Server from your key page';
+        return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
+    };
+    const chosen = catalogue.entry(cur) || catalogue.entry('custom');
+    const first = catalogue.CATALOGUE.filter((p) => p.tier === 1 && !p.adult);
+    const fold = (title, list, cls = '') => `<details class="ore-group${cls}"${list.some((p) => p.id === cur) ? ' open' : ''}><summary>${esc(title)} <span class="muted">${list.length}</span></summary><div class="ore-options ore-tiles">${list.map(tile).join('')}</div></details>`;
+    const groups = catalogue.GROUPS.map((g) => {
+        const list = catalogue.CATALOGUE.filter((p) => p.group === g.group && !first.includes(p));
+        return list.length ? fold(g.title, list, g.group === 'adult' ? ' ore-adult' : '') : '';
+    }).join('');
+    return `<fieldset class="ore-choice ore-picker"><legend>Platform</legend>
+<label for="dest-find">Find a platform (${catalogue.placeCount()} places)</label><input type="search" id="dest-find" autocomplete="off" placeholder="Name or other spelling" aria-describedby="dest-find-none">
+<p class="muted" id="dest-find-none" aria-live="polite"></p>
+<div class="ore-options ore-tiles">${first.map(tile).join('')}</div>${groups}
+<p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
+}
+const PICKER_SCRIPT = "(function(){var form=document.currentScript.closest('form'),f=form&&form.querySelector('.ore-picker');if(!f)return;var q=f.querySelector('#dest-find'),none=f.querySelector('#dest-find-none'),where=f.querySelector('#dest-key-where a'),lim=f.querySelector('#dest-limits');var url=form.querySelector('#dest-server'),box=form.querySelector('#dest-near'),sel=form.querySelector('#dest-region');"
+    + "var all=[].slice.call(f.querySelectorAll('.ore-option'));function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
+    + "var known={};all.forEach(function(l){JSON.parse(l.querySelector('input').dataset.servers).forEach(function(s){known[s[1]]=1;});});"
+    + "function find(){var w=q.value.split(/\\s+/).map(fold).filter(Boolean),n=0;all.forEach(function(l){var g=l.closest('details');var hit=w.every(function(x){return l.dataset.find.indexOf(x)>=0;})&&!(w.length&&g&&g.classList.contains('ore-adult')&&!g.open);l.hidden=!hit;if(hit)n++;});"
+    + "[].forEach.call(f.querySelectorAll('details.ore-group:not(.ore-adult)'),function(d){if(w.length)d.open=!!d.querySelector('.ore-option:not([hidden])');});none.textContent=n?'':'No platform by that name. Your own server takes any RTMP, RTMPS or SRT address.';}"
+    + "function pick(clear){var i=f.querySelector('input[name=platform]:checked');if(!i)return;where.href=i.dataset.key;where.textContent='where '+i.closest('label').querySelector('.ore-platform>span:last-child').textContent+' shows it';lim.textContent=i.dataset.limits;if(clear&&known[url.value])url.value='';"
+    + "var s=JSON.parse(i.dataset.servers);sel.textContent='';s.forEach(function(x){var o=document.createElement('option');o.value=x[1];o.textContent=x[0]+(x[1]===i.dataset.near?' (nearest)':'');o.selected=url.value?x[1]===url.value:x[1]===i.dataset.near;sel.appendChild(o);});box.hidden=s.length<2;}"
+    + "q.addEventListener('input',find);f.addEventListener('change',function(e){if(e.target.name==='platform')pick(true);});sel.addEventListener('change',function(){url.value=sel.value;});pick(false);})();";
 
 function csrfFor(token) { return crypto.createHash('sha256').update(`openre-csrf:${token}`).digest('hex').slice(0, 32); }
 
@@ -431,7 +478,7 @@ ${liveNote(live)}${recordNote(definition)}
         if (!needUser(req, res, 'Connect Twitch, YouTube, Kick or your own RTMP/SRT server, then check each destination before you go live.', { title: 'Sign in to connect your streaming destinations', status: 401 })) return;
         const definitions = await store.definitions.list({ owner_subject: req.caller.subject });
         const rows = (await Promise.all(definitions.map(async d => (await store.outputs.destinations(d.id)).map(x =>
-            kit.row({ href: '/destinations/' + x.id, mark: cards.platform(x.platform), title: x.name || x.platform, sub: d.title, meta: x.enabled ? 'Enabled' : 'Disabled' })
+            kit.row({ href: '/destinations/' + x.id, mark: cards.platform(shownId(x)), title: x.name || (catalogue.entry(shownId(x)) || x).name || x.platform, sub: d.title, meta: x.enabled ? 'Enabled' : 'Disabled' })
         )))).flat();
         page(req, res, { title: 'Destinations', canonicalPath: '/destinations', body: kit.pageHead({ title: 'Destinations', icon: 'link', back: { href: '/', label: 'Home' }, lede: 'Every place your streams go.', actions: [{ href: '/streams', icon: 'plus', label: 'Add a destination' }] }) + (rows.length ? kit.list(rows) : kit.empty({ icon: 'link', title: 'Choose your destinations', text: 'Open a stream to connect Twitch, YouTube, Kick or your own server.', action: { href: '/streams', icon: 'plus', label: 'Choose a stream' } })) });
     });
@@ -510,19 +557,19 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
      */
     function destinationFields(x) {
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
-        const cur = x.platform || 'twitch';
-        const tile = (p) => `<label class="ore-option"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''}><span>${p.id === 'custom' ? `<span class="ore-platform">${kit.icon('link')}<span>Your own server</span></span>` : cards.platform(p.id)}<span class="muted">${p.server ? 'Server filled in for you' : p.id === 'custom' ? 'Your own URL and key' : 'Server from your dashboard'}</span></span></label>`;
-        const known = DESTINATIONS.filter((p) => p.server).map((p) => `${p.name} ${p.server}`).join(', ');
+        const cur = x.id ? shownId(x) : 'twitch';
+        const picker = platformPicker(cur);
         const channelLabels = DESTINATIONS.filter((p) => p.channel).map((p) => `${p.name}: ${p.channel}`).join(' · ');
         const advancedOpen = (x.quality_preset && x.quality_preset !== 'auto') || x.srt_latency_ms || x.has_srt_passphrase;
         // An edit form posts back what it was shown (from_*), so a save sent again (a double click, a retry after a
         // timeout) is judged against what the owner saw, not against what the first save already wrote.
-        const shown = x.id ? `<input type="hidden" name="from_platform" value="${esc(x.platform || '')}"><input type="hidden" name="from_server" value="${esc(x.server_url || '')}"><input type="hidden" name="from_channel" value="${esc(x.channel_ref || '')}">` : '';
-        return `${shown}<fieldset class="ore-choice"><legend>Platform</legend><div class="ore-options ore-tiles">${DESTINATIONS.map(tile).join('')}</div></fieldset>
+        const shown = x.id ? `<input type="hidden" name="from_platform" value="${esc(cur)}"><input type="hidden" name="from_server" value="${esc(x.server_url || '')}"><input type="hidden" name="from_channel" value="${esc(x.channel_ref || '')}">` : '';
+        return `${shown}${picker}
 <label for="dest-name">Name</label><input type="text" id="dest-name" name="name" maxlength="80" value="${esc(x.name || '')}" placeholder="Shown only to you">
 <label for="dest-key">Stream key ${x.id ? '(leave empty to keep the stored key)' : ''}</label><input type="password" id="dest-key" name="stream_key" autocomplete="off" maxlength="512">
 <label for="dest-server">Server URL (rtmp://, rtmps:// or srt://)</label><input type="text" id="dest-server" name="server_url" maxlength="2048" value="${esc(x.server_url || '')}" placeholder="Empty: the usual server" aria-describedby="dest-server-hint">
-<p class="muted" id="dest-server-hint">Empty uses the usual server: ${esc(known)}. For Kick, paste the URL from your dashboard. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
+<p class="muted" id="dest-server-hint">Empty uses the platform's nearest server, such as Twitch rtmps://live.twitch.tv/app or YouTube rtmp://a.rtmp.youtube.com/live2. Where the platform has none to share (Kick, TikTok …), paste the URL from the page with your key. When you switch platform, the old platform's server and channel are cleared; the URL of your own server is kept.</p>
+<div id="dest-near" hidden><label for="dest-region">Server near</label><select id="dest-region"></select></div>
 <label for="dest-channel">Channel (optional, for viewer counts)</label><input type="text" id="dest-channel" name="channel_ref" maxlength="64" value="${esc(x.channel_ref || '')}" autocomplete="off" aria-describedby="dest-channel-hint">
 <p class="muted" id="dest-channel-hint">${esc(channelLabels)}. Not used for your own server.</p>
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
@@ -532,7 +579,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
 <label><input type="checkbox" name="auto_start" value="1"${x.auto_start === false ? '' : ' checked'}> start automatically when the stream goes live</label>
 <p class="muted">An enabled destination needs its stream key. To save one without a key, untick enabled: it is kept as a draft and never starts.</p>
 <p class="muted">Recording and visibility on Twitch, YouTube and Kick follow your settings there: OpenRe.Stream sends the video and does not change them.</p>
-<button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button>`;
+<button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button><script>${PICKER_SCRIPT}</script>`;
     }
 
     /**
@@ -549,6 +596,11 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
      * owner unticks enabled and so saves it as a draft, which never starts. On edit a key that is empty or only spaces
      * keeps the stored key.
      */
+    // A place saved as custom is named after it when the owner gives no name; on a switch, that name follows the place.
+    function placeName(name, p, from) {
+        if (from && name === (catalogue.entry(from) || {}).name) name = '';
+        return name || (p && p.store === 'custom' && p.id !== 'custom' ? p.name : name);
+    }
     function destInput(b, { stored = null } = {}) {
         const editing = Boolean(stored);
         const platform = b.platform || (stored && stored.platform);
@@ -556,7 +608,7 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         const fromForm = editing && typeof b.from_platform === 'string';
         const shown = !editing ? null : fromForm
             ? { platform: b.from_platform, server: String(b.from_server || ''), channel: String(b.from_channel || '') }
-            : { platform: stored.platform, server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
+            : { platform: shownId(stored), server: String(stored.server_url || ''), channel: String(stored.channel_ref || '') };
         const switched = editing && Boolean(b.platform) && b.platform !== shown.platform;
         let server = String(b.server_url || '').trim();
         // The old server is dropped on a switch only when it is the old platform's (not your own server's), another
@@ -565,12 +617,12 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
         // unchanged, so retyping it would be dropped again on every save.
         const unchanged = Boolean(shown) && server === shown.server;
         if (switched && b.platform !== 'custom' && ((unchanged && (shown.platform !== 'custom' || !takesServer(b.platform, server)))
-            || DESTINATIONS.some((x) => x.server && x.server === server))) server = '';
+            || othersServer(b.platform, server))) server = '';
         server = server || (p && p.server) || '';
         let channel = b.channel_ref;
         if (switched && channel !== undefined && String(channel).trim().toLowerCase() === shown.channel.trim().toLowerCase()) channel = '';
         const out = {
-            platform: b.platform, name: b.name, server_url: server, quality_preset: b.quality_preset,
+            platform: p ? p.store : b.platform, name: placeName(b.name, p, switched && shown.platform), server_url: server, quality_preset: b.quality_preset,
             enabled: b.enabled === '1', auto_start: b.auto_start === '1',
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };

@@ -1,0 +1,236 @@
+{
+ "group": "americas",
+ "title": "The Americas",
+ "platforms": [
+  {
+   "id": "breakers-tv",
+   "name": "Breakers.TV",
+   "aka": [
+    "Breakers",
+    "box breaks",
+    "card breaks"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Vint Hill, Virginia, US",
+     "area": "na",
+     "url": "rtmp://live-iad.vaughnsoft.net/live"
+    },
+    {
+     "region": "Vint Hill, Virginia, US (2)",
+     "area": "na",
+     "url": "rtmp://live-iad2.vaughnsoft.net/live"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://live-dfw.vaughnsoft.net/live"
+    },
+    {
+     "region": "Denver, US",
+     "area": "na",
+     "url": "rtmp://live-den.vaughnsoft.net/live"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://live-nyc.vaughnsoft.net/live"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://live-mia.vaughnsoft.net/live"
+    },
+    {
+     "region": "Seattle, US",
+     "area": "na",
+     "url": "rtmp://live-sea.vaughnsoft.net/live"
+    },
+    {
+     "region": "Toronto, Canada",
+     "area": "na",
+     "url": "rtmp://live-tor.vaughnsoft.net/live"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmp://live-ams.vaughnsoft.net/live"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://live-lhr.vaughnsoft.net/live"
+    }
+   ],
+   "key_page": "https://breakers.tv/",
+   "limits": {
+    "bitrate_kbps": 15000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live breaks of trading card boxes and cases."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://breakers.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "sermonaudio",
+   "name": "SermonAudio",
+   "aka": [
+    "SermonAudio Cloud",
+    "sermon audio"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Primary",
+     "area": "auto",
+     "url": "rtmp://webcast.sermonaudio.com/sa"
+    }
+   ],
+   "key_page": "https://www.sermonaudio.com/members/",
+   "limits": {
+    "bitrate_kbps": 2000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "For churches that broadcast their services."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://www.sermonaudio.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "sympla",
+   "name": "Sympla",
+   "aka": [
+    "Sympla Streaming"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Brazil",
+     "area": "sa",
+     "url": "rtmp://rtmp.sympla.com.br:5222/app"
+    }
+   ],
+   "key_page": "https://www.sympla.com.br/",
+   "limits": {
+    "bitrate_kbps": 5000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Brazilian events and tickets."
+   },
+   "languages": [
+    "pt"
+   ],
+   "adult": false,
+   "docs": "https://ajuda.sympla.com.br/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "eventials",
+   "name": "Eventials",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Brazil",
+     "area": "sa",
+     "url": "rtmp://transmission.eventials.com/eventialsLiveOrigin"
+    }
+   ],
+   "key_page": "https://www.eventials.com/",
+   "limits": {
+    "bitrate_kbps": 900,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Webinars; a key frame every second."
+   },
+   "languages": [
+    "pt",
+    "es"
+   ],
+   "adult": false,
+   "docs": "https://www.eventials.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "boxcast",
+   "name": "BoxCast",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://rtmp.boxcast.com/live"
+    }
+   ],
+   "key_page": "https://dashboard.boxcast.com/#/sources",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "For churches, schools and sports."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://support.boxcast.com/",
+   "checked": "2026-12-31"
+  }
+ ]
+}

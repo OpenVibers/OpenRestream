@@ -1,0 +1,1703 @@
+{
+ "group": "services",
+ "title": "Video services and networks",
+ "platforms": [
+  {
+   "id": "restream-io",
+   "name": "Restream.io",
+   "aka": [
+    "Restream"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Restream chooses)",
+     "area": "auto",
+     "url": "rtmp://live.restream.io/live"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://london.restream.io/live"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmp://amsterdam.restream.io/live"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmp://frankfurt.restream.io/live"
+    },
+    {
+     "region": "San Jose, US",
+     "area": "na",
+     "url": "rtmp://sanjose.restream.io/live"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://dallas.restream.io/live"
+    },
+    {
+     "region": "Atlanta, US",
+     "area": "na",
+     "url": "rtmp://atlanta.restream.io/live"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://newyork.restream.io/live"
+    },
+    {
+     "region": "Washington, US",
+     "area": "na",
+     "url": "rtmp://washington.restream.io/live"
+    },
+    {
+     "region": "São Paulo",
+     "area": "sa",
+     "url": "rtmp://saopaulo.restream.io/live"
+    },
+    {
+     "region": "Doha",
+     "area": "me",
+     "url": "rtmp://doha.restream.io/live"
+    },
+    {
+     "region": "Tel Aviv",
+     "area": "me",
+     "url": "rtmp://telaviv.restream.io/live"
+    },
+    {
+     "region": "Johannesburg",
+     "area": "af",
+     "url": "rtmp://johannesburg.restream.io/live"
+    },
+    {
+     "region": "Bangalore",
+     "area": "as",
+     "url": "rtmp://bangalore.restream.io/live"
+    },
+    {
+     "region": "Hong Kong",
+     "area": "as",
+     "url": "rtmp://hongkong.restream.io/live"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://singapore.restream.io/live"
+    },
+    {
+     "region": "Seoul",
+     "area": "as",
+     "url": "rtmp://seoul.restream.io/live"
+    },
+    {
+     "region": "Tokyo",
+     "area": "as",
+     "url": "rtmp://tokyo.restream.io/live"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmp://sydney.restream.io/live"
+    }
+   ],
+   "key_page": "https://app.restream.io/settings/streaming-setup",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://support.restream.io/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "castr",
+   "name": "Castr",
+   "aka": [
+    "Castr.io"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Chicago, US",
+     "area": "na",
+     "url": "rtmp://cg.castr.io/static"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://ny.castr.io/static"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://mi.castr.io/static"
+    },
+    {
+     "region": "Seattle, US",
+     "area": "na",
+     "url": "rtmp://se.castr.io/static"
+    },
+    {
+     "region": "Los Angeles, US",
+     "area": "na",
+     "url": "rtmp://la.castr.io/static"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://da.castr.io/static"
+    },
+    {
+     "region": "Toronto, Canada",
+     "area": "na",
+     "url": "rtmp://qc.castr.io/static"
+    },
+    {
+     "region": "Mexico",
+     "area": "na",
+     "url": "rtmp://mexico.castr.io/static"
+    },
+    {
+     "region": "São Paulo",
+     "area": "sa",
+     "url": "rtmp://br.castr.io/static"
+    },
+    {
+     "region": "Bogotá",
+     "area": "sa",
+     "url": "rtmp://bogota.castr.io/static"
+    },
+    {
+     "region": "Santiago",
+     "area": "sa",
+     "url": "rtmp://santiago.castr.io/static"
+    },
+    {
+     "region": "Tel Aviv",
+     "area": "me",
+     "url": "rtmp://telaviv.castr.io/static"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://uk.castr.io/static"
+    },
+    {
+     "region": "Paris",
+     "area": "eu",
+     "url": "rtmp://paris.castr.io/static"
+    },
+    {
+     "region": "Madrid",
+     "area": "eu",
+     "url": "rtmp://madrid.castr.io/static"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmp://fr.castr.io/static"
+    },
+    {
+     "region": "Milan",
+     "area": "eu",
+     "url": "rtmp://milan.castr.io/static"
+    },
+    {
+     "region": "Stockholm",
+     "area": "eu",
+     "url": "rtmp://stockholm.castr.io/static"
+    },
+    {
+     "region": "Copenhagen",
+     "area": "eu",
+     "url": "rtmp://copenhagen.castr.io/static"
+    },
+    {
+     "region": "Istanbul",
+     "area": "eu",
+     "url": "rtmp://istanbul.castr.io/static"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://sg.castr.io/static"
+    },
+    {
+     "region": "Hong Kong",
+     "area": "as",
+     "url": "rtmp://hongkong.castr.io/static"
+    },
+    {
+     "region": "India",
+     "area": "as",
+     "url": "rtmp://in.castr.io/static"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmp://au.castr.io/static"
+    },
+    {
+     "region": "Dubai",
+     "area": "me",
+     "url": "rtmp://dubai.castr.io/static"
+    },
+    {
+     "region": "Johannesburg",
+     "area": "af",
+     "url": "rtmp://southafrica.castr.io/static"
+    },
+    {
+     "region": "Lagos",
+     "area": "af",
+     "url": "rtmp://lagos.castr.io/static"
+    }
+   ],
+   "key_page": "https://castr.com/app/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.castr.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "livepush",
+   "name": "Livepush",
+   "aka": [
+    "livepush.io"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Livepush chooses)",
+     "area": "auto",
+     "url": "rtmp://dc-global.livepush.io/live"
+    },
+    {
+     "region": "Chicago, US",
+     "area": "na",
+     "url": "rtmp://us-central-ch.livepush.io/live"
+    },
+    {
+     "region": "New York, US",
+     "area": "na",
+     "url": "rtmp://us-east-ny.livepush.io/live"
+    },
+    {
+     "region": "Los Angeles, US",
+     "area": "na",
+     "url": "rtmp://us-west-la.livepush.io/live"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmp://us-south-mia.livepush.io/live"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmp://us-central-dal.livepush.io/live"
+    },
+    {
+     "region": "Montreal, Canada",
+     "area": "na",
+     "url": "rtmp://ca-central-mon.livepush.io/live"
+    },
+    {
+     "region": "Toronto, Canada",
+     "area": "na",
+     "url": "rtmp://ca-south-tor.livepush.io/live"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmp://au-east-syd.livepush.io/live"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmp://uk-central-ldn.livepush.io/live"
+    },
+    {
+     "region": "Milan",
+     "area": "eu",
+     "url": "rtmp://it-north-mln.livepush.io/live"
+    },
+    {
+     "region": "Paris",
+     "area": "eu",
+     "url": "rtmp://fr-central-par.livepush.io/live"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://as-southeast-sg.livepush.io/live"
+    },
+    {
+     "region": "Bangalore",
+     "area": "as",
+     "url": "rtmp://in-south-blr.livepush.io/live"
+    }
+   ],
+   "key_page": "https://app.livepush.io/",
+   "limits": {
+    "bitrate_kbps": 16000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.livepush.io/en/articles/5065323-how-to-stream-live-from-obs-to-livepush",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "switchboard-live",
+   "name": "Switchboard Live",
+   "aka": [
+    "Switchboard"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmps://live.sb.zone:443/live"
+    }
+   ],
+   "key_page": "https://switchboard.live/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://support.switchboard.live/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "streamway",
+   "name": "Streamway",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Primary",
+     "area": "auto",
+     "url": "rtmps://injest.streamway.in:443/live"
+    },
+    {
+     "region": "Backup",
+     "area": "as",
+     "url": "rtmps://bkp.streamway.in:443/live"
+    }
+   ],
+   "key_page": "https://streamway.in/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://support.streamway.in/how-to-connect-obs-studio-to-streamway/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "polystreamer",
+   "name": "PolyStreamer",
+   "aka": [
+    "PolyStreamer.com"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (PolyStreamer chooses)",
+     "area": "auto",
+     "url": "rtmp://live.polystreamer.com/live"
+    },
+    {
+     "region": "US West",
+     "area": "na",
+     "url": "rtmp://us-west.live.polystreamer.com/live"
+    },
+    {
+     "region": "US East",
+     "area": "na",
+     "url": "rtmp://us-east.live.polystreamer.com/live"
+    },
+    {
+     "region": "Australia",
+     "area": "oc",
+     "url": "rtmp://aus.live.polystreamer.com/live"
+    },
+    {
+     "region": "India",
+     "area": "as",
+     "url": "rtmp://ind.live.polystreamer.com/live"
+    },
+    {
+     "region": "Germany",
+     "area": "eu",
+     "url": "rtmp://deu.live.polystreamer.com/live"
+    },
+    {
+     "region": "Japan",
+     "area": "as",
+     "url": "rtmp://jpn.live.polystreamer.com/live"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmp://sgp.live.polystreamer.com/live"
+    }
+   ],
+   "key_page": "https://polystreamer.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://polystreamer.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "konduit",
+   "name": "Konduit.live",
+   "aka": [
+    "Konduit",
+    "The Konduit"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://rtmp.konduit.live/live"
+    }
+   ],
+   "key_page": "https://konduit.live/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://konduit.live/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "irltoolkit",
+   "name": "IRLToolkit",
+   "aka": [
+    "IRL Toolkit",
+    "irl.run"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (IRLToolkit chooses)",
+     "area": "auto",
+     "url": "rtmps://stream.global.irl.run/ingest"
+    },
+    {
+     "region": "Los Angeles, US",
+     "area": "na",
+     "url": "rtmps://stream.lax.irl.run/ingest"
+    },
+    {
+     "region": "Dallas, US",
+     "area": "na",
+     "url": "rtmps://stream.dal.irl.run/ingest"
+    },
+    {
+     "region": "Chicago, US",
+     "area": "na",
+     "url": "rtmps://stream.ord.irl.run/ingest"
+    },
+    {
+     "region": "Ashburn, US",
+     "area": "na",
+     "url": "rtmps://stream.iad.irl.run/ingest"
+    },
+    {
+     "region": "Miami, US",
+     "area": "na",
+     "url": "rtmps://stream.mia.irl.run/ingest"
+    },
+    {
+     "region": "Amsterdam",
+     "area": "eu",
+     "url": "rtmps://stream.ams.irl.run/ingest"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmps://stream.fra.irl.run/ingest"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmps://stream.sin.irl.run/ingest"
+    },
+    {
+     "region": "Seoul",
+     "area": "as",
+     "url": "rtmps://stream.icn.irl.run/ingest"
+    },
+    {
+     "region": "Tokyo",
+     "area": "as",
+     "url": "rtmps://stream.tyo.irl.run/ingest"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmps://stream.syd.irl.run/ingest"
+    }
+   ],
+   "key_page": "https://irl.run/settings/ingest/",
+   "limits": {
+    "bitrate_kbps": 20000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://irl.run/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "vrcdn",
+   "name": "VRCDN",
+   "aka": [
+    "VRChat",
+    "VR CDN"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (VRCDN chooses)",
+     "area": "auto",
+     "url": "rtmp://ingest.vrcdn.live/live"
+    }
+   ],
+   "key_page": "https://vrcdn.live/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Streams into VRChat and other virtual worlds."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://vrcdn.live/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "vault",
+   "name": "Vault by CommanderRoot",
+   "aka": [
+    "Vault",
+    "CommanderRoot"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Central Europe",
+     "area": "eu",
+     "url": "rtmp://ingest-eu-central.vault.root-space.eu/app"
+    },
+    {
+     "region": "US West",
+     "area": "na",
+     "url": "rtmp://ingest-us-west.vault.root-space.eu/app"
+    }
+   ],
+   "key_page": "https://vault.root-space.eu/recordings",
+   "limits": {
+    "bitrate_kbps": 7800,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Keeps a recording of your stream."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://vault.root-space.eu/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "wpstream",
+   "name": "WpStream",
+   "aka": [
+    "WP Stream",
+    "WordPress"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (WpStream chooses)",
+     "area": "auto",
+     "url": "rtmp://ingest.wpstream.net/golive"
+    },
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmp://ingest-na.wpstream.net/golive"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://ingest-eu.wpstream.net/golive"
+    },
+    {
+     "region": "Asia",
+     "area": "as",
+     "url": "rtmp://ingest-as.wpstream.net/golive"
+    },
+    {
+     "region": "South America",
+     "area": "sa",
+     "url": "rtmp://ingest-sa.wpstream.net/golive"
+    },
+    {
+     "region": "Australia and Oceania",
+     "area": "oc",
+     "url": "rtmp://ingest-au.wpstream.net/golive"
+    }
+   ],
+   "key_page": "https://wpstream.net/obs-get-stream-key",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live video on your own WordPress site."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://wpstream.net/obs-more-info",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "uscreen",
+   "name": "Uscreen",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://global-live.uscreen.app:5222/app"
+    }
+   ],
+   "key_page": "https://www.uscreen.tv/",
+   "limits": {
+    "bitrate_kbps": 8000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://help.uscreen.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "viloud",
+   "name": "Viloud",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://live.viloud.tv:5222/app"
+    }
+   ],
+   "key_page": "https://viloud.tv/",
+   "limits": {
+    "bitrate_kbps": 5000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://viloud.tv/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "lightcast",
+   "name": "Lightcast.com",
+   "aka": [
+    "Lightcast"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "North America",
+     "area": "na",
+     "url": "rtmp://ingest-na1.live.lightcast.com/in"
+    },
+    {
+     "region": "North America (2)",
+     "area": "na",
+     "url": "rtmp://ingest-na2.live.lightcast.com/in"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://ingest-eu1.live.lightcast.com/in"
+    }
+   ],
+   "key_page": "https://lightcast.com/",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://lightcast.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "luzento",
+   "name": "Luzento",
+   "aka": [
+    "Luzento.com"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Primary",
+     "area": "auto",
+     "url": "rtmp://ingest.luzento.com/live"
+    }
+   ],
+   "key_page": "https://cms.luzento.com/dashboard/stream-key",
+   "limits": {
+    "bitrate_kbps": 6000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Live streaming for churches."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://luzento.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "lovecast",
+   "name": "Lovecast",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://live-a.lovecastapp.com:5222/app"
+    }
+   ],
+   "key_page": "https://lovecastapp.com/",
+   "limits": {
+    "bitrate_kbps": 8000,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Weddings streamed to the guests who could not come."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://lovecastapp.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "enchant-events",
+   "name": "Enchant.events",
+   "aka": [
+    "Enchant"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Primary",
+     "area": "auto",
+     "url": "rtmps://stream.enchant.cloud:443/live"
+    }
+   ],
+   "key_page": "https://enchant.events/",
+   "limits": {
+    "bitrate_kbps": 9000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.enchant.events/knowledge-base-y4pOb",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "eventlive",
+   "name": "EventLive.pro",
+   "aka": [
+    "EventLive"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://go.eventlive.pro/live"
+    }
+   ],
+   "key_page": "https://eventlive.pro/",
+   "limits": {
+    "bitrate_kbps": 3000,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Weddings, funerals and family events."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://eventlive.pro/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "phonelivestreaming",
+   "name": "PhoneLiveStreaming",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://live.phonelivestreaming.com/live/"
+    }
+   ],
+   "key_page": "https://app.phonelivestreaming.com/media/rtmp",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://phonelivestreaming.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "cloudflare-stream",
+   "name": "Cloudflare Stream",
+   "aka": [
+    "Cloudflare",
+    "Stream Live"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmps",
+    "srt"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Cloudflare chooses)",
+     "area": "auto",
+     "url": "rtmps://live.cloudflare.com:443/live/"
+    },
+    {
+     "region": "Nearest, SRT",
+     "area": "auto",
+     "url": "srt://live.cloudflare.com:778"
+    }
+   ],
+   "key_page": "https://dash.cloudflare.com/?to=/:account/stream/inputs",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "3840x2160",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "For SRT, the key is the stream ID Cloudflare shows."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://developers.cloudflare.com/stream/stream-live/start-stream-live/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "mux",
+   "name": "Mux",
+   "aka": [
+    "Mux Video"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmps",
+    "rtmp",
+    "srt"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Mux chooses)",
+     "area": "auto",
+     "url": "rtmps://global-live.mux.com:443/app"
+    },
+    {
+     "region": "Nearest, plain",
+     "area": "auto",
+     "url": "rtmp://global-live.mux.com:5222/app"
+    },
+    {
+     "region": "US East",
+     "area": "na",
+     "url": "rtmp://us-east.live.mux.com/app"
+    },
+    {
+     "region": "US West",
+     "area": "na",
+     "url": "rtmp://us-west.live.mux.com/app"
+    },
+    {
+     "region": "Europe West",
+     "area": "eu",
+     "url": "rtmp://eu-west.live.mux.com/app"
+    },
+    {
+     "region": "Nearest, SRT",
+     "area": "auto",
+     "url": "srt://global-live.mux.com:6001"
+    }
+   ],
+   "key_page": "https://dashboard.mux.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "3840x2160",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://www.mux.com/docs/guides/configure-broadcast-software",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "amazon-ivs",
+   "name": "Amazon IVS",
+   "aka": [
+    "Interactive Video Service",
+    "AWS IVS",
+    "Amazon Interactive Video"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://console.aws.amazon.com/ivs/",
+   "limits": {
+    "bitrate_kbps": 8500,
+    "resolution": "1920x1080",
+    "fps": 60,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Each channel has its own ingest address, shown with its key."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.aws.amazon.com/ivs/latest/LowLatencyUserGuide/streaming-config.html",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "api-video",
+   "name": "api.video",
+   "aka": [
+    "apivideo"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://broadcast.api.video/s"
+    }
+   ],
+   "key_page": "https://dashboard.api.video/",
+   "limits": {
+    "bitrate_kbps": 20000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.api.video/live-streaming/create-a-live-stream",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "bitmovin",
+   "name": "Bitmovin",
+   "aka": [
+    "Bitmovin Streams"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Default",
+     "area": "auto",
+     "url": "rtmp://live-input.bitmovin.com/streams"
+    }
+   ],
+   "key_page": "https://bitmovin.com/dashboard/streams?streamsTab=LIVE",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://developer.bitmovin.com/docs/overview",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "dacast",
+   "name": "Dacast",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://app.dacast.com/",
+   "limits": {
+    "bitrate_kbps": 7000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Each live channel has its own address, in its encoder setup."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://www.dacast.com/support/knowledgebase/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "vindral",
+   "name": "Vindral",
+   "aka": [],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmps://rtmp.global.cdn.vindral.com/publish"
+    }
+   ],
+   "key_page": "https://portal.cdn.vindral.com/channels",
+   "limits": {
+    "bitrate_kbps": 20000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.vindral.com/docs/vindral-cdn/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "dolby-optiview",
+   "name": "Dolby OptiView Real-time",
+   "aka": [
+    "Millicast",
+    "Dolby.io",
+    "OptiView"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps"
+   ],
+   "servers": [
+    {
+     "region": "Nearest (Dolby chooses)",
+     "area": "auto",
+     "url": "rtmps://rtmp-auto.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Bangalore",
+     "area": "as",
+     "url": "rtmps://rtmp-blr-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Frankfurt",
+     "area": "eu",
+     "url": "rtmps://rtmp-fra-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Ashburn, US",
+     "area": "na",
+     "url": "rtmps://rtmp-iad-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "London",
+     "area": "eu",
+     "url": "rtmps://rtmp-lon-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Phoenix, US",
+     "area": "na",
+     "url": "rtmps://rtmp-phx-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "São Paulo",
+     "area": "sa",
+     "url": "rtmps://rtmp-sao-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Singapore",
+     "area": "as",
+     "url": "rtmps://rtmp-sgp-1.millicast.com:443/v2/pub"
+    },
+    {
+     "region": "Sydney",
+     "area": "oc",
+     "url": "rtmps://rtmp-syd-1.millicast.com:443/v2/pub"
+    }
+   ],
+   "key_page": "https://streaming.dolby.io",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://optiview.dolby.com/docs/millicast/using-obs/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "nanostream",
+   "name": "nanoStream Cloud",
+   "aka": [
+    "bintu",
+    "nanocosmos"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmps",
+    "rtmp"
+   ],
+   "servers": [
+    {
+     "region": "Worldwide",
+     "area": "auto",
+     "url": "rtmps://bintu-stream.nanocosmos.de:1937/live"
+    },
+    {
+     "region": "Worldwide, plain",
+     "area": "auto",
+     "url": "rtmp://bintu-stream.nanocosmos.de/live"
+    },
+    {
+     "region": "Europe",
+     "area": "eu",
+     "url": "rtmp://bintu-stream-eu.nanocosmos.de/live"
+    },
+    {
+     "region": "US West",
+     "area": "na",
+     "url": "rtmp://bintu-stream-usw.nanocosmos.de/live"
+    },
+    {
+     "region": "US East",
+     "area": "na",
+     "url": "rtmp://bintu-stream-use.nanocosmos.de/live"
+    },
+    {
+     "region": "South Asia",
+     "area": "as",
+     "url": "rtmp://bintu-stream-ass.nanocosmos.de/live"
+    }
+   ],
+   "key_page": "https://bintu-cloud-frontend.nanocosmos.de/organisation",
+   "limits": {
+    "bitrate_kbps": 5000,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": ""
+   },
+   "languages": [
+    "en",
+    "de"
+   ],
+   "adult": false,
+   "docs": "https://www.nanocosmos.de/obs",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "livekit",
+   "name": "LiveKit",
+   "aka": [
+    "LiveKit Cloud",
+    "LiveKit Ingress"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://cloud.livekit.io/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Make an ingress for a room: its address and key are shown."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://docs.livekit.io/home/ingress/overview/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "agora",
+   "name": "Agora",
+   "aka": [
+    "Agora Media Gateway",
+    "agora.io"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp",
+    "rtmps",
+    "srt"
+   ],
+   "servers": [],
+   "key_page": "https://console.agora.io/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Media Gateway turns your stream into an Agora channel; the address comes with the key."
+   },
+   "languages": [
+    "en",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://docs.agora.io/en/media-gateway/overview/product-overview",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "muvi",
+   "name": "Muvi",
+   "aka": [
+    "Muvi Live",
+    "Muvi One"
+   ],
+   "kind": "key",
+   "tier": 3,
+   "protocols": [
+    "rtmp"
+   ],
+   "servers": [],
+   "key_page": "https://www.muvi.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": null,
+    "fps": null,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Each live stream has its own address, shown with its key."
+   },
+   "languages": [
+    "en"
+   ],
+   "adult": false,
+   "docs": "https://www.muvi.com/",
+   "checked": "2026-12-31"
+  },
+  {
+   "id": "microsoft-teams",
+   "name": "Microsoft Teams",
+   "aka": [
+    "Teams",
+    "Teams town hall",
+    "Teams Premium"
+   ],
+   "kind": "key",
+   "tier": 2,
+   "protocols": [
+    "rtmp",
+    "rtmps"
+   ],
+   "servers": [],
+   "key_page": "https://teams.microsoft.com/",
+   "limits": {
+    "bitrate_kbps": null,
+    "resolution": "1920x1080",
+    "fps": 30,
+    "codecs": [
+     "h264",
+     "aac"
+    ],
+    "simulcast": "unstated",
+    "note": "Town halls with Teams Premium: choose RTMP-In; the address and key are in the town hall's settings."
+   },
+   "languages": [
+    "en",
+    "es",
+    "pt",
+    "fr",
+    "de",
+    "it",
+    "ja",
+    "ko",
+    "ru",
+    "tr",
+    "zh"
+   ],
+   "adult": false,
+   "docs": "https://learn.microsoft.com/en-us/microsoftteams/plan-town-halls",
+   "checked": "2026-12-31"
+  }
+ ]
+}
