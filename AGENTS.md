@@ -72,6 +72,15 @@ server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 5
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
 its outputs with a new epoch; an older epoch's report changes nothing. A machine token opens no other route.
 
+**The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
+room, limits and measurements; places in the person's order; pins; what runs now; the time) → for each place a device,
+the source it takes (the feed, or a version another device makes, sent once over our server), a spare for the first
+place, and the reason as a code with numbers (`say()` puts it in one sentence). Steady first: a place moves only at the
+start, when its device is gone or it broke there, over a limit, or for a pin; never straight back within
+`MOVE_WAIT_MS`; moves are `MOVE_STAGGER_MS` apart; a home line sends only to catalogue servers. `GET
+/api/v1/streams/:id/route` shows it for today's world (`server/routing/world.js`) and, with `?device=&kbps=&places=`,
+what other limits would change. Nothing follows the plan yet: the coordinator still assigns as described above.
+
 ## Secrets and security
 
 Ingest keys are 256-bit (`ork_` + 43 base64url), SHA-256 at rest, compared by indexed lookup inside the
