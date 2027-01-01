@@ -34,7 +34,8 @@
         "youtube",
         "owncast",
         "peertube",
-        "goodgame"
+        "goodgame",
+        "twitcasting"
       ],
       "description": "The platform the line was born on."
     },
