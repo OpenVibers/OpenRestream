@@ -94,10 +94,10 @@ async function runtime({ env = {}, clock, dir = tmpDir(), fetchImpl } = {}) {
     return { ...await openRuntime({ config, clock, log: silent, fetchImpl, db: keepOpen((await testDb(dir)).db) }), dir };
 }
 
-async function bootApi({ env = {}, dir = tmpDir(), clock, fetchImpl, livePostDrivers } = {}) {
+async function bootApi({ env = {}, dir = tmpDir(), clock, fetchImpl, livePostDrivers, chatPlaceRequest } = {}) {
     const { start } = require('../server/index');
     const config = load(await testEnv(dir, env));
-    const h = await start({ config, clock, log: silent, fetchImpl, livePostDrivers, db: keepOpen((await testDb(dir)).db) });
+    const h = await start({ config, clock, log: silent, fetchImpl, livePostDrivers, chatPlaceRequest, db: keepOpen((await testDb(dir)).db) });
     const base = `http://127.0.0.1:${h.server.address().port}`;
     return { ...h, base, dir };
 }

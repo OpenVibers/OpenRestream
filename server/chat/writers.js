@@ -45,7 +45,7 @@ const https = (u) => (typeof u === 'string' && /^https:\/\/[^\s"<>]+$/.test(u) &
 // Discord's own webhook address and nothing else: it holds the webhook's secret, so it is sent nowhere but there.
 const WEBHOOK = /^https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/\d{5,25}\/[A-Za-z0-9_-]{20,100}$/;
 const SUPPRESS_EMBEDS = 1 << 2;
-const HOOK_GONE = 'The Discord webhook no longer works (deleted or reset in Discord). Make a new one and paste it in Go live.';
+const HOOK_GONE = 'The Discord webhook no longer works (deleted or reset in Discord). Make a new one and paste it on the chat place.';
 
 /** A name Discord takes for a webhook line: 1 to 80 characters, without @ # : ` or the words Discord and Clyde. */
 function discordName(s) {
@@ -62,7 +62,7 @@ function createDiscord(call) {
         return hook;
     };
     const explain = (status, body) => {
-        if (status === 401 || status === 404) return new Error(HOOK_GONE);
+        if (status === 401 || status === 404) return Object.assign(new Error(HOOK_GONE), { signInGone: true });
         if (status === 403) return new Error('Discord does not let this webhook write in that channel.');
         if (status === 429) return tooFast('Discord');
         return body && body.code === 50035 ? new Error('Discord did not take the line as it was written.') : null;
@@ -188,15 +188,15 @@ function createTelegram(call, base) {
     const explain = (status, body) => {
         const said = String((body && body.description) || '');
         if (status === 429) return tooFast('Telegram');
-        if (status === 401 || status === 404) return new Error('Telegram does not know this bot any more. Make a new token with @BotFather and paste it in Go live.');
+        if (status === 401 || status === 404) return Object.assign(new Error('Telegram does not know this bot any more. Make a new token with @BotFather and paste it on the chat place.'), { signInGone: true });
         if (status === 403) return new Error('The bot is not in that Telegram chat or may not write there. Add it (in a channel, as an admin).');
-        if (status === 400 && /chat not found/i.test(said)) return new Error('Telegram does not know that chat. Check its id or @name in Go live.');
+        if (status === 400 && /chat not found/i.test(said)) return new Error('Telegram does not know that chat. Check its id or @name on the chat place.');
         if (status === 400 && /message to delete not found|can't be deleted/i.test(said)) return new Error('Telegram no longer lets the bot delete that line.');
         return null;
     };
     const at = (target, a, method) => {
         if (!BOT_TOKEN.test(String((a && a.token) || ''))) throw new Error('That is not a Telegram bot token. Copy it again from @BotFather.');
-        if (!CHAT.test(String(target.room || ''))) throw new Error('The Telegram destination needs its chat id or @name to write in its chat.');
+        if (target && !CHAT.test(String(target.room || ''))) throw new Error('The Telegram chat place needs its chat id or @name to write in its chat.');
         return `${base}/bot${a.token}/${method}`;
     };
     const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
@@ -209,6 +209,12 @@ function createTelegram(call, base) {
             const j = await call('Telegram', at(target, a, 'sendMessage'), post({ chat_id: target.room, text, disable_notification: true, link_preview_options: { is_disabled: true } }), explain);
             if (!j || j.ok !== true || !j.result || j.result.message_id == null) throw new Error('Telegram did not post the line.');
             return { id: String(j.result.message_id) };
+        },
+        // Who the bot is, and whether it sees every line of a group (privacy mode off in @BotFather) or only commands.
+        async me(a) {
+            const j = await call('Telegram', at(null, a, 'getMe'), { headers: { Accept: 'application/json' } }, explain);
+            if (!j || j.ok !== true || !j.result) throw new Error('Telegram did not say who the bot is.');
+            return { username: String(j.result.username || ''), reads_all: j.result.can_read_all_group_messages === true };
         },
         async remove(target, id, a) {
             if (!/^\d{1,15}$/.test(String(id))) return false;
@@ -336,4 +342,4 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
     return { twitch, kick, discord, youtube, telegram, owncast };
 }
 
-module.exports = { createWriters, pacificDay, OWNCAST_TOKEN };
+module.exports = { createWriters, pacificDay, OWNCAST_TOKEN, WEBHOOK, BOT_TOKEN, CHAT };

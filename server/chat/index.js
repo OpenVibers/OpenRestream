@@ -14,6 +14,7 @@ const { createYouTubeDriver } = require('./youtube');
 const { createOwncastDriver } = require('./owncast');
 const { createPeerTubeDriver } = require('./peertube');
 const { createWriters } = require('./writers');
+const { egressFetch } = require('./places');
 const { createPollCounter } = require('../polls');
 const { createChatQueue } = require('./queue');
 const catalogue = require('../catalogue');
@@ -41,23 +42,33 @@ function driversFor(platforms, log, accounts = null) {
 /** The chat platforms this server reads: a driver, named in OPENRE_CHAT_PLATFORMS, and allowed by catalogue.can. */
 const readsFor = (config) => CHAT_PLATFORMS.filter((p) => DRIVERS[p] && config.chat.platforms.includes(p) && catalogue.can(p, 'chat_read'));
 
-/** The accounts the writers write as: a destination's own token where the platform has one, else the connected account. */
-function ownTokens(accounts, outputs) {
+/**
+ * The accounts the writers write as: a destination's own token where the platform has one, a chat place's own webhook
+ * or bot (server/chat/places.js), else the connected account.
+ */
+function ownTokens(accounts, outputs, places = null) {
     const base = accounts || { forDestination: async () => null };
     const mine = (t) => Boolean(t && TOKEN_PLATFORMS.has(t.platform));
+    const place = (t) => Boolean(t && t.place === true);
     return {
         ...base,
-        forDestination: async (t, purpose = 'chat') => (!mine(t) ? base.forDestination(t, purpose)
-            : purpose === 'chat' && outputs ? outputs.chatTokenOf(t.destination_id) : null),
-        chatNeed: async (t) => (mine(t) ? 'no_token' : base.chatNeed ? base.chatNeed(t) : null),
-        // A token the server no longer takes is said on the destination; there is no sign-in to mark.
-        refused: async (a) => (a && a.own ? false : base.refused ? base.refused(a) : false),
+        forDestination: async (t, purpose = 'chat') => (place(t) ? (purpose === 'chat' && places ? places.accountOf(t.destination_id) : null)
+            : !mine(t) ? base.forDestination(t, purpose)
+                : purpose === 'chat' && outputs ? outputs.chatTokenOf(t.destination_id) : null),
+        chatNeed: async (t) => (place(t) ? 'place_gone' : mine(t) ? 'no_token' : base.chatNeed ? base.chatNeed(t) : null),
+        // A token the server no longer takes is said on the destination; a place's webhook or bot says "connect again"
+        // on the place, and nothing is written there until a new one is pasted.
+        refused: async (a) => (a && a.place ? (places ? places.gone(a.place, true, a.sealed) : false) : a && a.own ? false : base.refused ? base.refused(a) : false),
     };
 }
 
-function createChat({ rt, drivers = null, writers = createWriters({ clock: rt.clock, youtubeUnits: rt.config.chat.youtubeUnits }),
+/** Discord and Telegram are written only through openvibe-shared/egress (server/own-server.js ownRequest). */
+const placeWriters = (request) => { const w = createWriters({ fetchImpl: egressFetch(request) }); return { discord: w.discord, telegram: w.telegram }; };
+
+function createChat({ rt, drivers = null, request = undefined,
+    writers = { ...createWriters({ clock: rt.clock, youtubeUnits: rt.config.chat.youtubeUnits }), ...placeWriters(request) },
     accounts = rt.store && rt.store.accounts, log = console }) {
-    const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts: ownTokens(accounts, rt.store && rt.store.outputs), clock: rt.clock, log }) : null;
+    const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts: ownTokens(accounts, rt.store && rt.store.outputs, rt.store && rt.store.chatPlaces), clock: rt.clock, log }) : null;
     // Everybody plays (OPENRE_POLLS): votes in the chats count in the stream's running poll.
     const votes = rt.config.polls.enabled ? createPollCounter({ polls: rt.store.polls, log }) : null;
     const relay = createChatRelay({ config: rt.config, events: rt.events, clock: rt.clock, drivers: drivers || driversFor(rt.config.chat.platforms, log, rt.config.accounts && rt.config.accounts.enabled ? accounts : null), out, votes, log });
@@ -66,4 +77,4 @@ function createChat({ rt, drivers = null, writers = createWriters({ clock: rt.cl
     return relay;
 }
 
-module.exports = { createChat, driversFor, readsFor, ownTokens, CHAT_PLATFORMS, WRITES };
+module.exports = { createChat, driversFor, readsFor, ownTokens, placeWriters, CHAT_PLATFORMS, WRITES };
