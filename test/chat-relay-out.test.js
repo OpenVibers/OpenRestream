@@ -196,7 +196,7 @@ t('the Twitch and Kick writers speak each platform\'s API; a refusal is plain wo
     assert.strictEqual(await w.kick.remove({}, 'k1', { ...a, can_delete: false }), false, 'no right to delete: not asked');
 });
 
-t('the coordinator writes to destinations with chat_write on, for their live session; losing the lease stops it', async () => {
+t('the coordinator writes to destinations with chat_write on (and OpenVibe\'s own lines to Twitch, Kick and YouTube), for their live session; losing the lease stops it', async () => {
     const clock = manualClock();
     const rt = await runtime({ clock, dir, env: { OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_RELAY_OUT: 'on' } });
     for (const table of RESET) await rt.db.prepare(`DELETE FROM ${table}`).run();
@@ -207,13 +207,15 @@ t('the coordinator writes to destinations with chat_write on, for their live ses
     const coordinator = createCoordinator({ rt, media: null, chat, log: silent });
     const { definition, key } = await rt.store.definitions.create({ owner_subject: OWNER });
     const dest = await rt.store.outputs.createDestination(definition.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', channel_ref: 'alexlive', chat_read: true, chat_write: true });
-    await rt.store.outputs.createDestination(definition.id, { platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app', channel_ref: 'alexlive' });
+    const kick = await rt.store.outputs.createDestination(definition.id, { platform: 'kick', server_url: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app', channel_ref: 'alexlive' });
     const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
     await rt.store.workers.ready(w.id);
     const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
     await rt.store.sessions.transition(a.session.id, 'live');
     await coordinator.tick();
-    assert.deepStrictEqual(chat.out.status().map((s) => s.destination_id), [dest.id], 'Kick has chat_write off');
+    // Kick has chat_write off: it takes lines said on OpenVibe alone (Chat's own switch said yes), never Twitch's.
+    assert.deepStrictEqual(chat.out.status().map((s) => s.destination_id).sort(), [dest.id, kick.id].sort());
+    assert.strictEqual(chat.out.offer({ id: 'twitch:9', stream_id: definition.id, born_on: 'twitch', text: 'from twitch', writer: { name: 'bo' }, may_go_out: true }), 0);
     chat.out.offer({ id: 'openvibe:9', stream_id: definition.id, born_on: 'openvibe', text: 'hi all', writer: { name: 'alex' }, may_go_out: true });
     await chat.out.flush();
     assert.deepStrictEqual(tw.got.map((g) => g.text), ['alex (OpenVibe): hi all']);
