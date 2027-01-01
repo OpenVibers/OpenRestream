@@ -1,0 +1,84 @@
+'use strict';
+/**
+ * Every place OpenRestream can stream to, as data: server/catalogue/<group>.json, one file a region (global, americas,
+ * europe, middle-east, asia-pacific) or a kind (services: video hosts and networks where your account has its own
+ * address; own: a server you run; adult: the 18+ group, closed until opened). A file is
+ * { group, title, platforms: [entry] } and an entry is
+ *
+ *   id, name, aka (other spellings, for search), kind (connect | key | own), tier (1 biggest … 3), protocols,
+ *   servers [{ region, area, url }] (empty: the address is on the key page, or it is your own),
+ *   key_page, limits { bitrate_kbps, resolution, fps, codecs, simulcast, note }, languages, adult, docs, checked
+ *
+ * `area` is where a server is (auto, na, sa, eu, me, af, as, oc): `auto` is the platform's own nearest-server name.
+ * `simulcast` says whether the platform lets you stream elsewhere at the same time: allowed, forbidden, contract (a
+ * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). test/catalogue.test.js
+ * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
+ */
+const fs = require('fs');
+const path = require('path');
+const { PLATFORMS: STORE_PLATFORMS } = require('./store/outputs');
+
+const DIR = path.join(__dirname, 'catalogue');
+const GROUP_ORDER = ['global', 'americas', 'europe', 'middle-east', 'asia-pacific', 'services', 'own', 'adult'];
+const GROUPS = Object.freeze(fs.readdirSync(DIR).filter((f) => f.endsWith('.json'))
+    .map((f) => JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8')))
+    .sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group))
+    .map((g) => Object.freeze({ group: g.group, title: g.title })));
+const CATALOGUE = Object.freeze(fs.readdirSync(DIR).filter((f) => f.endsWith('.json'))
+    .flatMap((f) => {
+        const g = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8'));
+        return g.platforms.map((p, order) => ({ ...p, group: g.group, order }));
+    })
+    .sort((a, b) => a.tier - b.tier || GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || a.order - b.order)
+    .map((p) => Object.freeze({ ...p, store_platform: STORE_PLATFORMS.includes(p.id) ? p.id : 'custom' })));
+const BY_ID = new Map(CATALOGUE.map((p) => [p.id, p]));
+
+const entry = (id) => BY_ID.get(id) || null;
+/** Lowercase, without accents, marks or spaces: "GoodGame.ru", "good game" and "goodgame" meet. */
+const fold = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const searchText = (p) => [p.name, p.id, ...p.aka].map(fold).join(' ');
+/** The entries whose name, id or other spelling holds the words (every word), in catalogue order. */
+function search(q) {
+    const words = String(q || '').split(/\s+/).map(fold).filter(Boolean);
+    return CATALOGUE.filter((p) => words.every((w) => searchText(p).includes(w)));
+}
+
+/**
+ * The server to use when the owner picks none: the platform's own nearest-server name (area auto), else the first one
+ * in OpenRestream's area (OPENRE_INGEST_AREA, the region this host streams from; unset by default), else its first.
+ */
+function nearestServer(p, area = process.env.OPENRE_INGEST_AREA || '') {
+    if (!p || !p.servers.length) return null;
+    return p.servers.find((s) => s.area === 'auto') || (area && p.servers.find((s) => s.area === area)) || p.servers[0];
+}
+
+// The places saved as custom, by their servers' hosts (the first entry wins where two share a host).
+const BY_HOST = new Map();
+for (const p of CATALOGUE) {
+    if (p.store_platform !== 'custom') continue;
+    for (const s of p.servers) { const h = new URL(s.url).hostname.toLowerCase(); if (!BY_HOST.has(h)) BY_HOST.set(h, p); }
+}
+/**
+ * The entry a saved destination is: its platform (twitch, youtube, kick), or for a custom one the place its server's
+ * host belongs to (Castr, Picarto …). A custom destination on another platform's server stays custom, as saved.
+ */
+function entryOfDestination(d) {
+    if (!d) return null;
+    if (d.platform && d.platform !== 'custom') return entry(d.platform);
+    let host;
+    try { host = new URL(String(d.server_url || '')).hostname.toLowerCase(); } catch { return null; }
+    return BY_HOST.get(host) || null;
+}
+
+/** What a platform limits, in a sentence or two: its bitrate, size and frame rate, whether it lets you stream elsewhere. */
+function limitsText(p) {
+    const l = p.limits;
+    const parts = [l.bitrate_kbps && `up to ${l.bitrate_kbps.toLocaleString('en-US')} kbps`, l.resolution && l.resolution.replace('x', '×'), l.fps && `${l.fps} fps`].filter(Boolean);
+    const alone = { forbidden: 'It does not let you stream anywhere else at the same time.', contract: 'A contract with it may forbid streaming anywhere else at the same time.' }[l.simulcast];
+    return [parts.length ? `Takes ${parts.join(', ')}.` : '', alone, l.note].filter(Boolean).join(' ');
+}
+
+/** How many places there are, counted from the data: every entry but the catch-all "any server" one. */
+const placeCount = () => CATALOGUE.filter((p) => p.id !== 'custom').length;
+
+module.exports = { CATALOGUE, GROUPS, entry, search, fold, nearestServer, entryOfDestination, limitsText, placeCount };
