@@ -656,7 +656,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         return res.json({ accounts: ACCOUNT_PLATFORMS.map((platform) => ({
             platform, state: 'not_connected', login: null, name: null, can: [], message: null, connected_at: null,
             ...(mine.find((a) => a.platform === platform) || {}),
-            connect_url: `${config.baseUrl}/accounts/${platform}/connect`,
+            // Only where that platform's sign-in is set up (TWITCH_CLIENT_ID, KICK_…, GOOGLE_…): nobody is offered a dead button.
+            connect_url: config.accounts[platform].clientId && config.accounts[platform].clientSecret ? `${config.baseUrl}/accounts/${platform}/connect` : null,
         })) });
     }));
     router.delete('/accounts/:platform', guard('openre.stream.write'), handle(async (req, res) => {
