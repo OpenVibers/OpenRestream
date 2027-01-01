@@ -1,6 +1,6 @@
 'use strict';
 /**
- * The chat between openre-api and the session coordinator (migrations/0018_chat_out.sql). No process depends on another
+ * The chat between openre-api and the session coordinator (migrations/0021_chat_out.sql). No process depends on another
  * at runtime: the API writes here and answers from here, the coordinator (which holds the platform writers and the
  * lease) takes from here. Chat text stays only until it is passed on.
  *
