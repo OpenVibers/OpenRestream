@@ -21,6 +21,12 @@ function tcpProbe(host, port, timeoutMs = 5000) {
 
 async function testDestination(dest, { allowPrivate = false, lookup, probe = tcpProbe } = {}) {
     const checks = [];
+    // A robot on RobotStreamer has no server URL: its check is the one RobotStreamer answered when it was saved.
+    if (dest.platform === 'robotstreamer') {
+        const at = dest.checked_at ? new Date(typeof dest.checked_at === 'string' ? dest.checked_at : Number(dest.checked_at)) : null;
+        checks.push({ check: 'robotstreamer', ok: Boolean(at), detail: at ? `RobotStreamer accepted this robot id and token on ${at.toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'not checked: save the robot id and token' });
+        return { ok: Boolean(at), checks };
+    }
     const v = validateDestinationUrl(dest.server_url, { allowPrivate });
     checks.push({ check: 'url', ok: v.ok, detail: v.ok ? 'rtmp/rtmps/srt URL with a public host' : v.error });
     if (!v.ok) return { ok: false, checks };

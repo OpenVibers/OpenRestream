@@ -207,6 +207,10 @@ function load(env = process.env) {
             // SSRF: destinations may not point at loopback/private/link-local addresses unless
             // this is on (tests; a LAN restream box). Checked on write and again before ffmpeg.
             allowPrivateHosts: bool(env.OPENRE_DEST_ALLOW_PRIVATE, false),
+            // RobotStreamer as a destination (server/robotstreamer.js): off until tried once on the owner's lab robot.
+            // Its API address is RobotStreamer's own; only a test (NODE_ENV=test) may name a fake one on 127.0.0.1.
+            robotstreamer: bool(env.OPENRE_ROBOTSTREAMER, false),
+            robotstreamerApi: nodeEnv === 'test' && env.OPENRE_ROBOTSTREAMER_API ? env.OPENRE_ROBOTSTREAMER_API : 'https://api.robotstreamer.com',
             logsPerOutput: int(env.OPENRE_OUTPUT_LOG_LIMIT, 200),
             // Backoff, circuit breaker and live-ack timings (ported from Live's restream manager).
             restartBaseMs: int(env.OPENRE_RESTART_BASE_MS, 5000),

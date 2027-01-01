@@ -44,6 +44,9 @@ the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `us
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+RobotStreamer robots are destinations too (`server/robotstreamer.js`, `OPENRE_ROBOTSTREAMER`, off by default): a robot
+id and its RobotStreamer token, checked once and sealed as every key. No chat, ever: nothing of RobotStreamer's chat,
+names, viewers or buttons is read, sent or stored (`test/robotstreamer-destination.test.js`).
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating
