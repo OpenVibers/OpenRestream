@@ -164,6 +164,24 @@ function createSfu({ config, log = console }) {
      * restream worker's ffmpeg, Media's RTP ingest, or the thumbnail grabber). Returns the codec
      * facts the caller needs to write an SDP.
      */
+    /**
+     * Live's one feed: a loopback PlainRTP transport that learns the sender from its first packet (comedia) and a
+     * producer of what Live's media plane sends, so the session is fed like a WHIP publisher's, without a decode.
+     */
+    async function createPlainProducer(sessionId, kind, rtpParameters) {
+        const r = await getOrCreateRouter(sessionId);
+        const transport = await r.router.createPlainTransport({ listenIp: { ip: '127.0.0.1' }, rtcpMux: false, comedia: true });
+        r.transports.set(`feed-${transport.id}`, transport);
+        try {
+            const p = await produce(sessionId, 'feed', transport.id, kind, rtpParameters);
+            return { transport, producerId: p.id, port: transport.tuple.localPort, rtcpPort: transport.rtcpTuple ? transport.rtcpTuple.localPort : null };
+        } catch (err) {
+            r.transports.delete(`feed-${transport.id}`);
+            try { transport.close(); } catch { /* gone */ }
+            throw err;
+        }
+    }
+
     async function createPlainConsumer(sessionId, producerId, { remoteIp = '127.0.0.1', remotePort, remoteRtcpPort }) {
         const r = room(sessionId);
         if (!r) throw new Error('Router not found');
@@ -290,7 +308,7 @@ function createSfu({ config, log = console }) {
         init, setAnnouncedIp,
         getOrCreateRouter, hasRouter, getRouterCapabilities,
         createTransport, connectTransport, restartIce, produce, consume,
-        createPlainConsumer, closePlainConsumer,
+        createPlainConsumer, closePlainConsumer, createPlainProducer,
         findProducerByKind, hasProducers, getProducers, getViewerCount,
         closePeer, requestViewerKeyframes, closeSession, closeAll,
     };
