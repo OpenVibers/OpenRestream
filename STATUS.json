@@ -46,7 +46,8 @@
     "outbox events openre.session.*, openre.output.*, openre.recording.requested, openre.key.rotated",
     "migration from Live without importing old keys",
     "restore-drill read-only mode",
-    "per-actor limits (openvibe-sdk/limits)"
+    "per-actor limits (openvibe-sdk/limits)",
+    "Twitch chat read for destinations with chat_read on, as openre.chat.* events (OPENRE_CHAT_RELAY, off by default)"
   ],
-  "updated": "2026-12-31"
+  "updated": "2027-01-01"
 }

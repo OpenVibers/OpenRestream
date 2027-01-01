@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openvibe.network/contracts/events/payloads/openre.chat.deleted.v1.json",
+  "title": "OpenreChatDeletedPayload",
+  "description": "openre.chat.deleted v1 (OpenRestream server/chat/relay.js). The platform took lines away: some lines (ids), everything one writer said (writer), or the whole chat (all). Envelope: subject { type: destination, id }, visibility internal, priority important. Carries no text.",
+  "type": "object",
+  "required": [
+    "session_id",
+    "stream_id",
+    "destination_id",
+    "platform",
+    "room",
+    "ids",
+    "writer",
+    "all"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^ses_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^std_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "destination_id": {
+      "type": "string",
+      "pattern": "^dst_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "platform": {
+      "enum": [
+        "twitch",
+        "kick",
+        "youtube"
+      ],
+      "description": "The platform the line was born on. RobotStreamer never has a chat driver."
+    },
+    "room": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The platform channel (destinations.channel_ref): a Twitch login, a Kick slug, a YouTube channel id."
+    },
+    "ids": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "maxLength": 100
+      }
+    },
+    "writer": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "id",
+        "login"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        },
+        "login": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 100
+        }
+      }
+    },
+    "all": {
+      "type": "boolean"
+    }
+  }
+}
