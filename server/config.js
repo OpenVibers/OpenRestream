@@ -253,6 +253,8 @@ function load(env = process.env) {
             // Ban once (server/chat/moderation.js): a ban, time-out or lift carried to the streamer's connected
             // platforms. Off until Live's Go live switch and Chat's moderators call it; needs OPENRE_ACCOUNTS.
             moderation: bool(env.OPENRE_CHAT_MODERATION, false),
+            // How often GET /api/v1/streams/:id/chat looks for new lines of the relay (the outbox it wrote them to).
+            feedPollMs: int(env.OPENRE_CHAT_FEED_POLL_MS, 1000),
         },
 
         // ── Everybody plays (server/polls.js) ───────────────────

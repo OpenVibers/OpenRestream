@@ -22,7 +22,9 @@
     "openre.session.end",
     "openre.output.read",
     "openre.output.write",
-    "openre.chat.moderate"
+    "openre.chat.moderate",
+    "openre.chat.read",
+    "openre.chat.write"
   ],
   "eventsProduced": [
     "openre.session.started",

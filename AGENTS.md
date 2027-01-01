@@ -93,6 +93,9 @@ chat_message:manage), in their own channel only; the person is the accounts the 
 elsewhere is only a suggestion; the answer lists each platform (done, or why not) and the undo. The streamer, or a
 service naming them (`openre.chat.moderate`, a proposal until openvibe-contracts has it); staff alone never. With the
 moderate right `forDestination` may delete our copies (`can_delete`).
+The chat API (`server/chat/queue.js`, table `chat_out`): the API queues Chat's cleared lines and deletions and apps'
+lines, the coordinator passes them to `relay-out` each tick and writes each chat's status to `chat_status` for the
+stream page; `GET /api/v1/streams/:id/chat` (SSE) reads the relay's `openre.chat.*` outbox rows of that stream.
 
 Does not own: channel presentation, discovery, watch pages or the creator dashboard (Live); recording
 bytes and finalisation (Media records, finalises, thumbnails, fires `vod.ready`); showing, keeping and moderating

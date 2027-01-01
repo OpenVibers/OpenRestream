@@ -99,7 +99,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     const dests = new Map(); // destination id -> { target, queue, sent, echoes, ids, … }
     const seen = new Map(); // line id -> at (once)
     const copies = new Map(); // line id -> { at, list: [{ d, id }] }
-    const gone = new Map(); // line ids deleted -> at
+    const gone = new Map(); // line ids deleted -> { at, streams: the streams it was deleted on, null for every stream }
     const running = new Set();
 
     const setError = (d, text) => {
@@ -123,7 +123,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     function offer(line) {
         if (!line || line.may_go_out !== true || line.echo === true || !line.id || !line.stream_id || !line.born_on) return 0;
         if (!oneLine(line.text) || line.writer?.bot === true || /^[!/]/.test(oneLine(line.text))) return 0;
-        if (seen.has(line.id) || gone.has(line.id)) return 0;
+        if (seen.has(line.id) || isGone(line)) return 0;
         seen.set(line.id, now());
         while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
         let n = 0;
@@ -198,7 +198,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
                     // The platform refused it (429), so it was not posted: it waits again, unless it was deleted
                     // meanwhile, and nothing more is written until the whole window has passed.
                     d.echoes = d.echoes.filter((e) => e !== echo);
-                    d.queue.unshift(...lines.filter((l) => !gone.has(l.id)));
+                    d.queue.unshift(...lines.filter((l) => !isGone(l)));
                     d.sent = Array(limit).fill(now());
                     continue;
                 }
@@ -221,7 +221,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
             if (!res || !res.id) continue;
             d.ids.set(String(res.id), now());
             for (const l of lines) copies.set(l.id, { at: now(), line: l, list: [...((copies.get(l.id) || {}).list || []), { d, id: String(res.id) }] });
-            if (lines.some((l) => gone.has(l.id))) removeCopy(d, String(res.id));
+            if (lines.some((l) => isGone(l))) removeCopy(d, String(res.id));
         }
     }
 
@@ -229,6 +229,60 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         clearTimeout(d.timer);
         d.timer = setTimeout(() => pump(d), ms);
         if (d.timer.unref) d.timer.unref();
+    }
+
+    /**
+     * An app's own line (POST /api/v1/streams/:id/chat) in each writable chat of the stream, now or not at all:
+     * { text, as: 'streamer' | a name, to: [platform] } -> [{ platform, destination_id, sent: true, id } | { …, sent: false, why }].
+     * It shares each platform's limit with the relayed lines, is never queued (the app asked now), and its copy coming
+     * back is an echo like theirs. The platform's own rules hold as for relayed lines: no link where it is `plain`
+     * (Twitch), a name of its own where it takes `names`, nothing when its limit says no lines now.
+     */
+    async function say({ stream_id: streamId, text, as, to = null }) {
+        const list = [...dests.values()].filter((d) => d.target.stream_id === streamId && (!to || to.includes(d.target.platform)));
+        return await Promise.all(list.map((d) => sayOne(d, oneLine(text), as)));
+    }
+
+    async function sayOne(d, body, as) {
+        const place = placeName(d.target.platform);
+        const base = { platform: d.target.platform, destination_id: d.target.destination_id };
+        const held = (why) => ({ ...base, sent: false, why });
+        const writer = writers[d.target.platform];
+        let account;
+        try {
+            account = await accounts.forDestination(d.target);
+        } catch {
+            return held(`Could not check the connected ${place} account; try again in a few seconds.`);
+        }
+        if (!account) return held(`Not connected: sign in to ${place} from Go live to let OpenVibe write in that chat.`);
+        const { lines: limit, perMs, why: none } = writer.limits(account);
+        if (!(limit > 0)) return held(none || `${place} takes no lines now.`);
+        const t = now();
+        d.sent = d.sent.filter((x) => t - x < perMs);
+        if (d.sent.length >= limit) return held(`${place} is busy: too many lines in the last ${perMs / 1000} s. Try again in ${Math.ceil((perMs - (t - d.sent[0])) / 1000)} s.`);
+        const words = writer.plain ? body.replace(LINK, '[link]') : body;
+        const name = as === 'streamer' ? null : clip(oneLine(as), NAME_MAX);
+        const text = cut(!name || writer.names ? words : `${name}: ${words}`, Math.min(writer.max, READ_MAX));
+        d.sent.push(t);
+        const echo = { text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t };
+        d.echoes.push(echo);
+        let res;
+        try {
+            res = await writer.write(d.target, text, account, name && writer.names ? { name, picture: null } : undefined);
+        } catch (err) {
+            const why = String((err && err.message) || 'The line was not written.').slice(0, 300);
+            setError(d, why);
+            if (err && err.rateLimited) {
+                // Refused, so not posted: no echo to wait for, and nothing more goes there until the window has passed.
+                d.echoes = d.echoes.filter((e) => e !== echo);
+                d.sent = Array(limit).fill(now());
+            }
+            return held(why);
+        }
+        d.error = null;
+        d.written++;
+        if (res && res.id) d.ids.set(String(res.id), now());
+        return { ...base, sent: true, id: res && res.id ? String(res.id) : null };
     }
 
     function removeCopy(d, id) {
@@ -240,17 +294,31 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         running.add(p);
     }
 
-    function deleted(ids) {
+    /**
+     * `stream` (the chat API, for a caller who may act on that stream alone): only that stream's lines and copies go,
+     * and the same id on another stream is still offered. Without it (the platform's own deletion, OpenVibe.Chat for
+     * every stream) the id goes everywhere.
+     */
+    function deleted(ids, { stream_id: stream = null } = {}) {
         const set = new Set((ids || []).filter(Boolean));
-        for (const id of set) gone.set(id, now());
-        prune(gone, COPY_MS);
-        for (const d of dests.values()) d.queue = d.queue.filter((l) => !set.has(l.id));
+        const ours = (l) => !stream || (l && l.stream_id === stream);
         for (const id of set) {
-            for (const c of (copies.get(id) || {}).list || []) if (dests.get(c.d.target.destination_id) === c.d) removeCopy(c.d, c.id);
+            const was = gone.get(id);
+            const streams = !stream || (was && !was.streams) ? null : new Set([...(was ? was.streams : []), stream]);
+            gone.delete(id); // a Map keeps the order things were put in: this one is now the youngest
+            gone.set(id, { at: now(), streams });
+        }
+        prune(gone, COPY_MS);
+        for (const d of dests.values()) d.queue = d.queue.filter((l) => !set.has(l.id) || !ours(l));
+        for (const id of set) {
+            const c = copies.get(id);
+            if (!c || !ours(c.line)) continue;
+            for (const x of c.list) if (dests.get(x.d.target.destination_id) === x.d) removeCopy(x.d, x.id);
             copies.delete(id);
         }
         prune(copies, COPY_MS);
     }
+    const isGone = (l) => { const g = gone.get(l.id); return Boolean(g && (!g.streams || g.streams.has(l.stream_id))); };
 
     /** The platform took a person's lines (writer_id / writer_login) or all lines (all) of a stream away. */
     function deletedFrom(what) {
@@ -290,6 +358,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     return {
         sync,
         offer,
+        say,
         deleted,
         deletedFrom,
         isEcho,
