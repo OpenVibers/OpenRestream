@@ -3,7 +3,7 @@
  * Connecting an account (OPENRE_ACCOUNTS): Live's Go live panel links here, the person signs in on the platform,
  * and comes back to where they started.
  *
- *   GET /accounts/:platform/connect?for=chat,video,moderate&next=<Live or this site>
+ *   GET /accounts/:platform/connect?for=chat,video,moderate,channel&next=<Live or this site>
  *       signed in on OpenVibe (else /auth/login first) → the platform's sign-in, asking for what `for` names (chat
  *       if none) and what the account could already do
  *   GET /accounts/:platform/callback

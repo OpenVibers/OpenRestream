@@ -72,6 +72,11 @@ the platform's sign-in at `/accounts/<platform>/connect?next=` (least right: `us
 sealed in the destination-key box, renewed under a generation (a renewal never writes over, or hands out, a newer
 sign-in), "connect again" in plain words when the platform refuses; `GET|DELETE /api/v1/accounts`; the chat relay writes
 as `accounts.forDestination` (the owner's own channel only); `scripts/accounts-from-live.js` brings Live's over (dry run, counts only).
+One title everywhere (`server/channel/info.js`, `OPENRE_CHANNEL_INFO`, off by default, needs `OPENRE_ACCOUNTS`):
+`PUT /api/v1/streams/:id/channel-info` sends one title, category and tags to the owner's connected Twitch and Kick with the
+`channel` right (`channel:manage:broadcast`, `channel:write`, asked for with `?for=channel`), as `accounts.forChannel`;
+our one map of categories is `server/channel/categories.json` (`GET /api/v1/categories?q=`). A category is matched at the
+platform by its exact name only; otherwise that platform answers `unsure` with its own choices and keeps its category.
 Ban once (`server/chat/moderation.js`, `OPENRE_CHAT_MODERATION`, off by default, needs `OPENRE_ACCOUNTS`): `POST
 /api/v1/streams/:id/moderation` carries a ban, time-out or lift to every platform where the streamer's account was
 connected `for=moderate` (Twitch moderator:manage:banned_users + chat_messages, Kick moderation:ban +
@@ -116,7 +121,11 @@ server, and has no OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 5
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
 its outputs with a new epoch; an older epoch's report changes nothing. One Link is one machine: signing in again ends its
-earlier run the same way. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
+earlier run the same way. Each heartbeat output names its `feed` (`GET /api/v1/own-machine/:id/sessions/:session/feed`, the same
+token): `200 video/x-flv` of that live session's internal HTTP-FLV, piped as `/play` does, only to the machine that carries
+an output of it; `404` otherwise. The pull ends with the session, when the machine says stop, signs in again or its lease
+runs out (checked every heartbeat), and is counted per machine: one a session (a newer pull ends the older), its open
+pulls and bytes in `GET /api/v1/own-machines`. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
 
 **The router** (`server/routing/plan.js`, the owner's "The router", 2027-01-01): a pure function (devices with their
