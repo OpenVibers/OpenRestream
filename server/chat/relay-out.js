@@ -1,0 +1,223 @@
+'use strict';
+/**
+ * One chat everywhere (design "One system for every outside platform", step 5, RELAYOUT): a line OpenVibe.Chat cleared
+ * goes to every OTHER platform of the same stream whose destination has chat_write on, once.
+ *
+ *   offer(line)   { id: '<born platform>:<its id>', stream_id, born_on: 'openvibe' | platform, text,
+ *                   writer: { id, name, bot }, emotes: [{ name, start, end }], reply_to_name, picture_url,
+ *                   may_go_out, echo }
+ *     Chat's answer decides: without may_go_out === true nothing goes (held, hidden, deleted, slurs and what the
+ *     platform forbids, whatever the streamer's own nudge says). Commands (! or /) and bot lines stay home. A line
+ *     never goes back to the platform it was born on, and an id offered twice (Live or Chat restarted) goes once.
+ *   deleted(ids)  a line waiting is dropped; a copy already out is deleted where the platform and the right allow.
+ *   isEcho(target, line)  the reader asks: is this our own copy coming back? Known by the id the platform gave us,
+ *                 else by our account plus the exact text within a minute; each copy is recognised once, so
+ *                 somebody typing the same words is a real line. The reader marks it echo: Chat hides it and it
+ *                 is never offered again.
+ *
+ * Names: Twitch and Kick take no name for each line, so one line from the streamer's connected account,
+ * "alex (Twitch): hello", emotes as their names, a reply as "→ name". Limits are each platform's own with room to
+ * spare; when more waits than fits, the lines are gathered into one ("3 people: …") instead of lost, and
+ * OpenVibe's own people go first. Accounts come from `accounts.forDestination(target)`; without one the platform
+ * says "Not connected" and nothing is written. Lines are never logged.
+ */
+const { PLATFORMS } = require('../platforms');
+
+const ECHO_MS = 60_000;
+const COPY_MS = 10 * 60_000;
+const QUEUE_MAX = 200;
+const SEEN_MAX = 5000;
+const NAME_MAX = 25;
+
+const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (PLATFORMS.find((x) => x.id === p) || {}).name || p);
+const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+/** The text with each emote as its name (places count code points), a reply as "→ name", a picture only as a link. */
+function render(line, links) {
+    const chars = [...String(line.text || '')];
+    for (const e of [...(line.emotes || [])].sort((a, b) => b.start - a.start)) {
+        if (Number.isInteger(e.start) && Number.isInteger(e.end) && e.end >= e.start && e.name) chars.splice(e.start, e.end - e.start + 1, e.name);
+    }
+    let text = oneLine(chars.join(''));
+    if (line.reply_to_name) text = `→ ${oneLine(line.reply_to_name).slice(0, NAME_MAX)} ${text}`;
+    if (links && /^https:\/\//.test(line.picture_url || '')) text += ` ${line.picture_url}`;
+    return text;
+}
+
+const named = (line, links) => `${oneLine(line.writer.name).slice(0, NAME_MAX) || 'someone'} (${placeName(line.born_on)}): ${render(line, links)}`;
+const cut = (s, max) => ([...s].length > max ? `${[...s].slice(0, max - 1).join('')}…` : s);
+
+/** As many waiting lines as fit in one platform line: { text, used }. */
+function gather(queue, writer) {
+    if (queue.length === 1) return { text: cut(named(queue[0], writer.links), writer.max), used: 1 };
+    let used = 0;
+    let body = '';
+    for (const l of queue) {
+        const next = body ? `${body} · ${named(l, writer.links)}` : named(l, writer.links);
+        const people = new Set(queue.slice(0, used + 1).map((x) => x.writer.name)).size;
+        if (used && [...`${people} people: ${next}`].length > writer.max) break;
+        body = next;
+        used++;
+    }
+    const people = new Set(queue.slice(0, used).map((x) => x.writer.name)).size;
+    return { text: cut(people > 1 ? `${people} people: ${body}` : body, writer.max), used };
+}
+
+function createRelayOut({ writers = {}, accounts = { forDestination: async () => null }, clock = { now: () => Date.now() }, log = console }) {
+    const now = () => clock.now();
+    const dests = new Map(); // destination id -> { target, queue, sent, echoes, ids, … }
+    const seen = new Map(); // line id -> at (once)
+    const copies = new Map(); // line id -> { at, list: [{ d, id }] }
+    const gone = new Map(); // line ids deleted -> at
+    const running = new Set();
+
+    const setError = (d, text) => {
+        d.error = text;
+        d.lastError = { text, at: now() };
+    };
+    // Oldest first (a Map keeps the order things were put in), so the first young one ends the pruning.
+    const prune = (map, ms) => { const t = now(); for (const [k, v] of map) if (t - (typeof v === 'number' ? v : v.at) > ms) map.delete(k); else break; };
+
+    function sync(targets) {
+        const want = new Map();
+        for (const t of targets) if (writers[t.platform] && t.platform !== 'robotstreamer' && t.room) want.set(t.destination_id, t);
+        for (const [id, d] of dests) if (!want.has(id) || want.get(id).room !== d.target.room) dests.delete(id);
+        for (const [id, target] of want) {
+            if (dests.has(id)) { dests.get(id).target = target; continue; }
+            dests.set(id, { target, queue: [], sent: [], echoes: [], ids: new Map(), busy: false, timer: null,
+                error: null, lastError: null, written: 0, gathered: 0, dropped: 0 });
+        }
+    }
+
+    function offer(line) {
+        if (!line || line.may_go_out !== true || line.echo === true || !line.id || !line.stream_id || !line.born_on) return 0;
+        if (!oneLine(line.text) || line.writer?.bot === true || /^[!/]/.test(oneLine(line.text))) return 0;
+        if (seen.has(line.id) || gone.has(line.id)) return 0;
+        seen.set(line.id, now());
+        while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
+        let n = 0;
+        for (const d of dests.values()) {
+            if (d.target.stream_id !== line.stream_id || d.target.platform === line.born_on) continue;
+            const home = line.born_on === 'openvibe';
+            const at = home ? d.queue.findIndex((l) => l.born_on !== 'openvibe') : -1;
+            d.queue.splice(at < 0 ? d.queue.length : at, 0, line);
+            if (d.queue.length > QUEUE_MAX) {
+                const outside = d.queue.findIndex((l) => l.born_on !== 'openvibe');
+                d.queue.splice(outside < 0 ? 0 : outside, 1);
+                d.dropped++;
+            }
+            n++;
+            pump(d);
+        }
+        return n;
+    }
+
+    function pump(d) {
+        if (d.busy || !d.queue.length || !dests.has(d.target.destination_id)) return;
+        d.busy = true;
+        const p = send(d).catch((err) => log.warn(`[chat-out] ${d.target.platform} ${d.target.destination_id}: ${err && err.message}`))
+            .finally(() => { d.busy = false; running.delete(p); });
+        running.add(p);
+    }
+
+    async function send(d) {
+        const writer = writers[d.target.platform];
+        while (d.queue.length && dests.get(d.target.destination_id) === d) {
+            const account = await accounts.forDestination(d.target);
+            if (!account) {
+                setError(d, `Not connected: sign in to ${placeName(d.target.platform)} from Go live to let OpenVibe write in that chat.`);
+                d.dropped += d.queue.length;
+                d.queue.length = 0;
+                return;
+            }
+            const { lines: limit, perMs } = writer.limits(account);
+            const t = now();
+            d.sent = d.sent.filter((x) => t - x < perMs);
+            if (d.sent.length >= limit) {
+                clearTimeout(d.timer);
+                d.timer = setTimeout(() => pump(d), Math.max(50, perMs - (t - d.sent[0])));
+                if (d.timer.unref) d.timer.unref();
+                return;
+            }
+            const batch = d.queue.length > limit - d.sent.length ? gather(d.queue, writer) : gather(d.queue.slice(0, 1), writer);
+            const lines = d.queue.splice(0, batch.used);
+            d.sent.push(t);
+            // Known before the platform answers: a slow answer can come after the copy was already read back.
+            d.echoes.push({ text: batch.text, sender: String(account.user_id ?? ''), login: String(account.login || '').toLowerCase(), at: t });
+            let res;
+            try {
+                res = await writer.write(d.target, batch.text, account);
+            } catch (err) {
+                // Not tried again: a timeout may have posted it, and a second copy is worse than one line missing.
+                setError(d,String((err && err.message) || 'The line was not written.').slice(0, 300));
+                continue;
+            }
+            d.error = null;
+            d.written += lines.length;
+            if (lines.length > 1) d.gathered += lines.length;
+            if (!res || !res.id) continue;
+            d.ids.set(String(res.id), now());
+            for (const l of lines) copies.set(l.id, { at: now(), list: [...((copies.get(l.id) || {}).list || []), { d, id: String(res.id) }] });
+            if (lines.some((l) => gone.has(l.id))) removeCopy(d, String(res.id));
+        }
+    }
+
+    function removeCopy(d, id) {
+        const writer = writers[d.target.platform];
+        if (!writer.remove) return;
+        const p = accounts.forDestination(d.target).then((a) => a && writer.remove(d.target, id, a))
+            .catch((err) => setError(d, String((err && err.message) || 'The copy was not deleted.').slice(0, 300)))
+            .finally(() => running.delete(p));
+        running.add(p);
+    }
+
+    function deleted(ids) {
+        const set = new Set((ids || []).filter(Boolean));
+        for (const id of set) gone.set(id, now());
+        prune(gone, COPY_MS);
+        for (const d of dests.values()) d.queue = d.queue.filter((l) => !set.has(l.id));
+        for (const id of set) {
+            for (const c of (copies.get(id) || {}).list || []) if (dests.get(c.d.target.destination_id) === c.d) removeCopy(c.d, c.id);
+            copies.delete(id);
+        }
+        prune(copies, COPY_MS);
+    }
+
+    function isEcho(target, line) {
+        const d = target && dests.get(target.destination_id);
+        if (!d || !line) return false;
+        const t = now();
+        d.echoes = d.echoes.filter((e) => t - e.at < ECHO_MS);
+        prune(d.ids, COPY_MS);
+        if (line.id && d.ids.has(String(line.id))) {
+            d.ids.delete(String(line.id));
+            const i = d.echoes.findIndex((e) => e.text === line.text);
+            if (i >= 0) d.echoes.splice(i, 1);
+            return true;
+        }
+        const w = line.writer || {};
+        const i = d.echoes.findIndex((e) => e.text === line.text
+            && ((e.sender && String(w.id ?? '') === e.sender) || (e.login && String(w.login || '').toLowerCase() === e.login)));
+        if (i < 0) return false;
+        d.echoes.splice(i, 1);
+        return true;
+    }
+
+    return {
+        sync,
+        offer,
+        deleted,
+        isEcho,
+        pumpAll: () => { for (const d of dests.values()) pump(d); },
+        stopAll: () => { for (const d of dests.values()) clearTimeout(d.timer); dests.clear(); },
+        flush: async () => { while (running.size) await Promise.all([...running]); },
+        status: () => [...dests.values()].map((d) => ({
+            destination_id: d.target.destination_id, stream_id: d.target.stream_id, platform: d.target.platform,
+            state: d.error ? 'error' : 'ready', error: d.error,
+            last_error: d.lastError && { text: d.lastError.text, at: new Date(d.lastError.at).toISOString() },
+            waiting: d.queue.length, written: d.written, gathered: d.gathered, dropped: d.dropped,
+        })),
+    };
+}
+
+module.exports = { createRelayOut, render, gather, placeName };
