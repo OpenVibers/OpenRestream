@@ -61,7 +61,7 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   Over the days (`server/audience-days.js`): `GET /api/v1/streams/:id/audience?days=1..30&tz=` (the time zone checked
   with Intl, UTC when left out) per place (`viewers_in_part` too; people and wrote before count each writer once over the
   days from `audience_writers`' `place` and `came_back_at`, migration 0035: a row from before it has no place, so a place
-  that had writers up to its last line says people and wrote before null, `counted_before_places`), a week × hour grid (Monday first, all places together,
+  with chat lines in the days up to its last line says people and wrote before null, `counted_before_places`), a week × hour grid (Monday first, all places together,
   null where never counted) and per title and category from 5 streams on (else `{ given: false, missing }`); a session's
   title and category (`audience_sessions`, migration 0034) are the last sent with one title everywhere
   (`audience_channel`, kept only while the switch is on), else the stream's title. The page `/streams/:id/audience`

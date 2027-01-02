@@ -68,12 +68,14 @@ async function streamAudience(db, d, { days, tz, now }) {
     const places = new Map();
     const sessions = new Map();   // session → { minutes: Map(minute → viewers of all places), first }
     for (const r of rows) {
-        const p = places.get(r.place) || places.set(r.place, { place: r.place, streams: new Set(), n: 0, sum: 0, peak: null, lines: 0, paid: 0, firstWriter: null, why: null, part: 0, partWhy: null }).get(r.place);
+        const p = places.get(r.place) || places.set(r.place, { place: r.place, streams: new Set(), n: 0, sum: 0, peak: null, lines: 0, paid: 0, firstLine: null, why: null, part: 0, partWhy: null }).get(r.place);
         p.streams.add(r.session_id);
         p.lines += Number(r.lines);
         p.paid += Number(r.paid);
-        // The minutes' people are per session (a writer in five streams is five): kept only to know when a place had some.
-        if (Number(r.people) > 0 && p.firstWriter == null) p.firstWriter = Number(r.minute);
+        // The first minute in the days with a line there: a writer's row is seen at a minute they wrote in, so none of
+        // the place's writers of the days was last seen before it. Not the minutes' people (new to a session only): a
+        // writer whose session began before the days still wrote in them, with people 0 in each minute that is left.
+        if (Number(r.lines) > 0 && p.firstLine == null) p.firstLine = Number(r.minute);
         const s = sessions.get(r.session_id) || sessions.set(r.session_id, { minutes: new Map(), first: Number(r.minute) }).get(r.session_id);
         if (r.viewers == null) { if (r.why) p.why = r.why; continue; }
         // A count of only some of the place's destinations (one did not say): a part, named as such (server/audience.js).
@@ -87,11 +89,11 @@ async function streamAudience(db, d, { days, tz, now }) {
     const writers = new Map((await db.many(`SELECT place, count(*)::int AS people, count(*) FILTER (WHERE came_back_at >= $2)::int AS back, max(seen_at) AS newest
         FROM audience_writers WHERE stream_id = $1 AND seen_at >= $2 GROUP BY place`, [d.id, from])).map((w) => [w.place, w]));
     // Rows from before 0035 have no place. Their writers' last line was at `newest` at the latest, so a place whose first
-    // writer of the days came after it cannot have any of them; one with writers before could, and is not guessed.
+    // line of the days came after it cannot have any of them; one with lines before could, and is not guessed.
     const placeless = writers.has(null) ? Number(writers.get(null).newest) : null;
     const chatOf = (p) => {
         const w = writers.get(p.place) || { people: 0, back: 0 };
-        const unsure = placeless != null && p.firstWriter != null && p.firstWriter <= placeless;
+        const unsure = placeless != null && p.firstLine != null && p.firstLine <= placeless;
         return { lines: p.lines, people: unsure ? null : w.people, wrote_before: unsure ? null : w.back, ...(p.paid ? { paid: p.paid } : {}) };
     };
 
