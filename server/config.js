@@ -287,6 +287,9 @@ function load(env = process.env) {
         // anons: at most this many anons (people on OpenVibe without an account) counted a poll, so one caller cannot
         // fill the table; over it a new anon's vote is refused with 429.
         polls: { enabled: bool(env.OPENRE_POLLS, false), anons: Math.max(0, int(env.OPENRE_POLL_ANONS, 2000)) },
+        // Who came from where (server/audience.js): what each place brought to a live session, counted a minute. Off by
+        // default; on, the coordinator samples each live session's places and the API answers /sessions/:id/audience.
+        whoCame: { enabled: bool(env.OPENRE_AUDIENCE, false) },
 
         // ── Connected accounts (server/accounts) ────────────────
         // Off until Live's Go live panel links here: then a person connects Twitch or Kick once, with the platform's

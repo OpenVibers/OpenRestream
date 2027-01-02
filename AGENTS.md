@@ -30,6 +30,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `cardArgsOf` → null), marked "Recorded
   <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe and the
   recording stops. No worker starts a rerun session yet.
+- **Who came from where:** `server/audience.js` (`OPENRE_AUDIENCE`, off by default, needs `OPENRE_SECRETS_KEY`): the
+  coordinator writes each live session's places once a minute to `audience_minutes` (viewers or null with why, lines,
+  people, came_back, paid; counts only) and "wrote before" to `audience_writers` (an HMAC of stream + platform + writer
+  id, 30 days; hashes under `OPENRE_SECRETS_KEY_PREVIOUS` are found, rewritten and deleted too); OpenVibe's viewers are
+  Live's `GET /api/streams/channel/<name>` stream of the slot (`managed_stream_id`), its `viewer_places`; a platform with
+  one silent destination of several answers the others' sum and `viewers_in_part` in `not_given`; the chat relay counts lines through `relay.count(audience)`; `GET /api/v1/sessions/:id/audience`.
+  In the export and deletion (`server/account-data.js`). Not yet: the days view, the page, `openre.session.audience`.
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event

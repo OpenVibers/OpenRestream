@@ -32,6 +32,10 @@
  *   GET    /api/v1/sessions                     openre.session.read    ?stream_id=&state=open|live|ended|failed
  *   GET    /api/v1/sessions/:id                 openre.session.read    session + transitions + outputs + recording
  *   GET    /api/v1/sessions/:id/playback        openre.session.read    playback descriptor
+ *   GET    /api/v1/sessions/:id/audience        openre.stream.read     who came from where (OPENRE_AUDIENCE, else 404
+ *                                  openre.audience_off): per place the viewers of each minute, average, peak, minutes
+ *                                  watched (an estimate), chat lines, people, wrote before, paid; null + not_given where
+ *                                  a place does not say (server/audience.js)
  *   POST   /api/v1/sessions/:id/end             openre.session.end     the owning worker disconnects the encoder
  *   GET    /api/v1/sessions/:id/outputs         openre.output.read     outputs with health
  *   GET    /api/v1/sessions/:id/output-deliveries openre.session.read   direct Live only, worker receipts
@@ -85,6 +89,7 @@ const { StoreError } = require('../store/definitions');
 const { testDestination } = require('../destination-test');
 const { checkSource } = require('../feed-source');
 const { createDestinationViewers } = require('../destination-viewers');
+const { sessionAudience } = require('../audience');
 const alwaysOn = require('../always-on');
 const { holdOf } = require('../hold');
 const { plan: routePlan, say } = require('../routing/plan');
@@ -485,6 +490,12 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.get('/sessions/:id', guard('openre.session.read'), handle(async (req, res) => {
         const s = await loadSession(req, res, req.params.id);
         if (s) res.json({ session: await publicSession(s, { detail: true }) });
+    }));
+
+    router.get('/sessions/:id/audience', guard('openre.stream.read'), handle(async (req, res) => {
+        if (!config.whoCame.enabled) return fail(req, res, 404, 'openre.audience_off', 'Who came from where is not switched on here.');
+        const s = await loadSession(req, res, req.params.id);
+        if (s) res.json({ audience: await sessionAudience(rt.db, s, rt.clock.now()) });
     }));
 
     router.get('/sessions/:id/playback', guard('openre.session.read'), handle(async (req, res) => {
