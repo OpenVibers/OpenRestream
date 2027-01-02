@@ -28,9 +28,17 @@ function checkAnswer(b) {
     return { stream_ref: String(b.stream_ref), slot_ref: ref(b.slot_ref), user_ref: ref(b.user_ref), live_url: u.href, hold_s: hold };
 }
 
+/**
+ * Whether the door is on: the switch, a service secret to ask Live with, and not a restore drill. The one answer for the
+ * ingest worker (createRtmpDoor) and the API (Live's end route, health and metrics), so neither says "on" alone.
+ */
+function doorEnabled(config) {
+    return Boolean(config.rtmpDoor.enabled && config.oauth.clientSecret && !config.drill);
+}
+
 function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, log = console }) {
     const c = config.rtmpDoor;
-    const enabled = Boolean(c.enabled && config.oauth.clientSecret && !config.drill);
+    const enabled = doorEnabled(config);
     const tokens = enabled ? createServiceTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, audience: 'openvibe.live', fetch: fetchImpl }) : null;
     const answers = new Map(); // hash → { at, result }
     const good = new Map(); // hash → { at, answer }: the last yes
@@ -94,4 +102,4 @@ function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, 
     return { enabled, ask, forget };
 }
 
-module.exports = { createRtmpDoor, checkAnswer, REF };
+module.exports = { createRtmpDoor, doorEnabled, checkAnswer, REF };

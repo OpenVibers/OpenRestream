@@ -4,7 +4,7 @@
 const assert = require('assert');
 const http = require('http');
 const { load } = require('../server/config');
-const { createRtmpDoor, checkAnswer } = require('../server/rtmp-door');
+const { createRtmpDoor, doorEnabled, checkAnswer } = require('../server/rtmp-door');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const { createGop, createDoorPush } = require('../workers/rtmp-door');
@@ -162,7 +162,7 @@ t('the API: Live ends a stream in the door on each ingest worker, and health and
     const ends = [];
     const worker = http.createServer((req, res) => { ends.push(`${req.method} ${req.url}`); res.end(JSON.stringify({ ended: 1 })); });
     await new Promise(r => worker.listen(0, '127.0.0.1', r));
-    const api = await bootApi({ env: { OPENRE_RTMP_DOOR: '1' } });
+    const api = await bootApi({ env: { OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's' } });
     try {
         const w = await api.rt.store.workers.register({ kind: 'rtmp-ingest' });
         await api.rt.store.workers.setEndpoints(w.id, { flvPort: worker.address().port, door_streams: 2 });
@@ -186,6 +186,24 @@ t('the API: Live ends a stream in the door on each ingest worker, and health and
         assert.strictEqual((await request(off.base, 'GET', '/api/health')).body.rtmp_door, undefined);
         assert.strictEqual((await request(off.base, 'POST', '/internal/rtmp-door/x/end', { token: serviceToken('live', ['openre.session.end']) })).status, 404);
     } finally { await off.close(); }
+});
+
+t('health-effective-switch: the API says the door is on only when the ingest worker has it on', async () => {
+    // The switch alone (no service secret) leaves the worker's door off: the API must not say "on" either.
+    assert.strictEqual(doorEnabled(load({ OPENRE_RTMP_DOOR: '1' })), false);
+    assert.strictEqual(doorEnabled(load({ OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's', OPENRE_DRILL: '1' })), false, 'never in a drill');
+    assert.strictEqual(doorEnabled(load({ OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's' })), true);
+    for (const cfg of [load({ OPENRE_RTMP_DOOR: '1' }), load({ OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's' })]) {
+        assert.strictEqual(createRtmpDoor({ config: cfg }).enabled, doorEnabled(cfg), 'worker and API read the same answer');
+    }
+    const api = await bootApi({ env: { OPENRE_RTMP_DOOR: '1' } });
+    try {
+        const health = (await request(api.base, 'GET', '/api/health')).body;
+        assert.strictEqual(health.status, 'ok');
+        assert.strictEqual(health.rtmp_door, undefined, 'no secret: no door field');
+        assert.doesNotMatch((await request(api.base, 'GET', '/metrics')).text, /openre_rtmp_door_streams/);
+        assert.strictEqual((await request(api.base, 'POST', '/internal/rtmp-door/x/end', { token: serviceToken('live', ['openre.session.end']) })).status, 404);
+    } finally { await api.close(); }
 });
 
 t.run();

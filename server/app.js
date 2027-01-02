@@ -99,7 +99,8 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, 
     app.use(require('./account-data').createAccountDataRoute({ rt, secrets: config.events.secrets, send: require('./account-data').networkSender(config, fetchImpl), livePostDrivers, log }));
 
     // The RTMP door for Live's keys (server/api/rtmp-door.js): Live ends a stream there; health and metrics count them (no keys).
-    const door = config.rtmpDoor.enabled ? require('./api/rtmp-door').createRtmpDoorRoutes({ rt, auth, log }) : null;
+    // On only as the ingest worker has it on (doorEnabled: the switch, the service secret, not a drill).
+    const door = require('./rtmp-door').doorEnabled(config) ? require('./api/rtmp-door').createRtmpDoorRoutes({ rt, auth, log }) : null;
     if (door) {
         app.use(door.router);
         metrics.registry.gauge({ name: 'openre_rtmp_door_streams', help: 'Streams in through the RTMP door for Live\'s keys', collect: async () => [{ value: await door.streams() }] });
