@@ -5,12 +5,16 @@
  * as an ordinary session of that stream, media_info.source 'pull': the same places, lease, drain, hold, recording and
  * chat as any other session, read at /live/<session id>.flv.
  *
- * The pull is one GET through openvibe-shared/egress (server/sources.js ruleOf: public addresses only, the socket on the
- * address that was checked, its own connection, no redirect followed); a login goes as a header, never in an address a
- * process shows. Within config.sources.connectMs (wall clock) it must answer 200 and show its picture, or it is let go.
- * Its bytes go to ffmpeg's stdin: with -protocol_whitelist pipe ffmpeg opens nothing itself, and its command line holds
- * no address. ffmpeg's FLV is the card of the session's hold relay (workers/hold-relay.js), as a rerun's recording is:
- * - H.264 + AAC is copied; H.264 with no sound is copied with silence added; anything else is encoded once, at most
+ * HTTP-FLV is one GET through openvibe-shared/egress (server/sources.js ruleOf: public addresses only and never this
+ * server, the socket on the address that was checked, its own connection, no redirect followed); a login goes as a
+ * header, never in an address a process shows. Its bytes go to ffmpeg's stdin (-protocol_whitelist pipe: ffmpeg opens
+ * nothing itself). RTSP and RTSPS go through a loopback relay of ours (workers/rtsp-relay.js) that alone reaches the
+ * checked address and adds the login. Either way ffmpeg's command line holds no address and no login, and within
+ * config.sources.connectMs (wall clock) the address must answer and show its picture, or it is let go.
+ * Starts run beside the beat, at most STARTS at once, one at a time a source: a slow address holds nobody else back,
+ * and ends never wait for a start. ffmpeg's FLV is the card of the session's hold relay (workers/hold-relay.js), as a
+ * rerun's recording is:
+ * - H.264 + AAC is copied; H.264 with no sound is copied with silence added; anything else (H.265 …) is encoded once, at most
  *   config.sources.room at a time on this worker (else it waits, and the source says why);
  * - the streamer publishing RTMP to this worker takes that very session over at their first keyframe (handOver, as a
  *   rerun is); anywhere else store.sessions.admit ends it. A source started by hand stays stopped then; one that runs
@@ -24,6 +28,7 @@ const net = require('net');
 const { spawn } = require('child_process');
 const { createHoldRelay, flvParser, cardArgs } = require('./hold-relay');
 const { ruleOf, words } = require('../server/sources');
+const { openRtsp } = require('./rtsp-relay');
 const { UA } = require('../server/own-server');
 
 const OPEN = ['starting', 'live'];
@@ -31,14 +36,16 @@ const REST_MS = 30 * 1000;
 const FIRST_MAX = 8 * 1024 * 1024; // what is read before the picture is known
 const AVC = 7;
 const AAC = 10;
+const STARTS = 8; // starts running at once on a worker
 const fail = (message) => Object.assign(new Error(message), { code: 'OPENRE_SOURCE' });
 
 /** GET an HTTP-FLV address up to its picture → { req, res, first: [Buffer], video, audio (null: no sound) }; rejects with words() to say. */
-function pullFlv(url, { isAllowed, lookup, timeoutMs }) {
+function pullFlv(url, { refusal, lookup, timeoutMs }) {
     return new Promise((resolve, reject) => {
         const host = url.hostname.replace(/^\[|\]$/g, '');
         // Node asks no lookup for an address given as numbers: it is checked here.
-        if (net.isIP(host) && !isAllowed(host)) return reject(Object.assign(new Error('not public'), { code: 'EGRESS_DENIED' }));
+        const denied = net.isIP(host) ? refusal(host) : null;
+        if (denied) return reject(denied);
         const login = url.username || url.password ? `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}` : null;
         const bare = new URL(url.href);
         bare.username = '';
@@ -87,25 +94,43 @@ function pullFlv(url, { isAllowed, lookup, timeoutMs }) {
     });
 }
 
-/** ffmpeg's arguments for a pull: its stdin to FLV on stdout, copied where the codecs fit. */
-function pullArgs({ video, audio }) {
+/**
+ * A source opened up to its picture → { video: 'h264' | …, audio: 'aac' | … | null, input: ffmpeg's input arguments,
+ * feed(proc) or null, close() }.
+ */
+async function openSource(kind, url, rule, timeoutMs) {
+    if (kind === 'rtsp') {
+        const r = await openRtsp(url, { rule, timeoutMs });
+        return { video: r.video, audio: r.audio, input: ['-protocol_whitelist', 'rtsp,tcp', '-rtsp_transport', 'tcp', '-i', r.url], feed: null, close: r.close, done: r.done };
+    }
+    const p = await pullFlv(url, { ...rule, timeoutMs });
+    return {
+        video: p.video === AVC ? 'h264' : 'other', audio: p.audio === null ? null : p.audio === AAC ? 'aac' : 'other',
+        input: ['-protocol_whitelist', 'pipe', '-f', 'flv', '-i', 'pipe:0'], close: () => p.req.destroy(),
+        feed: (proc) => { for (const c of p.first) proc.stdin.write(c); p.res.pipe(proc.stdin); },
+    };
+}
+
+/** ffmpeg's arguments for a pull: its input to FLV on stdout, copied where the codecs fit. */
+function pullArgs({ input, video, audio }) {
     const silent = audio === null;
-    return ['-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-f', 'flv', '-i', 'pipe:0',
+    return ['-hide_banner', '-loglevel', 'error', ...input,
         ...(silent ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'] : []),
         '-map', '0:v:0', '-map', silent ? '1:a:0' : '0:a:0', ...(silent ? ['-shortest'] : []), '-sn', '-dn',
-        ...(video === AVC ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '60', '-b:v', '4500k', '-maxrate', '4500k', '-bufsize', '9000k']),
-        ...(audio === AAC ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2']), '-f', 'flv', 'pipe:1'];
+        ...(video === 'h264' ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '60', '-b:v', '4500k', '-maxrate', '4500k', '-bufsize', '9000k']),
+        ...(audio === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2']), '-f', 'flv', 'pipe:1'];
 }
 
 function createPullSessions({ rt, runtime, rawUrlOf, log = console, spawnImpl = spawn }) {
     const { store, config, clock } = rt;
     const running = new Map(); // session id → { source, definitionId, pull, relay, encodes, live, taken }
     const resting = new Map(); // source id → not tried again before
-    let opening = 0;
+    const starting = new Map(); // source id → { stream, promise } while its start runs
     let ending = 0;
     let ticking = null;
+    let closed = false;
     const actor = () => `worker:${runtime.me ? runtime.me.id : 'unknown'}`;
-    const shut = (r) => { if (r.relay) r.relay.close(); if (r.pull) r.pull.req.destroy(); };
+    const shut = (r) => { if (r.relay) r.relay.close(); if (r.pull) r.pull.close(); };
     /** The streamer won: a source started by hand stays stopped. */
     const yielded = async (r) => { if (r.source.auto === 'manual') await store.sources.want(r.source.id, false); };
 
@@ -122,21 +147,24 @@ function createPullSessions({ rt, runtime, rawUrlOf, log = console, spawnImpl = 
     async function start(src) {
         const d = await store.definitions.get(src.definition_id);
         let p;
-        try { p = await pullFlv(store.sources.urlOf(src), { ...ruleOf(config), timeoutMs: config.sources.connectMs }); } catch (err) {
+        try { p = await openSource(src.kind, store.sources.urlOf(src), ruleOf(config), config.sources.connectMs); } catch (err) {
             resting.set(src.id, clock.now() + REST_MS);
             return void await store.sources.failed(src.id, words(err));
         }
-        const encodes = p.video !== AVC;
+        if (closed) return void p.close();
+        const encodes = p.video !== 'h264';
         if (encodes && [...running.values()].filter((r) => r.encodes).length >= config.sources.room) {
-            p.req.destroy();
+            p.close();
             resting.set(src.id, clock.now() + REST_MS);
             return void await store.sources.failed(src.id, 'Its picture is not H.264, and this server is converting as many pictures as it can now. It is tried again soon.');
         }
         const a = d && !runtime.draining ? await store.sessions.admit({ definition: d, key: null, protocol: 'rtmp', worker: runtime.me, source: 'pull' }) : { error: 'gone' };
-        if (a.error) return void p.req.destroy(); // somebody went live meanwhile
+        if (a.error) return void p.close(); // somebody went live meanwhile
         const id = a.session.id;
-        const r = { source: src, definitionId: d.id, pull: p, relay: null, encodes, live: false, taken: null };
+        const r = { source: src, definitionId: d.id, pull: p, relay: null, encodes, live: false, taken: null, why: null };
         running.set(id, r);
+        if (closed) return void await end(id, 'source_gone');
+        if (p.done) p.done.then((err) => { if (err) r.why = words(err); });
         let fed = false;
         r.relay = createHoldRelay({
             sessionId: id, rawUrl: rawUrlOf(id), config, log, params: () => ({}),
@@ -144,20 +172,18 @@ function createPullSessions({ rt, runtime, rawUrlOf, log = console, spawnImpl = 
             spawnImpl: (cmd, args, opts) => {
                 if (fed) return spawnImpl(cmd, args, opts);
                 fed = true;
-                const proc = spawnImpl(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-                proc.stdin.on('error', () => {});
-                proc.on('close', () => p.req.destroy()); // no reader left: the address is let go
-                for (const c of p.first) proc.stdin.write(c);
-                p.res.pipe(proc.stdin);
+                const proc = spawnImpl(cmd, args, p.feed ? { stdio: ['pipe', 'pipe', 'pipe'] } : opts);
+                proc.on('close', () => p.close()); // no reader left: the address is let go
+                if (p.feed) { proc.stdin.on('error', () => {}); p.feed(proc); }
                 return proc;
             },
             cardArgsOf: () => (r.live ? (r.taken && r.taken.card ? cardArgs(r.taken.params()) : null) : fed ? null : pullArgs(p)),
             onLost: () => { if (r.live && r.taken) r.taken.onLost(); },
             onCardEnd: () => {
                 if (r.taken || running.get(id) !== r) return;
-                end(id, 'source_gone', 'The address stopped sending.').catch((err) => log.error(`[pull] end ${id}: ${err.message}`));
+                end(id, 'source_gone', r.why || 'The address stopped sending.').catch((err) => log.error(`[pull] end ${id}: ${err.message}`));
             },
-            onBack: () => { r.live = true; p.req.destroy(); if (r.taken) r.taken.onBack(); },
+            onBack: () => { r.live = true; p.close(); if (r.taken) r.taken.onBack(); },
         });
         r.relay.play();
         await store.sources.ran(src.id, id);
@@ -177,12 +203,16 @@ function createPullSessions({ rt, runtime, rawUrlOf, log = console, spawnImpl = 
             else if (!p || p.id !== r.source.id || p.url_enc !== r.source.url_enc) await end(id, 'source_stopped');
         }
         if (runtime.draining || !runtime.me || runtime.me.state !== 'ready') return;
-        const here = new Set([...running.values()].map((r) => r.definitionId));
+        const here = new Set([...running.values(), ...starting.values()].map((r) => r.definitionId));
         for (const src of pick.values()) {
+            if (starting.size >= STARTS) break; // the rest at a later beat
             if (here.has(src.definition_id) || (resting.get(src.id) || 0) > clock.now()) continue;
             if ((await store.sessions.openFor(src.definition_id)).length) continue; // somebody is live, or it runs elsewhere
-            opening++;
-            try { await start(src); } finally { opening--; }
+            // Beside the beat: the pass goes on (and the next one may end sessions) while this address takes its time.
+            const s = { definitionId: src.definition_id, promise: null };
+            starting.set(src.id, s);
+            here.add(src.definition_id);
+            s.promise = start(src).catch((err) => log.error(`[pull] start ${src.id} failed: ${err.message}`)).finally(() => starting.delete(src.id));
         }
     }
 
@@ -207,13 +237,15 @@ function createPullSessions({ rt, runtime, rawUrlOf, log = console, spawnImpl = 
             }
             return null;
         },
+        /** Once every start now running has come to its end (tests). */
+        settled: async () => { await ticking; await Promise.all([...starting.values()].map((s) => s.promise)); },
         has: (sessionId) => running.has(sessionId),
-        active: () => running.size + ending + opening,
+        active: () => running.size + ending + starting.size,
         end,
         relay: (sessionId) => (running.has(sessionId) ? running.get(sessionId).relay : null),
         async endAll(reason) { for (const id of [...running.keys()]) await end(id, reason); },
-        close() { for (const r of running.values()) shut(r); running.clear(); },
+        close() { closed = true; for (const r of running.values()) shut(r); running.clear(); },
     };
 }
 
-module.exports = { createPullSessions, pullFlv, pullArgs };
+module.exports = { createPullSessions, pullFlv, pullArgs, openSource };

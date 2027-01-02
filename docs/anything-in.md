@@ -30,7 +30,7 @@ picture from anything, with the safety first.
    through the egress rule, a login sealed and never shown. Kinds one at a time, each with its own guard:
    - **HTTP-FLV** (built): we fetch, ffmpeg reads stdin with `-protocol_whitelist pipe`.
    - **HLS**: playlists and segments fetched by us under the same rule (a playlist names other hosts), piped as MPEG-TS.
-   - **RTSP(S)** (a public IP camera): ffmpeg talks to a loopback relay of ours that connects only to the checked
+   - **RTSP(S)** (a public IP camera, built): ffmpeg talks to a loopback relay of ours that connects only to the checked
      address, over TCP (`-rtsp_transport tcp`, no UDP to addresses an SDP names), drops any 3xx answer, does TLS for
      RTSPS, and adds the login itself, so ffmpeg's command line holds neither address nor login.
    - **SRT (caller)** and **RTMP**: the same loopback relay; the passphrase or key never on a command line.
@@ -56,5 +56,24 @@ picture from anything, with the safety first.
   tried again after 30 s while it is wanted.
 - Refused, when saved and again when the socket connects: loopback, private, link-local (cloud metadata), CGNAT,
   multicast, documentation and IPv6 forms of them, `localhost` and internal names, a name that resolves to any of
-  them, and every redirect. A test reaches its local fakes only through `config.sources.egress`, never from the
-  environment.
+  them, and every redirect. This server's own addresses are refused too, for every kind: each address of each network
+  interface and the public one the config names (`MEDIASOUP_ANNOUNCED_IP`), so nobody reaches our own ports from the
+  inside or pulls a stream into itself. A test reaches its local fakes only through `config.sources.egress`, never from
+  the environment, and never this server's own addresses.
+- Starts run beside the beat, at most 8 at once on a worker, and a source whose start runs is not started again: one
+  slow address holds back neither another source's start nor any end.
+- **RTSP and RTSPS** (`workers/rtsp-relay.js`): the relay looks the camera up once under the rule and first asks it
+  itself what it sends (DESCRIBE, within the connect limit). Then it listens on `127.0.0.1` with a random token in the
+  path, takes ffmpeg's one connection, and relays it request by request to those same numbers: TCP only (a SETUP for
+  UDP is answered 461, a camera answering with UDP ends the pull), no 3xx followed, TLS with the certificate checked for
+  the name, the login added as the camera asks (Basic or Digest), and every `rtsp://` in the camera's answers rewritten
+  to name the relay. H.264 is copied; H.265 (or any other picture) is encoded within `OPENRE_SOURCES_ROOM`; no sound
+  gets silence added.
+
+## Left for later
+
+- **SRT (caller) and RTMP pull** through the same relay, the passphrase or key never on a command line.
+- **The stream page's Sources card** (add by address, start and stop, "when nobody is live", the error in plain words).
+  Until it is there, sources are set through the API.
+- **HLS** (playlists and segments fetched by us under the same rule, piped as MPEG-TS).
+- **A camera at home through OpenVibe.Link** (step 2): never from our server.
