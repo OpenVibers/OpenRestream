@@ -304,6 +304,10 @@ function load(env = process.env) {
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
+            // A paid line's amount_minor in ISO 4217's digits (IDR 50,000 is 5000000), openre.chat.message version 2
+            // (server/chat/paid.js forChat). Off: in Intl's digits, version 1 (IDR 50,000 is 50000), as Chat main reads
+            // it. On only in the hour Chat's reader of ISO 4217 digits goes out (OpenVibe.Chat #1367), never before.
+            paidIso4217: bool(env.OPENRE_CHAT_PAID_ISO4217, false),
             // Of YouTube's 10,000 quota units a day (shared by every stream here, with reading chat and viewer counts),
             // what writing lines may use: 20 a line, so 150 lines a day by default, gathered when busy.
             youtubeUnits: int(env.OPENRE_CHAT_YOUTUBE_UNITS, 3000),

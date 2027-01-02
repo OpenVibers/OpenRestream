@@ -9,7 +9,8 @@
  *
  * Only what the platform reports: never a guessed or converted currency (no currency or no amount: no `paid`, the line
  * still goes out), and OpenVibe never takes, holds or passes on that money. The drivers build these; the relay keeps only
- * what is whole (marksOf); relay-out names `paid` in words in the chats it writes to, which have no field for it.
+ * what is whole (marksOf) and sends it in the digits Chat reads (forChat, OPENRE_CHAT_PAID_ISO4217); relay-out names
+ * `paid` in words in the chats it writes to, which have no field for it, always by ISO 4217 (paidWords).
  */
 const { digitsOf, read } = require('openvibe-shared/ov-relay-lines');
 
@@ -28,6 +29,38 @@ const int = (v, min, max) => (Number.isInteger(v) && v >= min && v <= max ? v : 
 function minorDigits(currency) {
     if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || !CURRENCIES.has(currency)) return null;
     return digitsOf(currency);
+}
+
+/**
+ * The digits Chat's reader before openvibe-shared ov-relay-lines reads amount_minor with (Chat main's
+ * public/web/paid-lines.js: Intl's, 'en'; IDR, HUF, PKR, COP 0), as OpenRestream sent it until now; null for no currency.
+ */
+function intlDigits(currency) {
+    if (minorDigits(currency) === null) return null;
+    return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+}
+
+// openre.chat.message's envelope version for a money line whose amount_minor is in ISO 4217's digits
+// (OPENRE_CHAT_PAID_ISO4217). Version 1, every line sent before it and every one sent with it off, has Intl's digits:
+// a reader (Chat) tells an old amount from a new one by it, on replay too. Lines with no money stay version 1.
+const ISO_VERSION = 2;
+
+/**
+ * A driver's `paid` (amount_minor in ISO 4217's digits) as openre.chat.message carries it to Chat. iso (the switch
+ * OPENRE_CHAT_PAID_ISO4217, on only with Chat's reader of the same digits): as it is, envelope version ISO_VERSION.
+ * Off: in Intl's digits, version 1, as Chat main reads it (IDR 50,000 is 50000 there, 5000000 by ISO 4217); a part of
+ * that unit is cut, as fromMicros cuts, and less than one is no paid (the line still goes). Bits and no paid: as they are.
+ */
+function forChat(paid, iso) {
+    if (!paid || !MONEY.has(paid.kind)) return { paid, version: 1 };
+    if (iso) return { paid, version: ISO_VERSION };
+    const from = minorDigits(paid.currency);
+    const to = intlDigits(paid.currency);
+    if (from === null || to === null || int(paid.amount_minor, 1, SAFE) === null) return { paid: undefined, version: 1 };
+    if (from === to) return { paid, version: 1 };
+    const n = BigInt(paid.amount_minor);
+    const minor = from > to ? n / 10n ** BigInt(from - to) : n * 10n ** BigInt(to - from);
+    return { paid: minor >= 1n && minor <= BigInt(SAFE) ? { ...paid, amount_minor: Number(minor) } : undefined, version: 1 };
 }
 
 /** Twitch's cheer tiers: 1, 100, 1000, 5000 and 10000 bits are 1 to 5. */
@@ -94,4 +127,4 @@ function paidWords(paid) {
     return `${shown.chip.replace(/\s/g, ' ')} ${KIND_WORDS[paid.kind]}`;
 }
 
-module.exports = { minorDigits, cheerTier, fromMicros, fromShown, marksOf, paidWords };
+module.exports = { minorDigits, intlDigits, forChat, ISO_VERSION, cheerTier, fromMicros, fromShown, marksOf, paidWords };
