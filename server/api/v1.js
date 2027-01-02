@@ -40,6 +40,10 @@
  *                                  watched (an estimate), chat lines, people, wrote before, paid; null + not_given where
  *                                  a place does not say (server/audience.js)
  *   POST   /api/v1/sessions/:id/end             openre.session.end     the owning worker disconnects the encoder
+ *   PUT    /api/v1/sessions/:id/captions        openre.session.captions  a live session's caption lines (OPENRE_CAPTIONS,
+ *                                  else 404 openre.captions_off): { lines: [{ at, text, lang }] } (at most 50) →
+ *                                  { kept, already, left_out: [{ index, why }] }; kept a minute for the restream
+ *                                  worker (server/captions/lines.js). The one grant OpenVibe.Live's client needs for it
  *   GET    /api/v1/sessions/:id/outputs         openre.output.read     outputs with health
  *   GET    /api/v1/sessions/:id/output-deliveries openre.session.read   direct Live only, worker receipts
  *   GET    /api/v1/outputs/:id/logs             openre.output.read
@@ -104,6 +108,7 @@ const { createChannelInfo, search: searchCategories, categoryName, cleanTitle, c
 const { createChatQueue, FRESH_MS } = require('../chat/queue');
 const { CHAT_PLATFORMS, WRITES } = require('../chat');
 const { placeName, connectLine } = require('../chat/relay-out');
+const { MAX_LINES: CAPTION_LINES } = require('../captions/lines');
 
 const SSE_NAMES = { 'openre.chat.message': 'line', 'openre.chat.deleted': 'deleted', 'openre.chat.status': 'status' };
 const SSE_PER_CALLER = 5;
@@ -544,6 +549,23 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
             }
         }
         res.status(requested ? 202 : 409).json({ requested, state: (await store.sessions.get(s.id)).state });
+    }));
+
+    // Captions from the session (docs/captions.md): Live's lines, never logged, for the places that take captions.
+    router.put('/sessions/:id/captions', guard('openre.session.captions'), handle(async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        if (!config.captions.enabled) return fail(req, res, 404, 'openre.captions_off', 'Captions on the other platforms are not switched on here.');
+        const lines = req.body && req.body.lines;
+        if (!Array.isArray(lines) || !lines.length || lines.length > CAPTION_LINES) {
+            return fail(req, res, 400, 'openre.invalid_request', `lines: from 1 to ${CAPTION_LINES} of { at, text, lang }`);
+        }
+        const s = await loadSession(req, res, req.params.id);
+        if (!s) return;
+        // Words on somebody's stream: the streamer, or a service for them; staff by themselves never.
+        const d = await store.definitions.row(s.definition_id);
+        if (!auth.canAccess(req.caller, d.owner_subject, { staffAllowed: false })) return fail(req, res, 404, 'openre.session_not_found', 'no such session');
+        if (s.state !== 'live') return fail(req, res, 409, 'openre.session_not_live', 'the session is not live');
+        res.json(await store.captions.take(s.id, lines));
     }));
 
     router.get('/sessions/:id/outputs', guard('openre.output.read'), handle(async (req, res) => {

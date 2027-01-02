@@ -155,6 +155,8 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 if (chat && chat.out) chat.out.sync([...await store.outputs.chatWriteTargets(), ...places]);
                 // Everybody plays: polls whose time is up end (final counts as openre.poll.result); the rest count votes.
                 if (config.polls.enabled) out.pollsEnded = await store.polls.endDue();
+                // Captions are kept a minute (server/captions/lines.js), switch on or off; a fault here stops nothing.
+                out.captionsDeleted = await store.captions.prune().catch(() => 0);
                 if (chat && chat.votes) chat.votes.sync(await store.polls.open());
                 // What the API queued (Chat's cleared lines and deletions, an app's lines) goes to the writers now that
                 // they know this tick's destinations; the page's status comes back the same way (server/chat/queue.js).

@@ -408,6 +408,12 @@ function load(env = process.env) {
             egress: {},
         },
 
+        // ── Captions on the outside platforms (docs/captions.md, server/captions/) ──
+        captions: {
+            // Off by default: PUT /api/v1/sessions/:id/captions answers openre.captions_off and no line is kept.
+            enabled: bool(env.OPENRE_CAPTIONS, false),
+        },
+
         // ── Live compatibility (links on the UI only; never a data dependency) ──
         liveUrl: trim(env.OV_LIVE_URL || 'https://openvibe.live'),
         // Where a record-only stream's recordings are watched and edited (links on the UI only).
