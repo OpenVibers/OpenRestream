@@ -88,7 +88,9 @@ function createRaids({ rt, writers, accounts, schedule = later, log = console })
     }
 
     async function begin(d, input, by) {
-        const live = (await store.sessions.openFor(d.id)).find((s) => s.state === 'live');
+        // A rerun (always on) is not the streamer live: nobody is moved from it, and Twitch is not asked to raid from a
+        // channel that is offline there.
+        const live = (await store.sessions.openFor(d.id)).find((s) => s.state === 'live' && !s.rerun);
         if (!live) throw new StoreError(409, 'openre.not_live', 'a raid starts while you are live');
         const to = targetOf(input.to, { liveUrl: config.liveUrl });
         if (to.error) throw new StoreError(400, 'openre.invalid_raid_target', to.error);

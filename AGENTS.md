@@ -24,17 +24,32 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `shape_fit`, `crop_y`), made by `ffmpeg-args.js` `shapeFilter` (a cut, or `blurred_sides`: the whole picture over its
   copy blurred at a sixteenth of the size). `OPENRE_SHAPES` (off) answers and takes `shape` as `{ kind, fit, x, y }`
   (`server/store/outputs.js` `shapeObject`, `shapeColumns`) and lets the form propose the catalogue's `shape` of a
-  platform. Not yet: one encode for places of one shape, the room for encodes, Link's recipe block, the draggable frame.
+  platform. With it the restream worker makes each shape once (`workers/restream/shape-encodes.js`: the places of one
+  session with the same `shapeOf` share one ffmpeg, MPEG-TS on a loopback address, each place's ffmpeg copies it on,
+  `shapeEncodeArgs`/`shareCopyArgs`), at most `OPENRE_SHAPES_ROOM` (2) at once; a WebRTC place still encodes itself and
+  holds a room alone. A place of another shape in a full room reports `error` with `roomFullWords` and tries again every
+  5 s, never in another shape; the stream page then offers OpenVibe.Link. The form shows the stream's newest still with
+  the shape's frame (role slider: pointer, touch, arrow keys, Home, End; `crop_x`, `crop_y`), the result beside it by
+  `object-position`, and one line on cost and where it is made. Not yet: Link's recipe block.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
   recordings play one after the other as the card of the session's hold relay (`cardArgsOf`, `play()`, `onCardEnd`), each
-  asked of Media right before it plays (public, ready, whole, with a picture, sound not muted or struck; a signed URL)
+  asked of Media right before it plays (public, ready, whole, with a picture, sound not muted or struck, kept on `local` or
+  `r2`: never one only in Backblaze `b2`, `notPlayable` in server/always-on.js; a signed URL)
   and again every 30 s while it plays (no longer so, or Media not answering: it stops, `endCard()`; a late answer about one
   that already ended, or any answer after the take-over or the stop, changes nothing; between two files no card plays,
-  `cardArgsOf` → null), marked "Recorded
-  <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe and the
-  recording stops. No worker starts a rerun session yet.
+  `cardArgsOf` → null). Copied (`-c copy`, no mark) when it fits every place that takes the rerun as it was streamed (its
+  session's media_info: H.264 + AAC within each place's catalogue limits, `copies`, read again each beat); else encoded
+  once at nice 19 with "Recorded <day>" on the picture. The streamer's source takes over at its first keyframe and the
+  recording stops. The picker (`server/rerun-offers.js`) asks Media for each recording (never its bytes; kept 5 min, 3 s
+  at most): `offered` false with `why_not`, null when Media did not answer. The sessions are `workers/rerun-sessions.js`, run by the RTMP ingest worker each heartbeat:
+  `media_info.source` 'rerun' (`rerun: true` in answers and events, not recorded, not live-posted, outputs only where
+  `catalogue.rerunsOf` allows, by hand too (`startDestination`: `openre.rerun_not_here`), and so its chat read and written
+  and keys from accounts; never raided from; a draining worker counts its reruns until each is ended). The streamer publishing RTMP to the worker that plays it takes that same session over
+  (`handOver`, `store.sessions.takeOver`: no longer a rerun, live from now, `openre.session.started` again with
+  `rerun: false`, `took_over: 'rerun'`; the rerun's relay is the session's, so every output keeps its connection);
+  `store.sessions.admit` of any other publisher ends an open rerun (`streamer_live`).
 - **Who came from where:** `server/audience.js` (`OPENRE_AUDIENCE`, off by default, needs `OPENRE_SECRETS_KEY`): the
   coordinator writes each live session's places once a minute to `audience_minutes` (viewers or null with why, lines,
   people, came_back, paid; counts only) and "wrote before" to `audience_writers` (an HMAC of stream + platform + writer

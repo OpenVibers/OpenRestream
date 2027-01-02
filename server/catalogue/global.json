@@ -191,7 +191,7 @@
    },
    "reruns": {
     "rule": "allowed",
-    "note": "YouTube takes recorded video in a live stream, as many round-the-clock channels do; it goes out marked as a rerun with its date."
+    "note": "YouTube takes recorded video in a live stream, as many round-the-clock channels do; OpenVibe names it a rerun with the day it was recorded."
    },
    "languages": [
     "en",

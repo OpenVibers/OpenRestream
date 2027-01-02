@@ -33,6 +33,7 @@ const { createWorkerRuntime } = require('./runtime');
 const { createThumbnailer } = require('./thumbnails');
 const { createMediaClient } = require('../server/media-client');
 const { createHoldRelay } = require('./hold-relay');
+const { createRerunSessions } = require('./rerun-sessions');
 const { holdOf } = require('../server/hold');
 const { createRtmpDoor } = require('../server/rtmp-door');
 const { createDoorPush } = require('./rtmp-door');
@@ -71,9 +72,10 @@ function admissionChain(admission, onAdmitted, onFailed, log) {
     return admission.then(onAdmitted, onFailed).catch((err) => log.error(`[rtmp] admission failed: ${err.stack || err}`));
 }
 
-function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(code), fetchImpl, spawnImpl }) {
+function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(code), fetchImpl, spawnImpl, createPlayer, media: given }) {
     const { store, config } = rt;
-    const thumbnails = createThumbnailer({ config, log, media: createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) }), ...(spawnImpl ? { spawnImpl } : {}) });
+    const media = createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) });
+    const thumbnails = createThumbnailer({ config, log, media, ...(spawnImpl ? { spawnImpl } : {}) });
     const door = createRtmpDoor({ config, log, ...(fetchImpl ? { fetchImpl } : {}) });
     NmsLogger.setLogType(1); // errors only: the library's info lines would print stream paths
     const nmsConfig = {
@@ -97,19 +99,23 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     let flvServer = null;
     let endpoints = null;
     const handlers = [];
+    let reruns = null; // always on (workers/rerun-sessions.js), once the runtime is there
 
     const runtime = createWorkerRuntime({
         rt, kind: 'rtmp-ingest', log, exit,
         hooks: {
-            onDrain: () => closePublic(),
+            onDrain: async () => { closePublic(); await reruns.endAll('drain'); },
             onDrainDeadline: async () => { await endAll('drain_deadline'); for (const id of [...held.keys()]) await endHeld(id, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
-            onHeartbeat: async () => { await refreshMediaInfo(); await countDoor(); },
-            activeCount: () => publishers.size + pendingEnds + held.size,
+            onHeartbeat: async () => { await refreshMediaInfo(); await countDoor(); await reruns.tick(); },
+            // Reruns too: a drain ends them without waiting (onDrain beside the beat), so the worker stays until each is ended.
+            activeCount: () => publishers.size + pendingEnds + held.size + reruns.active(),
             onExit: () => closeAll(),
         },
     });
+    reruns = createRerunSessions({ rt, runtime, media: given || media, log, ...(spawnImpl ? { spawnImpl } : {}), ...(createPlayer ? { createPlayer } : {}),
+        rawUrlOf: (id) => `http://127.0.0.1:${endpoints.flvPort}/raw/live/${id}.flv` });
 
     // node-media-server's own session registry (in memory), not the store.
     function nms(id) { return context.sessions.get(id); }
@@ -151,6 +157,12 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         }
         if (r.error) return { error: r.error };
         const hold = holdOf(r.definition);
+        // A rerun of this stream plays here: the streamer takes that very session over (the places see no reconnect, the
+        // picture changes at their first keyframe). One elsewhere is ended by store.sessions.admit.
+        if (config.alwaysOn.enabled) {
+            const over = await reruns.handOver(r.definition, r.key);
+            if (over) return takeRerun(over, r, hold);
+        }
         if (config.hold.enabled) {
             // Back (same slot, another network, another app): a publisher of this worker that still hangs on the
             // session leaves as a lost source, and the new one goes on in the same session.
@@ -167,6 +179,19 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         if (a.error) return { error: a.error };
         return { sessionId: a.session.id, definitionId: r.definition.id, hint: r.key.hint, hold };
     }
+    /** The rerun's relay is this session's from now on: it serves the readers, and reads the streamer once they publish. */
+    function takeRerun({ sessionId, player }, r, hold) {
+        const mine = { relay: player.relay, params: {}, lostAt: null, timer: null, rerun: true };
+        const withCard = config.hold.enabled && hold.minutes > 0;
+        player.handOver({
+            params: () => ({ ...mine.params, ...mine.look }),
+            card: withCard, // without the hold, a lost source shows no card: the readers wait, as for any stream
+            onLost: () => { mine.lostAt ??= Date.now(); armStalled(sessionId, mine); },
+            onBack: () => { mine.lostAt = null; clearTimeout(mine.timer); },
+        });
+        relays.set(sessionId, mine);
+        return { sessionId, definitionId: r.definition.id, hint: r.key.hint, hold, resumed: true, rerun: true };
+    }
     function admitThenPublish(session) {
         const onPublish = session.onPublish.bind(session);
         session.onPublish = (invokeMessage) => {
@@ -178,6 +203,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
                 if (!session.isStarting) {
                     // The publisher left while it was being admitted: its session ends without going live.
                     if (adm.sessionId) await store.sessions.finish(adm.sessionId, { reason: 'publisher_disconnected', actor: `worker:${runtime.me.id}` });
+                    if (adm.rerun) closeRelay(adm.sessionId); // the rerun it took over ended with it
                     return;
                 }
                 admissions.set(session.id, adm);
@@ -239,7 +265,8 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         }
         // A stream held for 0 minutes (the streamer chose off) gets no relay: a lost source ends it, as without the hold.
         let r = relays.get(p.sessionId);
-        if (config.hold.enabled && (r || p.hold.minutes > 0)) {
+        // A rerun taken over has its relay whether the hold is on or not (the places read it already).
+        if ((r && r.rerun) || (config.hold.enabled && (r || p.hold.minutes > 0))) {
             if (!r) {
                 r = { params: {}, lostAt: null, timer: null };
                 const mine = r;
@@ -249,7 +276,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
                 relays.set(p.sessionId, r);
             }
             r.look = { background: p.hold.background, text: p.hold.text };
-            r.minutes = p.hold.minutes;
+            r.minutes = config.hold.enabled ? p.hold.minutes : 0;
             r.relay.attach();
             // Back, but not a picture yet: the time of this loss goes on until the source's pictures are out again.
             if (r.lostAt) armStalled(p.sessionId, r);
@@ -318,7 +345,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const proper = Boolean(nms(id) && nms(id).properEnd);
         if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
         publishers.delete(id);
-        if (!proper && !p.endReason && relays.has(p.sessionId) && p.hold.minutes > 0) {
+        if (!proper && !p.endReason && relays.has(p.sessionId) && config.hold.enabled && p.hold.minutes > 0) {
             const r = relays.get(p.sessionId);
             clearTimeout(r.timer);
             const left = holdLeft(r, p.hold.minutes);
@@ -396,6 +423,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     }
 
     async function endSession(sessionId, reason) {
+        if (reruns.has(sessionId)) return await reruns.end(sessionId, reason);
         if (held.has(sessionId)) return await endHeld(sessionId, reason);
         for (const [id, p] of publishers) {
             if (p.sessionId === sessionId) { p.endReason = reason; await stopNms(id); return true; }
@@ -423,6 +451,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         for (const h of held.values()) clearTimeout(h.timer);
         held.clear();
         for (const id of [...relays.keys()]) closeRelay(id);
+        reruns.close();
         const closing = [];
         for (const srv of [playServer, flvServer]) {
             if (!srv) continue;
@@ -474,11 +503,13 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             const m = /^(\/raw)?\/live\/((?:ses|dor)_[0-9A-HJKMNP-TV-Z]{26})\.flv$/.exec(url.pathname);
             if (req.method !== 'GET' || !m) { res.statusCode = 404; return res.end(); }
             const relay = !m[1] && relays.get(m[2]);
-            if (!relay && !context.publishers.has(`/live/${m[2]}`)) { res.statusCode = 404; return res.end(); }
+            const rerun = !m[1] && reruns.relay(m[2]);
+            if (!relay && !rerun && !context.publishers.has(`/live/${m[2]}`)) { res.statusCode = 404; return res.end(); }
             res.setHeader('Content-Type', 'video/x-flv');
             res.setHeader('Cache-Control', 'no-cache, no-store');
             // Readers get the relay (the source, or the card while it is away); the relay reads node-media-server's own.
             if (relay) return relay.relay.subscribe(res);
+            if (rerun) return rerun.subscribe(res); // always on: the recording that plays
             req.url = `/live/${m[2]}.flv`;
             req.nmsConnectionType = 'http';
             new NodeFlvSession(nmsConfig, req, res).run();
@@ -509,6 +540,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         publishers: () => [...publishers.values()],
         doorStreams: () => [...publishers.values()].filter(p => p.door).map(p => ({ door_id: p.doorId, stream_ref: p.door.stream_ref, ...(p.push ? p.push.stats() : {}) })),
         holdState: (sessionId) => (relays.has(sessionId) ? relays.get(sessionId).relay.state() : null),
+        reruns: () => reruns,
         drain: async (reason) => await runtime.drainNow(reason),
         close: closeAll,
     };

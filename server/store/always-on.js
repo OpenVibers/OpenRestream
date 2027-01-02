@@ -3,10 +3,14 @@
  * Always on: a stream's rerun plan (one row a stream, migrations/0016), the recordings it may choose from and how busy
  * the server is. The plan is checked by server/always-on.js before it is written here.
  */
-const ELIGIBLE = `SELECT r.id, r.media_app, r.media_vod_id, s.live_at, s.ended_at FROM recordings r
+const { shapeOf } = require('../always-on');
+const { parseJson } = require('./definitions');
+
+// Each with its shape as it was streamed (the session's media_info: codecs, size, rate), which says whether it is copied.
+const ELIGIBLE = `SELECT r.id, r.media_app, r.media_vod_id, s.live_at, s.ended_at, s.media_info FROM recordings r
     JOIN ingest_sessions s ON s.id = r.session_id
     WHERE s.definition_id = ? AND r.state = 'finalized' AND r.mode = 'vod' AND r.media_vod_id IS NOT NULL`;
-const row = (r) => ({ ...r, live_at: Number(r.live_at), ended_at: r.ended_at == null ? null : Number(r.ended_at) });
+const row = ({ media_info: info, ...r }) => ({ ...r, live_at: Number(r.live_at), ended_at: r.ended_at == null ? null : Number(r.ended_at), shape: shapeOf(parseJson(info, null)) });
 
 function createAlwaysOn({ db, clock }) {
     const q = {
@@ -18,6 +22,7 @@ function createAlwaysOn({ db, clock }) {
         recordings: db.prepare(`${ELIGIBLE} ORDER BY s.live_at DESC LIMIT 100`),
         one: db.prepare(`${ELIGIBLE} AND r.id = ?`),
         open: db.prepare(`SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live')`),
+        on: db.prepare(`SELECT definition_id, plan FROM always_on_plans WHERE (plan::jsonb ->> 'on') = 'true' ORDER BY updated_at LIMIT 500`),
     };
     return {
         async get(definitionId) {
@@ -40,7 +45,9 @@ function createAlwaysOn({ db, clock }) {
             }
             return out;
         },
-        /** Streams open on this server right now: while they fill the room, reruns wait (real streams first). */
+        /** The plans switched on, the oldest first: what the ingest worker may play (workers/rerun-sessions.js). */
+        plansOn: async () => (await q.on.all()).map((r) => ({ definition_id: r.definition_id, plan: JSON.parse(r.plan) })),
+        /** Streams open on this server right now, reruns too: while they fill the room, reruns wait (real streams first). */
         openSessions: async () => Number((await q.open.get()).n) || 0,
     };
 }

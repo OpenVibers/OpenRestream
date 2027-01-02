@@ -42,6 +42,7 @@ function createLivePostStore({ db, box, clock = { now: () => Date.now() } }) {
             FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id
             JOIN live_post_places p ON p.owner_subject = sd.owner_subject AND p.on_live = 1 AND p.state = 'connected'
             WHERE s.state = 'live' AND s.live_at >= p.on_at AND s.live_at > @since
+              AND COALESCE(NULLIF(s.media_info, '')::jsonb ->> 'source', '') <> 'rerun'
             ON CONFLICT (session_id, place) DO NOTHING`),
         // A post, or a send whose answer never came (it may be up), is ended; one never sent is skipped.
         ending: db.prepare(`UPDATE live_posts lp SET state = CASE WHEN lp.state = 'posted' OR lp.maybe_up = 1 THEN 'ending' ELSE 'skipped' END,

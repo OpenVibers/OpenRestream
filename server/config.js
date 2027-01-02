@@ -237,6 +237,10 @@ function load(env = process.env) {
             // Each place in its own shape, fully: the API's `shape` object { kind, fit, x, y }, blurred sides, and the
             // page proposing the shape a platform likes. Off: `shape` is the word it always was.
             shapes: bool(env.OPENRE_SHAPES, false),
+            // With shapes on: how many shape encodes our restream worker runs at once (places of one shape and size share
+            // one); a place of another shape waits, in words, and is never sent in another shape.
+            shapesRoom: Math.max(0, int(env.OPENRE_SHAPES_ROOM, 2)),
+            shapesRoomRetryMs: 5000,
             // A where: own stream with own_fallback on: how long a place waits, with none of the owner's machines ready,
             // before OpenVibe's server takes it over (at most maxPerStream places of a session).
             ownTakeoverMs: int(env.OPENRE_OWN_TAKEOVER_MS, 10000),
