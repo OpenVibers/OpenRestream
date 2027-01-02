@@ -32,6 +32,9 @@ const entryOf = (text) => {
     return f ? MAP.find((c) => c.id === text || fold(c.name) === f || c.also.some((a) => fold(a) === f)) || null : null;
 };
 
+/** The name a category is kept under: ours when the map knows it, else as it was typed. */
+const categoryName = (text) => (entryOf(text) || { name: String(text).trim() }).name;
+
 /** Our map, best match first: exact, then starting with, then containing. At most 10. */
 function search(q) {
     const f = fold(q);
@@ -162,4 +165,4 @@ function createChannelInfo({ accounts, fetchImpl = globalThis.fetch, clientId = 
     };
 }
 
-module.exports = { createChannelInfo, search, cleanTitle, cleanTags, PLATFORMS, TITLE_MAX };
+module.exports = { createChannelInfo, search, categoryName, cleanTitle, cleanTags, PLATFORMS, TITLE_MAX };

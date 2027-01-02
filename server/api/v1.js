@@ -25,6 +25,9 @@
  *   GET    /api/v1/streams/:id/destination-viewers openre.session.read (services only) per-active-destination
  *                                  live viewer counts from the platforms ({platform, viewers, at};
  *                                  viewers:null with a reason when the platform cannot answer)
+ *   GET    /api/v1/streams/:id/audience         openre.stream.read     who came from where over ?days=1..30 (30) in
+ *                                  ?tz= (checked; UTC): per place, weekday × hour, per title and category from 5
+ *                                  streams on, else how many are missing (server/audience-days.js; OPENRE_AUDIENCE)
  *   GET    /api/v1/streams/:id/always-on        openre.stream.read     the rerun plan, the recordings it may choose,
  *                                  each place with whether it takes reruns and why, and what would play now
  *   PUT    /api/v1/streams/:id/always-on        openre.stream.write    { on, recordings, hours, time_zone } (both
@@ -90,12 +93,13 @@ const { testDestination } = require('../destination-test');
 const { checkSource } = require('../feed-source');
 const { createDestinationViewers } = require('../destination-viewers');
 const { sessionAudience } = require('../audience');
+const { streamAudience, zoneOf, daysOf } = require('../audience-days');
 const alwaysOn = require('../always-on');
 const { holdOf } = require('../hold');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
-const { createChannelInfo, search: searchCategories, cleanTitle, cleanTags } = require('../channel/info');
+const { createChannelInfo, search: searchCategories, categoryName, cleanTitle, cleanTags } = require('../channel/info');
 const { createChatQueue, FRESH_MS } = require('../chat/queue');
 const { CHAT_PLATFORMS, WRITES } = require('../chat');
 const { placeName, connectLine } = require('../chat/relay-out');
@@ -445,6 +449,17 @@ function createV1Router({ rt, auth, liveLink = null }) {
     }
     const alwaysOnOff = (req, res) => !config.alwaysOn.enabled && (fail(req, res, 404, 'openre.always_on_off', 'always on is not switched on here'), true);
 
+    router.get('/streams/:id/audience', guard('openre.stream.read'), handle(async (req, res) => {
+        if (!config.whoCame.enabled) return fail(req, res, 404, 'openre.audience_off', 'Who came from where is not switched on here.');
+        const d = await loadDefinition(req, res, req.params.id);
+        if (!d) return undefined;
+        const days = daysOf(req.query.days);
+        if (days == null) return fail(req, res, 400, 'validation.days', 'days is a whole number from 1 to 30');
+        const tz = zoneOf(req.query.tz);
+        if (!tz) return fail(req, res, 400, 'validation.tz', 'tz is a time zone such as Europe/Berlin or UTC');
+        return res.json({ audience: await streamAudience(rt.db, d, { days, tz, now: rt.clock.now() }) });
+    }));
+
     router.get('/streams/:id/always-on', guard('openre.stream.read'), handle(async (req, res) => {
         if (alwaysOnOff(req, res)) return;
         const d = await loadDefinition(req, res, req.params.id);
@@ -762,7 +777,14 @@ function createV1Router({ rt, auth, liveLink = null }) {
             change.tags = cleanTags(b.tags);
         }
         if (!Object.keys(change).length) return fail(req, res, 400, 'validation.empty', 'name a title, a category or tags');
-        return res.json({ ...(change.tags ? { tags: change.tags } : {}), ...(await channelInfo.set(d.owner_subject, change)) });
+        const answer = await channelInfo.set(d.owner_subject, change);
+        // Who came from where groups a stream's sessions by the title and category last sent here (audience_sessions).
+        if (config.whoCame.enabled && (change.title || change.category)) {
+            await rt.db.exec(`INSERT INTO audience_channel (stream_id, title, category, at) VALUES ($1, $2, $3, $4) ON CONFLICT (stream_id)
+                DO UPDATE SET title = COALESCE(EXCLUDED.title, audience_channel.title), category = COALESCE(EXCLUDED.category, audience_channel.category), at = EXCLUDED.at`,
+            [d.id, change.title || null, change.category ? categoryName(change.category) : null, rt.clock.now()]);
+        }
+        return res.json({ ...(change.tags ? { tags: change.tags } : {}), ...answer });
     }));
 
     // ── Chat of outside platforms (server/chat/; design "One system for every outside platform") ──

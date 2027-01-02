@@ -35,9 +35,9 @@ t('the service manifest proposal validates and lists exactly the guarded capabil
     assert.deepStrictEqual([...manifest.eventsProduced].sort(), Object.values(TYPES).sort());
 });
 
-t('every chat and poll event OpenRestream emits has a proposed payload schema', () => {
-    const proposed = Object.values(TYPES).filter((type) => /^openre\.(chat|poll)\./.test(type)).sort();
-    assert.deepStrictEqual(proposed, ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status', 'openre.poll.result', 'openre.poll.started']);
+t('every chat, poll and audience event OpenRestream emits has a proposed payload schema', () => {
+    const proposed = Object.values(TYPES).filter((type) => /^openre\.(chat|poll)\.|^openre\.session\.audience$/.test(type)).sort();
+    assert.deepStrictEqual(proposed, ['openre.chat.deleted', 'openre.chat.message', 'openre.chat.status', 'openre.poll.result', 'openre.poll.started', 'openre.session.audience']);
     assert.deepStrictEqual(fs.readdirSync(path.join(dir, 'events')).sort(), proposed.map((type) => `${type}.v1.json`));
 });
 

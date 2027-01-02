@@ -15,6 +15,7 @@
  */
 const crypto = require('crypto');
 const catalogue = require('./catalogue');
+const { TYPES } = require('./events');
 
 const MINUTE = 60_000;
 const LIFE_MS = 30 * 24 * 3600_000;
@@ -67,6 +68,12 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
         const relay = new Map(relayViewers().filter((v) => v.viewers).map((v) => [v.destination_id, v.viewers]));
         for (const s of await store.sessions.live()) {
             const d = await store.definitions.get(s.definition_id);
+            // The session is counted, under the title and category it has now (the last minute's wins).
+            if (d) {
+                await db.exec(`INSERT INTO audience_sessions (session_id, stream_id, title, category)
+                    SELECT $1, $2, COALESCE(c.title, $3), c.category FROM (SELECT 1) AS one LEFT JOIN audience_channel c ON c.stream_id = $2
+                    ON CONFLICT (session_id) DO UPDATE SET title = EXCLUDED.title, category = EXCLUDED.category`, [s.id, d.id, d.title]);
+            }
             if (d && d.mirror_to_live) Object.assign(row(s.id, 'openvibe'), await liveViewers(d, live));
             for (const o of (await store.outputs.outputsOfSession(s.id)).filter((x) => x.desired === 'run')) {
                 const dest = await store.outputs.destinationRow(o.destination_id);
@@ -116,11 +123,44 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
         const lines = pending;
         minute = m;
         pending = new Map();
-        busy = write(at, lines).catch((err) => log.warn(`[audience] minute not written (${err && err.message})`)).finally(() => { busy = null; });
+        busy = write(at, lines).catch((err) => log.warn(`[audience] minute not written (${err && err.message})`))
+            .then(() => recap(m)).catch((err) => log.warn(`[audience] totals not sent (${err && err.message})`))
+            .finally(() => { busy = null; });
         return busy;
     }
 
-    return { line, tick, idle: () => busy || Promise.resolve() };
+    /**
+     * openre.session.audience: once a counted session ended and its last minute is written (it ended before `upTo`, the
+     * start of the minute not written yet), its totals go out once, for Live's recap card. A session never counted has none.
+     */
+    async function recap(upTo) {
+        const due = await db.many(`SELECT a.session_id FROM audience_sessions a JOIN ingest_sessions s ON s.id = a.session_id
+            WHERE a.told_at IS NULL AND s.state IN ('ended', 'failed') AND s.ended_at <= $1 ORDER BY s.ended_at LIMIT 20`, [upTo]);
+        for (const { session_id: id } of due) {
+            const s = await store.sessions.get(id);
+            const d = s && await store.definitions.row(s.definition_id);
+            if (!d) continue;
+            const au = await sessionAudience(db, s, clock.now());
+            await db.tx(async () => {
+                if (!await db.exec('UPDATE audience_sessions SET told_at = $2 WHERE session_id = $1 AND told_at IS NULL', [id, clock.now()])) return;
+                await rt.events.enqueue({
+                    event_type: TYPES.sessionAudience, actor: { type: 'service', id: 'openre' }, subject: { type: 'ingest_session', id },
+                    visibility: 'internal', priority: 'low', payload: recapPayload(au, d),
+                });
+            });
+        }
+    }
+
+    return { line, tick, recap, idle: () => busy || Promise.resolve() };
+}
+
+/** The event's payload: each place's totals (no minute by minute), the same numbers and nulls as the session's answer. */
+function recapPayload(au, d) {
+    return {
+        session_id: au.session_id, stream_id: au.stream_id, owner: { type: 'user', id: d.owner_subject },
+        live_at: au.live_at, ended_at: au.ended_at, minutes: au.minutes,
+        places: au.places.map(({ viewers, ...totals }) => totals),
+    };
 }
 
 const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) || {}).name || p);
@@ -159,4 +199,4 @@ async function sessionAudience(db, s, now) {
     };
 }
 
-module.exports = { createAudience, sessionAudience, writerKeys, liveViewers, LIFE_MS, MINUTE };
+module.exports = { createAudience, sessionAudience, recapPayload, writerKeys, liveViewers, placeName, LIFE_MS, MINUTE };
