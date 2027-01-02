@@ -20,6 +20,11 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   answer on every OpenVibe site to "may we do this there"; ask `catalogue.can(id, ability)`, never a list of your own.
   `GET /api/v1/platforms` (`server/platforms.js`, public, ETag, a day of caching, `?can=video`) answers the whole
   catalogue; `node scripts/platforms-json.js <file>` writes the same list for openvibe-sdk.
+- **Shapes:** a destination's picture as it is, upright or square (`shape`, `crop_x`, migrations 0014 and 0033:
+  `shape_fit`, `crop_y`), made by `ffmpeg-args.js` `shapeFilter` (a cut, or `blurred_sides`: the whole picture over its
+  copy blurred at a sixteenth of the size). `OPENRE_SHAPES` (off) answers and takes `shape` as `{ kind, fit, x, y }`
+  (`server/store/outputs.js` `shapeObject`, `shapeColumns`) and lets the form propose the catalogue's `shape` of a
+  platform. Not yet: one encode for places of one shape, the room for encodes, Link's recipe block, the draggable frame.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
@@ -234,7 +239,7 @@ pulls and bytes in `GET /api/v1/own-machines`. Each machine there says which Lin
 migration 0031; null before one; any other value is not kept and never refuses the heartbeat). The route
 (`server/routing/world.js`) lists our restream worker beside the person's machines while it carries a place it took over. A seal key must agree on a secret (no low-order point), a place whose key cannot be opened fails
 alone, and a person's machines stay out of `/api/ready` and `/api/v1/workers`. A machine token opens no other route.
-Each heartbeat `destination` carries its `shape` (`ffmpeg-args.js` `shapeOf`: picture, crop, size, fps, bitrates and
+Each heartbeat `destination` carries its `shape` (`ffmpeg-args.js` `shapeOf`: picture, fit, crop x and y, size, fps, bitrates and
 encoder preset from its quality preset and overrides, what our server encodes for it) and, when its `server_url` is empty,
 the platform's usual server from the catalogue (its own nearest-server name, else its first; null if it has none).
 Link's upload test (`POST /api/v1/own-workers/upload-test`, anon, same switch): any bytes, at most 64 MB, `204` once all

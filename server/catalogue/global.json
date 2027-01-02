@@ -283,6 +283,7 @@
     "controls": false,
     "link": false
    },
+   "shape": "upright",
    "kind": "key",
    "tier": 1,
    "protocols": [
@@ -334,6 +335,7 @@
     "controls": false,
     "link": false
    },
+   "shape": "upright",
    "kind": "key",
    "tier": 1,
    "protocols": [

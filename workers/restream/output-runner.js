@@ -121,7 +121,7 @@ class OutputRunner {
         if (!destUrl) return this.fail('destination has no usable URL or stream key', { cooldown: false });
         this.preset = resolvePreset(dest);
         this.overrides = customOverrides(dest);
-        this.shape = { shape: dest.shape || 'as_is', cropX: dest.crop_x ?? null };
+        this.shape = { shape: dest.shape || 'as_is', cropX: dest.crop_x ?? null, cropY: dest.crop_y ?? null, fit: dest.shape_fit || 'crop' };
         if (this.source === 'webrtc') {
             const prep = await this.prepareWebrtc();
             if (!this.canStartOutput()) return;

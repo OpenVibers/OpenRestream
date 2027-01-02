@@ -24,6 +24,8 @@ const ENCODER_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast',
 // The picture each place gets (01-01, the owner: "the right version for each place"): as it is, upright 9:16 (TikTok,
 // Shorts, Reels) or square. Not as it is means a re-encode, also from RTMP, which is otherwise a codec copy.
 const SHAPES = Object.freeze(['as_is', 'upright', 'square']);
+// How the picture fills a shape: cut where it was placed (crop), or whole over its own blurred copy (blurred_sides).
+const FITS = Object.freeze(['crop', 'blurred_sides']);
 
 function isSrtUrl(url) { return /^srt:\/\//i.test(String(url || '')); }
 
@@ -95,41 +97,52 @@ function rtmpCopyArgs(flvUrl, destUrl) {
 /**
  * The crop and size for a shape, or null for as it is. The crop takes the whole height of a wide source (the whole
  * width of a taller one) and sits where the streamer placed it: cropX 0 is the left edge, 100 the right, 50 (or none)
- * the middle. Sizes stay even for H.264; 720 wide for the 720p presets, 1080 for ultra and source.
+ * the middle; cropY the same from the top, for a source taller than the shape. Sizes stay even for H.264; 720 wide
+ * for the 720p presets, 1080 for ultra and source. Blurred sides shows the whole picture over its own copy, blurred:
+ * that copy is scaled down to a sixteenth first, blurred there and scaled up, never blurred at full size.
  */
-function shapeFilter(shape, cropX, preset) {
+function shapeFilter(shape, cropX, preset, { fit = 'crop', cropY = null } = {}) {
     if (shape !== 'upright' && shape !== 'square') return null;
     const short = preset && preset.scale ? 720 : 1080;
     const upright = shape === 'upright';
-    const n = cropX == null || cropX === '' ? NaN : Number(cropX);
-    const at = Number.isInteger(n) && n >= 0 && n <= 100 ? n / 100 : 0.5;
+    const [W, H] = [short, upright ? short * 16 / 9 : short];
+    if (fit === 'blurred_sides') {
+        const [w, h] = [2 * Math.round(W / 32), 2 * Math.round(H / 32)];
+        return `split=2[bg][fg];[bg]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=4:2,scale=${W}:${H}[b];`
+            + `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2[f];[b][f]overlay=(W-w)/2:(H-h)/2,setsar=1`;
+    }
+    const at = (v) => {
+        const n = v == null || v === '' ? NaN : Number(v);
+        return Number.isInteger(n) && n >= 0 && n <= 100 ? n / 100 : null;
+    };
     const w = upright ? 'min(iw,ih*9/16)' : 'min(iw,ih)';
     const h = upright ? 'min(ih,iw*16/9)' : 'min(iw,ih)';
-    return `crop=w='2*trunc(${w}/2)':h='2*trunc(${h}/2)':x='(iw-ow)*${at}':y='(ih-oh)/2',scale=${short}:${upright ? short * 16 / 9 : short},setsar=1`;
+    const y = at(cropY) === null ? "'(ih-oh)/2'" : `'(ih-oh)*${at(cropY)}'`;
+    return `crop=w='2*trunc(${w}/2)':h='2*trunc(${h}/2)':x='(iw-ow)*${at(cropX) ?? 0.5}':y=${y},scale=${W}:${H},setsar=1`;
 }
 
 /** RTMP source in another shape than it has: the same pull as rtmpCopyArgs, re-encoded through the shape's crop. */
-function rtmpShapeArgs(flvUrl, destUrl, preset, { shape, cropX = null, overrides = {} } = {}) {
+function rtmpShapeArgs(flvUrl, destUrl, preset, { shape, cropX = null, cropY = null, fit = 'crop', overrides = {} } = {}) {
     return [
         '-hide_banner',
         '-loglevel', 'warning',
         '-rw_timeout', '10000000',
         '-fflags', '+nobuffer+discardcorrupt',
         '-i', flvUrl,
-        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX }),
+        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX, cropY, fit }),
         ...outputArgs(destUrl),
     ];
 }
 
 /** MPEG-TS source (JSMPEG data tap) → destination, re-encoded (Live's _startJsmpegRestream). */
-function jsmpegArgs(tsUrl, destUrl, preset, { overrides = {}, shape = 'as_is', cropX = null } = {}) {
+function jsmpegArgs(tsUrl, destUrl, preset, { overrides = {}, shape = 'as_is', cropX = null, cropY = null, fit = 'crop' } = {}) {
     return [
         '-hide_banner',
         '-loglevel', 'warning',
         '-thread_queue_size', '1024',
         '-f', 'mpegts',
         '-i', tsUrl,
-        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX }),
+        ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX, cropY, fit }),
         ...outputArgs(destUrl),
     ];
 }
@@ -163,8 +176,8 @@ function rtpInputArgs(sdpPath) {
 }
 
 /** WebRTC (mediasoup PlainRTP → SDP file) → destination, re-encoded (VP8/Opus → H.264/AAC). */
-function webrtcArgs(sdpPath, destUrl, preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null } = {}) {
-    return ['-hide_banner', '-loglevel', 'warning', ...rtpInputArgs(sdpPath), ...encodingArgs(preset, { hasAudio, overrides, shape, cropX }), ...outputArgs(destUrl)];
+function webrtcArgs(sdpPath, destUrl, preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null, cropY = null, fit = 'crop' } = {}) {
+    return ['-hide_banner', '-loglevel', 'warning', ...rtpInputArgs(sdpPath), ...encodingArgs(preset, { hasAudio, overrides, shape, cropX, cropY, fit }), ...outputArgs(destUrl)];
 }
 
 function resolvePreset(destination) {
@@ -198,14 +211,16 @@ function shapeOf(destination) {
         : preset.scale ? preset.scale.split(':').map(Number) : [null, null];
     const fps = o.fps || preset.fps;
     return {
-        picture, crop_x: picture === 'as_is' || d.crop_x == null ? null : Number(d.crop_x), width: w, height: h, fps: fps > 0 ? fps : null,
+        picture, fit: picture !== 'as_is' && FITS.includes(d.shape_fit) ? d.shape_fit : 'crop',
+        crop_x: picture === 'as_is' || d.crop_x == null ? null : Number(d.crop_x), crop_y: picture === 'as_is' || d.crop_y == null ? null : Number(d.crop_y),
+        width: w, height: h, fps: fps > 0 ? fps : null,
         video_kbps: parseInt(o.videoBitrate || preset.videoBitrate, 10), audio_kbps: parseInt(o.audioBitrate || preset.audioBitrate, 10),
         encoder_preset: o.encoderPreset || preset.preset, keyframe_frames: preset.gop,
     };
 }
 
 /** H.264/AAC CBR encode args (Live's _getEncodingArgs), for re-encoding sources. */
-function encodingArgs(preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null } = {}) {
+function encodingArgs(preset, { hasAudio = true, overrides = {}, shape = 'as_is', cropX = null, cropY = null, fit = 'crop' } = {}) {
     const videoBitrate = overrides.videoBitrate || preset.videoBitrate;
     const audioBitrate = overrides.audioBitrate || preset.audioBitrate;
     const fps = overrides.fps || preset.fps;
@@ -216,7 +231,7 @@ function encodingArgs(preset, { hasAudio = true, overrides = {}, shape = 'as_is'
     const args = ['-map', '0:v:0', '-c:v', 'libx264', '-preset', encoderPreset, '-tune', 'zerolatency', '-b:v', videoBitrate,
         '-minrate', videoBitrate, '-maxrate', maxrate, '-bufsize', bufsize, '-g', String(preset.gop), '-keyint_min', String(preset.gop),
         '-sc_threshold', '0', '-flags', '+cgop', '-pix_fmt', 'yuv420p', '-threads', '2', '-x264-params', 'nal-hrd=cbr:force-cfr=1'];
-    const shaped = shapeFilter(shape, cropX, preset);
+    const shaped = shapeFilter(shape, cropX, preset, { fit, cropY });
     if (shaped) args.push('-vf', shaped);
     else if (preset.scale) args.push('-vf', `scale=${preset.scale}:force_original_aspect_ratio=decrease,pad=${preset.scale}:(ow-iw)/2:(oh-ih)/2`);
     if (fps > 0) args.push('-r', String(fps), '-fps_mode', 'cfr');
@@ -265,6 +280,6 @@ function redactUrl(value) {
 }
 
 module.exports = {
-    QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES,
+    QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES, FITS,
     isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
 };

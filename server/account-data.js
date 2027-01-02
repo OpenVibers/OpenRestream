@@ -85,7 +85,7 @@ const FILES = [
     ['stream_keys.json', `SELECT id, definition_id, hint, status, created_by, created_at, grace_until, revoked_at, revoked_reason, last_used_at
         FROM ingest_keys WHERE definition_id = ANY($2) ORDER BY created_at DESC`],
     ['destinations.json', `SELECT id, definition_id, platform, name, channel_ref, server_url, key_hint, srt_latency_ms, enabled, auto_start,
-        quality_preset, custom_video_bitrate, custom_audio_bitrate, custom_fps, custom_encoder_preset, shape, crop_x, chat_read, chat_write,
+        quality_preset, custom_video_bitrate, custom_audio_bitrate, custom_fps, custom_encoder_preset, shape, crop_x, shape_fit, crop_y, chat_read, chat_write,
         key_source, key_note, hold_reason, consecutive_failures, cooldown_until, last_error, last_failed_at, checked_at, created_at, updated_at,
         stream_key_enc IS NOT NULL AS has_key, srt_passphrase_enc IS NOT NULL AS has_srt_passphrase, chat_token_enc IS NOT NULL AS has_chat_token, chat_url_enc IS NOT NULL AS has_chat_url
         FROM destinations WHERE definition_id = ANY($2) ORDER BY created_at DESC`],

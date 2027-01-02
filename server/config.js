@@ -215,6 +215,9 @@ function load(env = process.env) {
             maxPerOwnStream: int(env.OPENRE_OWN_MAX_DESTINATIONS, 500),
             // Own machines (OpenVibe.Link, worker kind restream-own): off until switched on.
             ownMachines: bool(env.OPENRE_OWN_MACHINES, false),
+            // Each place in its own shape, fully: the API's `shape` object { kind, fit, x, y }, blurred sides, and the
+            // page proposing the shape a platform likes. Off: `shape` is the word it always was.
+            shapes: bool(env.OPENRE_SHAPES, false),
             // A where: own stream with own_fallback on: how long a place waits, with none of the owner's machines ready,
             // before OpenVibe's server takes it over (at most maxPerStream places of a session).
             ownTakeoverMs: int(env.OPENRE_OWN_TAKEOVER_MS, 10000),

@@ -140,7 +140,7 @@ function platformPicker(cur, outputs = {}) {
         const m = catalogueMark(p);
         const near = catalogue.nearestServer(p);
         const sub = p.kind === 'own' ? 'Your own URL and key' : p.servers.length ? 'Server filled in for you' : 'Server from your key page';
-        return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
+        return `<label class="ore-option" data-find="${esc([p.name, p.id, ...p.aka].map(catalogue.fold).join(' '))}"><input type="radio" name="platform" value="${p.id}"${p.id === cur ? ' checked' : ''} data-key="${esc(p.key_page)}" data-limits="${esc(catalogue.limitsText(p))}" data-near="${esc(near ? near.url : '')}" data-servers="${esc(JSON.stringify(p.servers.map((x) => [x.region, x.url])))}"${outputs.shapes && p.shape ? ` data-shape="${p.shape}" data-name="${esc(p.name)}"` : ''}><span><span class="ore-platform"${m.style ? ` style="${m.style}"` : ''}>${m.svg}<span>${esc(p.name)}</span></span><span class="muted">${sub}</span></span></label>`;
     };
     const chosen = catalogue.entry(cur) || catalogue.entry('custom');
     const first = offered.filter((p) => p.tier === 1 && !p.adult);
@@ -156,6 +156,15 @@ function platformPicker(cur, outputs = {}) {
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
 }
 const SHAPE_WORDS = { upright: 'upright 9:16', square: 'square 1:1' };
+// A destination's shape as the form's word: the API's object (OPENRE_SHAPES, 'same' is as it is) or the word itself.
+const kindOf = (s) => (s && typeof s === 'object' ? (s.kind === 'same' ? 'as_is' : s.kind) : s);
+const fitOf = (s) => (s && typeof s === 'object' && s.fit === 'blurred_sides' ? 'blurred_sides' : 'crop');
+// The platform picked likes another picture (the catalogue's `shape`): the line says so and its button picks it. The
+// choice stays the person's: nothing changes until they press it.
+const SHAPE_HINT_SCRIPT = "(function(){var f=document.currentScript.closest('form'),h=f&&f.querySelector('#dest-shape-hint');if(!h)return;var b=h.querySelector('button'),t=h.querySelector('span');"
+    + "function likes(){var p=f.querySelector('input[name=platform]:checked'),k=p&&p.dataset.shape,c=f.querySelector('input[name=shape]:checked');if(!k||(c&&c.value===k)){h.hidden=true;return;}"
+    + "t.textContent=p.dataset.name+' likes '+(k==='upright'?'upright':'square')+' pictures.';b.textContent='Use '+(k==='upright'?'upright':'square');b.dataset.kind=k;h.hidden=false;}"
+    + "f.addEventListener('change',likes);b.addEventListener('click',function(){var r=f.querySelector('input[name=shape][value='+b.dataset.kind+']');if(r){r.checked=true;r.dispatchEvent(new Event('change',{bubbles:true}));}});likes();})();";
 const CROP_SCRIPT = "(function(){var f=document.currentScript.closest('form'),r=f&&f.querySelector('#dest-crop'),b=f&&f.querySelector('.ore-crop-frame');if(!r||!b)return;r.addEventListener('input',function(){b.style.setProperty('--x',r.value);});})();";
 const PICKER_SCRIPT = "(function(){var form=document.currentScript.closest('form'),f=form&&form.querySelector('.ore-picker');if(!f)return;var q=f.querySelector('#dest-find'),none=f.querySelector('#dest-find-none'),where=f.querySelector('#dest-key-where a'),lim=f.querySelector('#dest-limits');var url=form.querySelector('#dest-server'),box=form.querySelector('#dest-near'),sel=form.querySelector('#dest-region');"
     + "var all=[].slice.call(f.querySelectorAll('.ore-option'));function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
@@ -566,7 +575,7 @@ ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">En
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
-                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
+                return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[kindOf(x.shape)] ? ` · ${SHAPE_WORDS[kindOf(x.shape)]}${fitOf(x.shape) === 'blurred_sides' ? ', blurred sides' : ''}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
@@ -711,13 +720,21 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
      * slider (CSS only); the little script only moves the frame while the slider is dragged.
      */
     function shapeFields(x) {
-        const cur = SHAPE_WORDS[x.shape] ? x.shape : 'as_is';
+        const cur = SHAPE_WORDS[kindOf(x.shape)] ? kindOf(x.shape) : 'as_is';
         const at = x.crop_x != null && Number.isInteger(Number(x.crop_x)) ? Number(x.crop_x) : 50;
         const options = [['as_is', 'As it is', 'The picture you send, untouched.'], ['upright', 'Upright 9:16', 'For TikTok, Shorts and Reels.'], ['square', 'Square 1:1', 'For feeds that show squares.']];
         return `<fieldset class="ore-choice ore-shape"><legend>Picture</legend><div class="ore-options">${options.map(([v, name, hint]) => `<label class="ore-option"><input type="radio" name="shape" value="${v}"${v === cur ? ' checked' : ''}><span><strong>${name}</strong><span class="muted">${hint}</span></span></label>`).join('')}</div>
-<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
+${config.outputs.shapes ? fitFields(x) : ''}<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
 <input type="range" id="dest-crop" name="crop_x" min="0" max="100" step="1" value="${at}" aria-describedby="dest-crop-hint">
 <p class="muted" id="dest-crop-hint">Drag it over what matters, like your camera. Upright and square are encoded again on our server.</p></div></fieldset><script>${CROP_SCRIPT}</script>`;
+    }
+
+    /** With OPENRE_SHAPES: how the picture fills the shape, and the line proposing the shape the platform likes. */
+    function fitFields(x) {
+        const fit = fitOf(x.shape);
+        const options = [['crop', 'Cut to fit', 'Only the part you place shows.'], ['blurred_sides', 'Blurred sides', 'All of it, over a blurred copy.']];
+        return `<p class="ore-shape-hint" id="dest-shape-hint" role="status" hidden><span></span> <button type="button" class="secondary">Use upright</button></p>
+<div class="ore-fit"><div class="ore-options">${options.map(([v, name, hint]) => `<label class="ore-option"><input type="radio" name="shape_fit" value="${v}"${v === fit ? ' checked' : ''}><span><strong>${name}</strong><span class="muted">${hint}</span></span></label>`).join('')}</div></div><script>${SHAPE_HINT_SCRIPT}</script>`;
     }
 
     /**
@@ -767,7 +784,9 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };
         // A form from before shapes posts neither: the stored shape stays.
-        if (b.shape !== undefined) out.shape = b.shape;
+        // With OPENRE_SHAPES the store takes the shape object; its y is left out here, so a y set in the API stays.
+        if (b.shape !== undefined && config.outputs.shapes) out.shape = { kind: b.shape === 'as_is' ? 'same' : b.shape, ...(b.shape_fit !== undefined ? { fit: b.shape_fit } : {}) };
+        else if (b.shape !== undefined) out.shape = b.shape;
         if (b.crop_x !== undefined) out.crop_x = b.crop_x;
         if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
         else if (switched) out.channel_ref = '';
