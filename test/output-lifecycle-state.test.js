@@ -100,6 +100,7 @@ test('a late ready result during drain cannot create a runner', async () => {
     const localRequire = (specifier) => {
         if (specifier === './runtime') return { createWorkerRuntime: () => runtime };
         if (specifier === './restream/output-runner') return { OutputRunner: class { constructor() { created++; } async start() {} } };
+        if (specifier === './restream/shape-encodes') return require('../workers/restream/shape-encodes');
         if (specifier === 'path') return path;
         throw new Error('unexpected module: ' + specifier);
     };
@@ -200,12 +201,13 @@ for (const confirmed of [true, false]) {
         const localRequire = (name) => {
             if (name === './runtime') return { createWorkerRuntime: (config) => { hooks = config.hooks; return runtime; } };
             if (name === './restream/output-runner') return { OutputRunner };
+            if (name === './restream/shape-encodes') return require('../workers/restream/shape-encodes');
             if (name === 'path') return path;
             throw new Error('unexpected module: ' + name);
         };
         vm.runInNewContext(fs.readFileSync(workerFile, 'utf8'), { module, require: localRequire, Date, setTimeout, clearTimeout });
         const worker = module.exports.createRestreamWorker({
-            rt: { config: {}, store: { outputs: { release: async () => ++released } } }, log: quiet,
+            rt: { config: { outputs: {} }, store: { outputs: { release: async () => ++released } } }, log: quiet,
         });
         const retiring = { stopped: true, proc: null, stop() {}, retiring: settlement.promise.then(() => {
             if (!confirmed) throw new Error('synthetic retirement still unconfirmed');
