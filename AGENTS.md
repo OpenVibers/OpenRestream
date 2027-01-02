@@ -38,8 +38,12 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   a fault passes the video on unchanged); `server/captions/youtube-post.js` is YouTube's POST a line. With
   `OPENRE_CAPTIONS` (off by default) `PUT /api/v1/sessions/:id/captions` (grant `openre.session.captions`, the only one
   Live needs) keeps a live session's lines a minute in `session_captions` (migration 0037, `server/captions/lines.js`,
-  `store.captions.after` for the restream worker; the coordinator deletes older ones; words never logged). Not wired
-  yet: the per-place switch and the worker putting the lines on the outputs are next.
+  `store.captions.after` for the restream worker; the coordinator deletes older ones; words never logged). Each place has
+  `captions` + `captions_lang` (migration 0038; form "Captions"; refused with the catalogue's why where none are taken)
+  and, for YouTube, `captions_url` (its ingestion URL, sealed like the key, `has_captions_url`). The restream worker reads
+  each session's lines once (`workers/restream/captions-feed.js`) and a copied RTMP place pipes the loopback FLV through
+  captions-flv.js into its `-c copy` ffmpeg (`captionsCopyArgs`, `-i pipe:0`), or YouTube with its URL gets one POST a
+  line; off while running stops within 5 s; encoded places get none yet.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen

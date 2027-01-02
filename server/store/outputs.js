@@ -19,6 +19,8 @@ const { rumbleUrl, ROOM: RUMBLE_ROOM } = require('../chat/rumble');
 const { zapRoom } = require('../chat/zapstream');
 const { userRef } = require('../chat/twitcasting');
 const { OWNCAST_TOKEN } = require('../chat/writers');
+const { langOf } = require('../captions/lines');
+const { ingestionUrl } = require('../captions/youtube-post');
 
 const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertube', 'goodgame', 'rumble', 'zap-stream', 'twitcasting', 'custom']);
 // What a server a person typed the address of keeps as its channel_ref, in the form it is saved (null: not one).
@@ -54,6 +56,8 @@ const bare = ({ server_url: _u, rerun: _r, ...rest }) => rest;
 function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
     const now = () => clock.now();
     const delivery = createOutputDeliveries({ db, config, clock });
+    // Captions on the other platforms (docs/captions.md): off, a destination neither takes nor answers its switch.
+    const captionsOn = Boolean(config.captions && config.captions.enabled);
     const zapOpts = { relays: (config.chat && config.chat.zapStream && config.chat.zapStream.relays) || [] };
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
@@ -187,6 +191,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             has_chat_token: Boolean(d.chat_token_enc),
             // Rumble: the Live Stream API address its chat is read at is kept (sealed, never shown).
             has_chat_url: Boolean(d.chat_url_enc),
+            // Captions (OPENRE_CAPTIONS): on or off, the language of the lines, and whether YouTube's captions ingestion
+            // URL is kept (sealed, never shown; with it YouTube gets the lines by POST, else in the video).
+            ...(captionsOn ? { captions: Boolean(d.captions), captions_lang: d.captions_lang || null, has_captions_url: Boolean(d.captions_url_enc) } : {}),
             srt_latency_ms: d.srt_latency_ms,
             enabled: Boolean(d.enabled),
             auto_start: Boolean(d.auto_start),
@@ -321,6 +328,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             if (raw && !rumbleUrl(raw)) throw new StoreError(400, 'openre.invalid_field', 'chat_url is the Live Stream API address from rumble.com/account/livestream-api (https://rumble.com/…)');
             f.chat_url_enc = raw ? box.seal(rumbleUrl(raw)) : null;
         } else if (f.platform && basePlatform === 'rumble' && f.platform !== 'rumble') f.chat_url_enc = null;
+        if (captionsOn) Object.assign(f, captionFields(input, f.platform || basePlatform, basePlatform));
         if (input.srt_passphrase !== undefined && input.srt_passphrase !== '__keep__') {
             const p = input.srt_passphrase == null ? '' : String(input.srt_passphrase);
             if (p && (p.length < 10 || p.length > 79)) throw new StoreError(400, 'openre.invalid_srt_passphrase', 'SRT passphrase must be 10–79 characters');
@@ -356,6 +364,41 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         return f;
     }
 
+    /**
+     * A place's captions (docs/captions.md): `captions` on or off, `captions_lang` the language of the lines it gets (a
+     * BCP 47 tag; "en" takes "en-US" too), and for YouTube `captions_url`, its broadcast's captions ingestion URL, sealed
+     * as the key is (null removes it; another platform keeps none).
+     */
+    function captionFields(input, platform, basePlatform) {
+        const bad = (msg) => new StoreError(400, 'openre.invalid_field', msg);
+        const f = {};
+        if (input.captions !== undefined) f.captions = input.captions === true || input.captions === 'on' || input.captions === 1 ? 1 : 0;
+        if (input.captions_lang !== undefined) {
+            const raw = input.captions_lang == null ? '' : String(input.captions_lang).trim();
+            f.captions_lang = raw ? langOf(raw) : null;
+            if (raw && !f.captions_lang) throw bad('captions_lang is the language of the lines to send there, such as en or pt-BR');
+        }
+        if (input.captions_url !== undefined && input.captions_url !== '__keep__') {
+            const raw = input.captions_url == null ? '' : String(input.captions_url).trim();
+            if (raw && platform !== 'youtube') throw bad('captions_url is only for youtube destinations');
+            if (raw && !ingestionUrl(raw)) throw bad('captions_url is the captions ingestion URL YouTube Studio shows for "POST captions to URL" (https://upload.youtube.com/…)');
+            f.captions_url_enc = raw ? box.seal(ingestionUrl(raw).href) : null;
+        } else if (basePlatform === 'youtube' && platform !== 'youtube') f.captions_url_enc = null;
+        return f;
+    }
+
+    /**
+     * A place with captions on takes them (the catalogue's `captions`) and names its language. A new platform or server
+     * that takes none switches them off, unless this same write asks for them: then it is refused with the reason.
+     */
+    function checkCaptions(row, f, input) {
+        if (!captionsOn || !row.captions) return;
+        const { ways, why } = require('../catalogue').captionsOf(row);
+        if (!ways.length && input.captions === undefined) { f.captions = 0; return; }
+        if (!ways.length) throw new StoreError(400, 'openre.captions_not_here', why);
+        if (!row.captions_lang) throw new StoreError(400, 'openre.invalid_field', 'captions_lang: the language of the lines to send there, such as en');
+    }
+
     async function createDestination(definitionId, input, { hold_reason = null } = {}) {
         const open = async () => {
             const def = await definitions.get(definitionId);
@@ -365,6 +408,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             return def;
         };
         const f = destFields(input, { creating: true });
+        checkCaptions(f, f, input);
         const id = newId('destination', now());
         // The count and the stream's where in the same SERIALIZABLE transaction as the insert: a switch back to our
         // server (at most maxPerStream places) and a new place at the same moment cannot both land.
@@ -382,6 +426,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         const d = await q.getDest.get(id);
         if (!d) throw new StoreError(404, 'openre.destination_not_found', 'no such destination');
         const f = destFields(input, { creating: false, platform: d.platform });
+        checkCaptions({ ...d, ...f }, f, input);
         // Re-enabling a held destination is an explicit owner decision: the hold is lifted only
         // when its URL now passes the rules (destFields validated any new server_url).
         if (f.enabled === 1 && d.hold_reason) {
@@ -421,7 +466,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     async function destinationForWorker(id) {
         const d = await q.getDest.get(id);
         if (!d) return null;
-        return { ...d, stream_key: box.open(d.stream_key_enc), srt_passphrase: box.open(d.srt_passphrase_enc) };
+        // YouTube's captions address is opened on its own: one that cannot be opened only means no captions by POST.
+        let captionsUrl = null;
+        try { captionsUrl = box.open(d.captions_url_enc); } catch { /* the place goes on without */ }
+        return { ...d, stream_key: box.open(d.stream_key_enc), srt_passphrase: box.open(d.srt_passphrase_enc), captions_url: captionsUrl };
     }
 
     async function markDestinationFailure(id, error) {

@@ -69,11 +69,36 @@ service send a person's lines and nothing else. OpenVibe.Live's client in OpenVi
 only, not `openre.session.end` or `openre.output.write`. Until openvibe-contracts carries it, a service is refused
 `capability.unknown`; the streamer's own sign-in already works.
 
+## Each place's switch, and the words arrive there (built, `OPENRE_CAPTIONS`, off by default)
+
+A destination has `captions` (off for every one until its owner turns it on) and `captions_lang`, the language of the
+lines it gets (a BCP 47 tag: `en` takes `en` and `en-US`, `pt-BR` only `pt-BR`), in the API (`POST`/`PATCH`, answered
+as `captions`, `captions_lang`, `has_captions_url`) and on the destination form ("Captions"). A place whose platform
+takes none is refused with the catalogue's reason (`400 openre.captions_not_here`); a move to such a platform switches
+them off. For YouTube, `captions_url` is the broadcast's captions ingestion URL (Studio, "POST captions to URL"): only
+`upload.youtube.com`, sealed like the stream key (migration 0038, `captions_url_enc`), never answered or shown again,
+`null` removes it, a move to another platform drops it. Switched off, nothing is answered or kept.
+
+The restream worker (`workers/restream/captions-feed.js`) reads each session's lines once, however many places follow
+it, every 500 ms from `store.captions.after`, and gives each place the lines of its language said within the last 10 s
+(a place that starts never gets the minute the table keeps). Then, in `workers/restream/output-runner.js`:
+
+- **YouTube with its address**: one POST a line (`server/captions/youtube-post.js`), one after the other, at most 3
+  waiting (a slow YouTube loses lines, never holds up the video). What YouTube answered is in the place's log once
+  when it changes ("captions to YouTube: refused (403)"), never the address or the words.
+- **A copied RTMP place that takes them in the video** (Twitch, YouTube without the address, IVS, Mux): the runner reads
+  the loopback FLV itself, through the captions step, into ffmpeg's stdin (`captionsCopyArgs`: `-f flv -i pipe:0`,
+  still `-c copy`). A fault in the step passes the video on unchanged; a step that cannot be made lets the bytes go
+  straight in; a read of the lines that fails is tried again at the next beat. Only the source itself failing (no
+  answer, no data for 10 s) ends the run, as it would without captions.
+- A place whose video is encoded here (a shape, JSMPEG, WebRTC) gets none yet.
+
+Turned on, captions start with the place's next run; turned off (or another language, or the address removed) no more
+lines go within 5 s. `test/captions-places.test.js` sends a real x264 stream through the worker's pipe to an RTMP
+place (ffmpeg `-listen`), reads the words back from what it got, and counts every picture.
+
 ## Not yet
 
-- A switch per place: `captions` on a destination with its language (only lines in that language go there), and for
-  YouTube's http way the ingestion URL, sealed like the key.
-- `OPENRE_CAPTIONS` (off by default) in the restream worker: an RTMP place whose `captions` is on reads the lines of its language
-  (`store.captions.after`) and the loopback FLV through the step into its ffmpeg (`-i pipe:0`, still `-c copy`); a place whose video is encoded anyway (shape,
-  JSMPEG, WebRTC) may use the encoder's own `a53cc` way.
-- Live sending its lines (next request), spoken translation (later).
+- A place whose video is encoded anyway (shape, JSMPEG, WebRTC) with the encoder's own `a53cc` way.
+- The stream page saying, per place, whether captions reached it (the last answer, a count of lines).
+- Live sending its lines (OpenVibe.Live), spoken translation (later).

@@ -101,6 +101,7 @@ test('a late ready result during drain cannot create a runner', async () => {
         if (specifier === './runtime') return { createWorkerRuntime: () => runtime };
         if (specifier === './restream/output-runner') return { OutputRunner: class { constructor() { created++; } async start() {} } };
         if (specifier === './restream/shape-encodes') return require('../workers/restream/shape-encodes');
+        if (specifier === './restream/captions-feed') return require('../workers/restream/captions-feed');
         if (specifier === 'path') return path;
         throw new Error('unexpected module: ' + specifier);
     };
@@ -202,6 +203,7 @@ for (const confirmed of [true, false]) {
             if (name === './runtime') return { createWorkerRuntime: (config) => { hooks = config.hooks; return runtime; } };
             if (name === './restream/output-runner') return { OutputRunner };
             if (name === './restream/shape-encodes') return require('../workers/restream/shape-encodes');
+            if (name === './restream/captions-feed') return require('../workers/restream/captions-feed');
             if (name === 'path') return path;
             throw new Error('unexpected module: ' + name);
         };
