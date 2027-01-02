@@ -18,6 +18,7 @@ function createAlwaysOn({ db, clock }) {
         recordings: db.prepare(`${ELIGIBLE} ORDER BY s.live_at DESC LIMIT 100`),
         one: db.prepare(`${ELIGIBLE} AND r.id = ?`),
         open: db.prepare(`SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live')`),
+        on: db.prepare(`SELECT definition_id, plan FROM always_on_plans WHERE (plan::jsonb ->> 'on') = 'true' ORDER BY updated_at LIMIT 500`),
     };
     return {
         async get(definitionId) {
@@ -40,7 +41,9 @@ function createAlwaysOn({ db, clock }) {
             }
             return out;
         },
-        /** Streams open on this server right now: while they fill the room, reruns wait (real streams first). */
+        /** The plans switched on, the oldest first: what the ingest worker may play (workers/rerun-sessions.js). */
+        plansOn: async () => (await q.on.all()).map((r) => ({ definition_id: r.definition_id, plan: JSON.parse(r.plan) })),
+        /** Streams open on this server right now, reruns too: while they fill the room, reruns wait (real streams first). */
         openSessions: async () => Number((await q.open.get()).n) || 0,
     };
 }

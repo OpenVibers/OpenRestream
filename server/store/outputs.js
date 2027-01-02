@@ -425,14 +425,18 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
     /** Coordinator: every live session gets an output per enabled, auto-start, usable destination. */
     async function ensureAutoOutputs() {
         // A record-only stream (record_to set) never goes out: its destinations wait until it is a normal stream again.
-        const rows = await db.prepare(`SELECT s.id AS session_id, d.id AS destination_id FROM ingest_sessions s
+        // A rerun (media_info.source 'rerun') goes only where the platform's catalogue entry allows reruns.
+        const rows = await db.prepare(`SELECT s.id AS session_id, d.id AS destination_id, d.platform, d.server_url,
+                COALESCE(NULLIF(s.media_info, '')::jsonb ->> 'source', '') = 'rerun' AS rerun FROM ingest_sessions s
             JOIN destinations d ON d.definition_id = s.definition_id
             JOIN stream_definitions sd ON sd.id = s.definition_id
             LEFT JOIN outputs o ON o.session_id = s.id AND o.destination_id = d.id
             WHERE s.state = 'live' AND sd.record_to IS NULL AND d.enabled = 1 AND d.auto_start = 1 AND d.hold_reason IS NULL
               AND d.stream_key_enc IS NOT NULL AND (d.cooldown_until IS NULL OR d.cooldown_until <= ?) AND o.id IS NULL`).all(now());
-        for (const r of rows) await q.insertOut.run(newId('output', now()), r.session_id, r.destination_id, now(), now());
-        return rows.length;
+        const { rerunsOf } = require('../catalogue'); // here: the catalogue reads this file's list of platforms
+        const going = rows.filter((r) => !r.rerun || rerunsOf(r).allowed);
+        for (const r of going) await q.insertOut.run(newId('output', now()), r.session_id, r.destination_id, now(), now());
+        return going.length;
     }
 
     /**
@@ -623,6 +627,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                             output_id: o.id,
                             session_id: o.session_id,
                             stream_id: session.definition_id,
+                            rerun: Boolean(session.rerun),
                             destination: { id: dest.id, platform: dest.platform, name: dest.name },
                             state: change.state,
                             error: change.state === 'failed' ? after.last_error : null,

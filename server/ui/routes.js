@@ -287,7 +287,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
                 streams: await one("SELECT count(*) AS n FROM stream_definitions WHERE state <> 'archived'"),
                 destinations: await one('SELECT count(*) AS n FROM destinations'),
                 sessions: await one('SELECT count(*) AS n FROM ingest_sessions'),
-                live: await one("SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live')"),
+                live: await one("SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live') AND COALESCE(NULLIF(media_info, '')::jsonb ->> 'source', '') <> 'rerun'"),
             };
             figuresCache = { at: Date.now(), value };
             return value;
@@ -449,7 +449,8 @@ ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p
     async function streamTable(list) {
         return kit.list(await Promise.all(list.map(async d => {
             const open = (await store.sessions.openFor(d.id))[0];
-            return kit.row({ href: '/streams/' + d.id, mark: kit.icon('live'), title: d.title, sub: open ? 'Live now' : 'Ready for your next broadcast', meta: d.state, badge: open ? kit.badge(open.state, 'live') : '' });
+            const sub = open ? (open.rerun ? 'A rerun plays now' : 'Live now') : 'Ready for your next broadcast';
+            return kit.row({ href: '/streams/' + d.id, mark: kit.icon('live'), title: d.title, sub, meta: d.state, badge: open ? kit.badge(open.rerun ? 'rerun' : open.state, open.rerun ? '' : 'live') : '' });
         })));
     }
 

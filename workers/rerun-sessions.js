@@ -1,0 +1,124 @@
+'use strict';
+/**
+ * Always on, the sessions (OPENRE_ALWAYS_ON, off by default): the RTMP ingest worker starts a rerun session for each stream
+ * whose plan says a rerun plays now (server/always-on.js decide), and ends it when that is no longer so. The player is
+ * workers/rerun.js; its relay is what the session's readers get at /live/<session id>.flv, as for a live stream.
+ *
+ * A rerun session is a session like any other, with media_info.source 'rerun': every answer and event says `rerun: true`,
+ * it is never recorded or posted as live, and its outputs go only to the places whose catalogue entry allows reruns.
+ * Real streams first:
+ * - the streamer goes live (any protocol): store.sessions.admit ends the rerun in the same transaction; here yieldTo()
+ *   stops our player before that, and a rerun whose session ended elsewhere is let go at the next beat (2 s);
+ * - the server is full (OPENRE_ALWAYS_ON_ROOM open sessions, reruns too): no rerun starts, and the newest rerun ends
+ *   while there are more than that;
+ * - outside the plan's hours, the plan switched off, or nothing left that may play: it ends (the last: that stream rests
+ *   10 minutes before it is tried again);
+ * - the worker drains: its reruns end at once (the newest generation starts them again).
+ */
+const alwaysOn = require('../server/always-on');
+const { createRerunPlayer } = require('./rerun');
+
+const OPEN = ['starting', 'live'];
+const REST_MS = 10 * 60 * 1000;
+
+function createRerunSessions({ rt, runtime, media, rawUrlOf, log = console, createPlayer = createRerunPlayer, spawnImpl }) {
+    const { store, config, clock } = rt;
+    const running = new Map(); // session id → { definitionId, player }
+    const resting = new Map(); // stream id → until when it is not tried again
+    let ticking = null;
+    const actor = () => `worker:${runtime.me ? runtime.me.id : 'unknown'}`;
+
+    /** What the plan says now for the stream, with `busy` the other open sessions on the server. */
+    async function verdict(definitionId, plan, busy) {
+        const d = await store.definitions.get(definitionId);
+        if (!d || d.state === 'archived' || d.record_to) return { d, v: { plays: false, why: 'gone' }, reason: 'rerun_off', recordings: [] };
+        const [destinations, open, recordings] = await Promise.all([
+            store.outputs.destinations(d.id), store.sessions.openFor(d.id), store.alwaysOn.eligible(d.id, plan.recordings || []),
+        ]);
+        const live = open.filter((s) => !s.rerun);
+        const now = clock.now();
+        const v = alwaysOn.decide({ plan, definition: d, recordings, places: alwaysOn.places(d, destinations), open: live, busy, room: config.alwaysOn.room, now });
+        const reason = !plan.on ? 'rerun_off' : live.length ? 'streamer_live' : !alwaysOn.inHours(plan, now) ? 'rerun_hours' : busy >= config.alwaysOn.room ? 'rerun_room' : 'rerun_over';
+        return { d, v, reason, recordings };
+    }
+
+    /** The session ends (its outputs with it) and its player stops; a session that is not open any more stays as it is. */
+    async function end(sessionId, reason) {
+        const r = running.get(sessionId);
+        running.delete(sessionId);
+        // Nothing (more) may play: that stream is not tried again for a while, so no session is opened every beat.
+        if (r && reason === 'rerun_over') resting.set(r.definitionId, clock.now() + REST_MS);
+        if (r && r.player) r.player.stop();
+        const f = await store.sessions.finish(sessionId, { reason, actor: actor() });
+        if (f.ok) log.log(`[rerun] session ${sessionId} ended (${reason})`);
+        return Boolean(r);
+    }
+
+    async function start(d, plan, recordings) {
+        const a = await store.sessions.admit({ definition: d, key: null, protocol: 'rtmp', worker: runtime.me, source: 'rerun' });
+        if (a.error) return false; // somebody is live, or another generation plays it
+        const id = a.session.id;
+        const r = { definitionId: d.id, player: null };
+        running.set(id, r);
+        r.player = createPlayer({
+            sessionId: id, rawUrl: rawUrlOf(id), recordings, timeZone: plan.time_zone, media, config, log, ...(spawnImpl ? { spawnImpl } : {}),
+            onEnd: (why) => {
+                if (running.get(id) !== r) return;
+                log.log(`[rerun] ${id}: ${why}`);
+                end(id, 'rerun_over').catch((err) => log.error(`[rerun] end ${id}: ${err.message}`));
+            },
+        });
+        let p;
+        try { p = await r.player.start(); } catch (err) { p = { why: `Media could not be asked: ${err.message}` }; }
+        if (running.get(id) !== r) return false; // the streamer went live meanwhile
+        if (!p.playing) { await end(id, 'rerun_over'); log.log(`[rerun] ${id}: ${p.why}`); return false; }
+        const t = await store.sessions.transition(id, 'live', { reason: 'rerun_playing', actor: actor() });
+        if (!t.ok) { await end(id, 'rerun_over'); return false; }
+        log.log(`[rerun] session ${id} plays for ${d.id}`);
+        return true;
+    }
+
+    async function pass() {
+        let busy = await store.alwaysOn.openSessions();
+        // The ones that play, the newest first (it gives its room up first): still wanted?
+        for (const [id, r] of [...running].reverse()) {
+            const s = await store.sessions.get(id);
+            if (!s || !OPEN.includes(s.state)) { running.delete(id); r.player.stop(); continue; } // ended elsewhere (the streamer is live)
+            const plan = (await store.alwaysOn.get(r.definitionId)) || alwaysOn.OFF;
+            const { v, reason } = await verdict(r.definitionId, plan, busy - 1);
+            if (!v.plays) { await end(id, reason); busy--; }
+        }
+        if (runtime.draining || !runtime.me || runtime.me.state !== 'ready' || !media.configured) return;
+        const playing = new Set([...running.values()].map((r) => r.definitionId));
+        for (const { definition_id: id, plan } of await store.alwaysOn.plansOn()) {
+            if (busy >= config.alwaysOn.room) return;
+            if (playing.has(id) || (resting.get(id) || 0) > clock.now()) continue;
+            const { d, v, recordings } = await verdict(id, plan, busy);
+            if (v.plays && await start(d, plan, recordings)) busy++;
+        }
+    }
+
+    return {
+        /** Every beat: end what may no longer play, start what may. One pass at a time. */
+        tick() {
+            if (!config.alwaysOn.enabled) return Promise.resolve();
+            if (!ticking) ticking = pass().catch((err) => log.error(`[rerun] pass failed: ${err.stack || err}`)).finally(() => { ticking = null; });
+            return ticking;
+        },
+        /** The streamer of `definitionId` is going live here: our rerun of it stops now. */
+        async yieldTo(definitionId) {
+            for (const [id, r] of [...running]) if (r.definitionId === definitionId) await end(id, 'streamer_live');
+        },
+        has: (sessionId) => running.has(sessionId),
+        end,
+        /** The relay readers of a rerun session subscribe to, or null. */
+        relay: (sessionId) => (running.has(sessionId) && running.get(sessionId).player ? running.get(sessionId).player.relay : null),
+        /** The worker drains: its reruns end now, so they start again on the newest generation. */
+        async endAll(reason) { for (const id of [...running.keys()]) await end(id, reason); },
+        /** The worker goes (its sessions are failed already, or ended): the players stop, nothing is written. */
+        close() { for (const r of running.values()) if (r.player) r.player.stop(); running.clear(); },
+        sessions: () => [...running.keys()],
+    };
+}
+
+module.exports = { createRerunSessions };

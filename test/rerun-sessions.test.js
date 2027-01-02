@@ -1,0 +1,240 @@
+'use strict';
+// Always on, the sessions (workers/rerun-sessions.js): the ingest worker opens a rerun session for a stream whose plan
+// says a rerun plays now and ends it when that is no longer so. A rerun says rerun: true in every event and answer, is
+// never recorded, goes only to the places whose catalogue entry allows reruns, gives its room up first, stops at the
+// end of the plan's hours (over midnight, in the plan's time zone), and the streamer going live takes over at once.
+// Fake players and a fake Media, except in the last test (a real RTMP publish with ffmpeg); nothing reaches a platform.
+const assert = require('assert');
+const { EventEmitter } = require('events');
+const { createRerunSessions } = require('../workers/rerun-sessions');
+const { createRerunPlayer } = require('../workers/rerun');
+const { runtime, bootApi, request, userToken, manualClock, suite, silent, outboxEnvelopes, hasFfmpeg, freePort, waitFor, publish, OWNER, OTHER } = require('./helpers');
+
+const t = suite('rerun-sessions');
+// Monday 4 January 2027, 23:30 in Berlin (22:30 UTC).
+const MONDAY_NIGHT = Date.parse('2027-01-04T22:30:00Z');
+const PLAN = { on: true, recordings: ['rec_best', 'rec_old'], hours: [{ days: [1], from: '22:00', to: '06:00' }], time_zone: 'Europe/Berlin' };
+
+async function past(rt, definitionId, { liveAt, id, vod }) {
+    const sid = `ses_${Math.random().toString(36).slice(2, 12)}`;
+    await rt.db.prepare(`INSERT INTO ingest_sessions (id, definition_id, protocol, state, created_at, live_at, ended_at, updated_at)
+        VALUES (?, ?, 'rtmp', 'ended', ?, ?, ?, ?)`).run(sid, definitionId, liveAt, liveAt, liveAt + 3600000, liveAt);
+    await rt.db.prepare(`INSERT INTO recordings (id, session_id, mode, state, media_app, media_vod_id, created_at, updated_at)
+        VALUES (?, ?, 'vod', 'finalized', 'live', ?, ?, ?)`).run(id, sid, vod, liveAt, liveAt);
+}
+
+async function setup({ env = {}, clock = manualClock(MONDAY_NIGHT), plan = PLAN } = {}) {
+    const rt = await runtime({ clock, env: { OPENRE_ALWAYS_ON: 'on', OPENRE_ALWAYS_ON_ROOM: '2', ...env } });
+    const { definition: d, key } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true });
+    for (const [platform, server_url] of [['youtube', 'rtmp://a.rtmp.youtube.com/live2'], ['twitch', 'rtmps://live.twitch.tv/app']]) {
+        await rt.store.outputs.createDestination(d.id, { platform, name: '', server_url, stream_key: `fake_${platform}_1234`, enabled: true, auto_start: true });
+    }
+    await past(rt, d.id, { liveAt: Date.parse('2026-12-20T19:00:00Z'), id: 'rec_best', vod: '902' });
+    await past(rt, d.id, { liveAt: Date.parse('2026-12-12T19:00:00Z'), id: 'rec_old', vod: '901' });
+    await rt.store.alwaysOn.put(d.id, plan);
+    const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
+    await rt.store.workers.ready(w.id);
+    const fakeRuntime = { me: await rt.store.workers.get(w.id), draining: false };
+    return { rt, clock, d, key, fakeRuntime };
+}
+
+/** Players that play at once and say so; each remembers whether it was stopped. */
+function fakePlayers() {
+    const made = [];
+    const createPlayer = (o) => {
+        const p = { o, stopped: false, relay: { subscribe() {} }, start: async () => ({ playing: o.recordings[0].id }), stop() { p.stopped = true; } };
+        made.push(p);
+        return p;
+    };
+    return { made, createPlayer };
+}
+
+function reruns(s, extra = {}) {
+    return createRerunSessions({ rt: s.rt, runtime: s.fakeRuntime, media: { configured: true }, log: silent, rawUrlOf: (id) => `http://127.0.0.1:1/raw/live/${id}.flv`, ...extra });
+}
+
+const open = async (rt, id) => (await rt.store.sessions.openFor(id))[0] || null;
+
+t('off by default: no rerun session starts', async () => {
+    const s = await setup({ env: { OPENRE_ALWAYS_ON: '' } });
+    const f = fakePlayers();
+    await reruns(s, { createPlayer: f.createPlayer }).tick();
+    assert.strictEqual(f.made.length, 0);
+    assert.strictEqual(await open(s.rt, s.d.id), null);
+});
+
+t('a rerun plays: rerun: true in its events and answers, only where reruns are allowed, never recorded', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    await r.tick();
+    const ses = await open(s.rt, s.d.id);
+    assert.ok(ses && ses.state === 'live' && ses.rerun === true, 'a live session that is a rerun');
+    assert.deepStrictEqual(f.made[0].o.recordings.map((x) => x.id), ['rec_best', 'rec_old'], 'the plan\'s recordings in its order');
+    assert.strictEqual(f.made[0].o.timeZone, 'Europe/Berlin');
+    await r.tick();
+    assert.strictEqual(f.made.length, 1, 'one rerun a stream');
+
+    const started = (await outboxEnvelopes(s.rt.db)).find((e) => e.event_type === 'openre.session.started');
+    assert.strictEqual(started.payload.rerun, true, 'Live is told it is a rerun');
+    assert.strictEqual(started.payload.playback.flv.internal_url, `http://127.0.0.1:19361/live/${ses.id}.flv`);
+
+    assert.strictEqual(await s.rt.store.outputs.ensureAutoOutputs(), 1);
+    const outs = await s.rt.store.outputs.outputsOfSession(ses.id);
+    const youtube = (await s.rt.store.outputs.destinations(s.d.id)).find((x) => x.platform === 'youtube');
+    assert.deepStrictEqual(outs.map((o) => o.destination_id), [youtube.id], 'YouTube takes reruns; Twitch\'s rules say nothing, so not there');
+
+    s.clock.advance(60 * 1000);
+    assert.strictEqual(await s.rt.store.recordings.ensureRequests(), 0, 'a rerun is never recorded again');
+
+    const api = await bootApi({ dir: s.rt.dir, clock: s.clock, env: { OPENRE_ALWAYS_ON: 'on', OPENRE_ALWAYS_ON_ROOM: '2' } });
+    try {
+        const token = userToken({ subjectId: OWNER });
+        const view = (await request(api.base, 'GET', `/api/v1/streams/${s.d.id}/always-on`, { token })).body;
+        assert.deepStrictEqual(view.playing, { session_id: ses.id, state: 'live', rerun: true });
+        assert.strictEqual(view.now.plays, true, `the rerun is not the streamer being live: ${view.now.why}`);
+        assert.strictEqual((await request(api.base, 'GET', `/api/v1/sessions/${ses.id}`, { token })).body.session.rerun, true);
+    } finally { await api.close(); }
+});
+
+t('hours over midnight in the plan\'s time zone: it plays on past midnight and ends at 06:00 Berlin', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    await r.tick();
+    const id = (await open(s.rt, s.d.id)).id;
+    s.clock.t = Date.parse('2027-01-05T04:59:00Z'); // Tuesday 05:59 in Berlin: still Monday night's window
+    await r.tick();
+    assert.strictEqual((await s.rt.store.sessions.get(id)).state, 'live');
+    s.clock.t = Date.parse('2027-01-05T05:00:00Z'); // 06:00 in Berlin
+    await r.tick();
+    const ended = await s.rt.store.sessions.get(id);
+    assert.strictEqual(ended.state, 'ended');
+    assert.strictEqual(ended.end_reason, 'rerun_hours');
+    assert.strictEqual(f.made[0].stopped, true);
+    const end = (await outboxEnvelopes(s.rt.db)).find((e) => e.event_type === 'openre.session.ended');
+    assert.strictEqual(end.payload.rerun, true);
+    await r.tick();
+    assert.strictEqual(f.made.length, 1, 'none again outside the hours');
+});
+
+t('room: reruns wait while the server is full, and the one that plays gives its room up first', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    const { definition: other, key } = await s.rt.store.definitions.create({ owner_subject: OTHER, title: 'Other' });
+    const { definition: third, key: key3 } = await s.rt.store.definitions.create({ owner_subject: OTHER, title: 'Third' });
+    const real = async (def, k) => {
+        const a = await s.rt.store.sessions.admit({ definition: def, key: k, protocol: 'rtmp', worker: s.fakeRuntime.me });
+        await s.rt.store.sessions.transition(a.session.id, 'live', { reason: 'media_flowing' });
+        return a.session.id;
+    };
+    const one = await real(other, key);
+    const two = await real(third, key3);
+    await r.tick();
+    assert.strictEqual(f.made.length, 0, 'two real streams fill a room of 2');
+    await s.rt.store.sessions.finish(two, { reason: 'publisher_disconnected' });
+    await r.tick();
+    const id = (await open(s.rt, s.d.id)).id;
+    assert.strictEqual(f.made.length, 1, 'room again: it plays');
+    await real(third, key3); // a real stream comes: three open in a room of two
+    await r.tick();
+    assert.strictEqual((await s.rt.store.sessions.get(id)).end_reason, 'rerun_room');
+    assert.strictEqual(f.made[0].stopped, true);
+    assert.strictEqual((await s.rt.store.sessions.get(one)).state, 'live', 'the real streams go on');
+});
+
+t('a recording that disappears is skipped; when none may play the session ends and the stream rests', async () => {
+    const s = await setup();
+    const vods = { 902: { visibility: 'public', status: 'ready' }, 901: { visibility: 'public', status: 'ready' } };
+    const gone = Object.assign(new Error('not found'), { status: 404 });
+    const media = {
+        configured: true,
+        forApp() { return this; },
+        getVod: async (id) => { if (!vods[id]) throw gone; return vods[id]; },
+        signedUrl: async (id) => ({ url: `https://media.test/${id}.mp4` }),
+    };
+    const procs = [];
+    const spawnImpl = (cmd, args) => {
+        const p = new EventEmitter();
+        p.args = args;
+        p.stdout = new EventEmitter();
+        p.stderr = new EventEmitter();
+        p.kill = () => p.emit('close', null);
+        procs.push(p);
+        return p;
+    };
+    delete vods[902]; // rec_best was deleted in Media since the plan was saved
+    const r = reruns(s, { media, spawnImpl, createPlayer: createRerunPlayer });
+    await r.tick();
+    const id = (await open(s.rt, s.d.id)).id;
+    assert.strictEqual(procs.length, 1);
+    assert.ok(procs[0].args.includes('https://media.test/901.mp4'), 'the deleted one is skipped: rec_old plays');
+    vods[901].visibility = 'private'; // made private while it plays, and then its file is over
+    procs[0].emit('close', 0);
+    await waitFor(async () => (await s.rt.store.sessions.get(id)).state === 'ended', { what: 'the session ends' });
+    assert.strictEqual((await s.rt.store.sessions.get(id)).end_reason, 'rerun_over');
+    assert.strictEqual(procs.length, 1, 'the private one never plays');
+    await r.tick();
+    assert.strictEqual(await open(s.rt, s.d.id), null, 'no new session every beat: the stream rests');
+});
+
+t('the streamer goes live on another worker: admission ends the rerun there, and its player lets go at the next beat', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    await r.tick();
+    const rerunId = (await open(s.rt, s.d.id)).id;
+    const w = await s.rt.store.workers.register({ kind: 'webrtc', endpoints: {} });
+    await s.rt.store.workers.ready(w.id);
+    const a = await s.rt.store.sessions.admit({ definition: s.d, key: s.key, protocol: 'webrtc', worker: await s.rt.store.workers.get(w.id) });
+    assert.ok(a.session, `the streamer is admitted (${a.error})`);
+    const ended = await s.rt.store.sessions.get(rerunId);
+    assert.strictEqual(ended.state, 'ended');
+    assert.strictEqual(ended.end_reason, 'streamer_live');
+    const again = await s.rt.store.sessions.admit({ definition: s.d, key: s.key, protocol: 'rtmp', worker: s.fakeRuntime.me });
+    assert.strictEqual(again.error, 'duplicate_publisher', 'a real stream is never ended for another');
+    await r.tick();
+    assert.strictEqual(f.made[0].stopped, true);
+    assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
+});
+
+t('take-over by a real RTMP stream: the rerun ends within 5 s and the live stream goes to the same places and more', async () => {
+    if (!hasFfmpeg()) return console.log('  (skipped: no ffmpeg on PATH)');
+    const { createRtmpIngest } = require('../workers/rtmp-ingest');
+    const rtmpPort = await freePort();
+    const min = 20000 + Math.floor(Math.random() * 20000);
+    const t0 = Date.now();
+    const s = await setup({ clock: { now: () => MONDAY_NIGHT + Date.now() - t0 }, env: {
+        OPENRE_RTMP_PORT: String(rtmpPort), OPENRE_RTMP_BIND: '127.0.0.1', OPENRE_WORKER_HEARTBEAT_MS: '250',
+        OPENRE_RTMP_INTERNAL_PORT_MIN: String(min), OPENRE_RTMP_INTERNAL_PORT_MAX: String(min + 20),
+    } });
+    const f = fakePlayers();
+    const ingest = createRtmpIngest({ rt: s.rt, log: silent, exit: () => {}, createPlayer: f.createPlayer, media: { configured: true } });
+    let pub = null;
+    try {
+        await ingest.start();
+        const rerun = await waitFor(async () => { const o = await open(s.rt, s.d.id); return o && o.rerun && o.state === 'live' ? o : null; }, { what: 'a rerun plays', timeoutMs: 5000 });
+        await s.rt.store.outputs.ensureAutoOutputs();
+        const before = (await s.rt.store.outputs.outputsOfSession(rerun.id)).map((o) => o.destination_id);
+        pub = publish(`rtmp://127.0.0.1:${rtmpPort}/live/${s.key.key}`, { seconds: 20 });
+        const at = Date.now();
+        await waitFor(async () => (await s.rt.store.sessions.get(rerun.id)).state === 'ended', { what: 'the rerun ends', timeoutMs: 5000 });
+        assert.ok(Date.now() - at < 5000, `ended in ${Date.now() - at} ms`);
+        assert.strictEqual((await s.rt.store.sessions.get(rerun.id)).end_reason, 'streamer_live');
+        assert.strictEqual(f.made[0].stopped, true, 'the recording stops');
+        const live = await waitFor(async () => { const o = await open(s.rt, s.d.id); return o && o.state === 'live' ? o : null; }, { what: 'the streamer is live', timeoutMs: 10000 });
+        assert.strictEqual(live.rerun, false);
+        await s.rt.store.outputs.ensureAutoOutputs();
+        const after = (await s.rt.store.outputs.outputsOfSession(live.id)).map((o) => o.destination_id);
+        assert.ok(before.every((x) => after.includes(x)) && after.length === 2, 'the live stream is on the rerun\'s places and on Twitch too');
+        await new Promise((ok) => setTimeout(ok, 600)); // two beats
+        assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
+    } finally {
+        if (pub) pub.kill('SIGKILL');
+        await ingest.close();
+        ingest.runtime.stop();
+    }
+});
+
+t.run();

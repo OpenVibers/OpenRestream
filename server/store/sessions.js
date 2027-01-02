@@ -55,7 +55,8 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
     function shape(s) {
         if (!s) return null;
         const media_info = parseJson(s.media_info, null);
-        return { ...s, media_info, viewers: (media_info && Number(media_info.viewers)) || 0, thumbnail_url: (media_info && media_info.thumbnail_url) || null };
+        // Always on (workers/rerun-sessions.js): a rerun's session says so in every answer and event, never taken for live.
+        return { ...s, media_info, rerun: Boolean(media_info && media_info.source === 'rerun'), viewers: (media_info && Number(media_info.viewers)) || 0, thumbnail_url: (media_info && media_info.thumbnail_url) || null };
     }
 
     async function get(id) {
@@ -84,6 +85,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
             owner: { type: 'user', id: definition.owner_subject },
             protocol: session.protocol,
             state: session.state,
+            rerun: Boolean(session.rerun),
             started_at: iso(session.live_at),
             worker: worker ? { id: worker.id, kind: worker.kind, generation: worker.generation } : null,
             external_refs: definition.external_refs,
@@ -112,6 +114,9 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         return await db.tx(async () => {
             for (const open of await q.openForDefinition.all(definition.id)) {
                 const leaseOk = open.lease_expires_at && open.lease_expires_at > now();
+                // The streamer goes live on any protocol while a rerun plays: the rerun ends now, in this transaction, and
+                // its outputs stop; the worker that plays it lets it go at its next beat (workers/rerun-sessions.js).
+                if (leaseOk && source !== 'rerun' && shape(open).rerun) { await endIn(open, { reason: 'streamer_live', actor: `worker:${worker.id}` }); continue; }
                 if (leaseOk) return { error: 'duplicate_publisher', existing: open.id };
                 await applyTransition(open, 'failed', { reason: 'lease_expired', actor: `worker:${worker.id}` });
             }
@@ -179,15 +184,20 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
     /** ending → ended in one call (the common clean stop). */
     async function finish(id, { reason, actor } = {}) {
         return await db.tx(async () => {
-            let current = await q.get.get(id);
+            const current = await q.get.get(id);
             if (!current) return { ok: false, code: 'not_found' };
-            if (current.state === 'starting' || current.state === 'live') {
-                const r = await applyTransition(current, 'ending', { reason, actor });
-                if (!r.ok) return r;
-                current = await q.get.get(id);
-            }
-            return await applyTransition(current, 'ended', { reason, actor });
+            return await endIn(current, { reason, actor });
         });
+    }
+
+    // Inside a transaction: ending → ended.
+    async function endIn(current, { reason, actor }) {
+        if (current.state === 'starting' || current.state === 'live') {
+            const r = await applyTransition(current, 'ending', { reason, actor });
+            if (!r.ok) return r;
+            current = await q.get.get(current.id);
+        }
+        return await applyTransition(current, 'ended', { reason, actor });
     }
 
     async function requestEnd(id, by) {
