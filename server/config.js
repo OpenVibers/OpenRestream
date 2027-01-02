@@ -119,6 +119,25 @@ function load(env = process.env) {
             minuteMs: 60000,
         },
 
+        // ── The RTMP door for Live's keys (server/rtmp-door.js, workers/rtmp-door.js, docs/rtmp-door.md) ──
+        // Off by default. On: a publish on app `live` with a key OpenRestream does not know is asked of Live, and the
+        // worker passes the stream on to Live's RTMP server on this machine, holding OBS while Live restarts.
+        rtmpDoor: {
+            enabled: bool(env.OPENRE_RTMP_DOOR, false),
+            liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
+            askTimeoutMs: 2000,
+            cacheMs: 60000,
+            staleMs: 600000,
+            maxCached: 10000,
+            retryMs: 500,
+            // OBS's own default is a key frame every 250 frames (8.3 s at 30 fps): 12 s keeps one. 20 streams at 6 Mb/s
+            // keep about 125 MB (test/rtmp-door.test.js measures it); 16 MB a stream is the most, 320 MB for 20.
+            bufferMs: 12000,
+            bufferBytes: 16 * 1024 * 1024,
+            noPictureMs: 15000, // no key frame by then: refused in words (no picture), not held in silence
+            tellMs: 60000, // a refusal is told to Live once a minute a stream and reason (OBS reconnects by itself)
+        },
+
         // ── Ingest (JSMPEG) ─────────────────────────────────────
         jsmpeg: {
             // Public port for both the MPEG-TS HTTP POST from the broadcaster's ffmpeg and the

@@ -98,7 +98,17 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, 
     // Account export and deletion (server/account-data.js): OpenVibe.Events delivers Network's requests here, signed.
     app.use(require('./account-data').createAccountDataRoute({ rt, secrets: config.events.secrets, send: require('./account-data').networkSender(config, fetchImpl), livePostDrivers, log }));
 
-    app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'openre-api', version: pkg.version, release: config.release }));
+    // The RTMP door for Live's keys (server/api/rtmp-door.js): Live ends a stream there; health and metrics count them (no keys).
+    const door = config.rtmpDoor.enabled ? require('./api/rtmp-door').createRtmpDoorRoutes({ rt, auth, log }) : null;
+    if (door) {
+        app.use(door.router);
+        metrics.registry.gauge({ name: 'openre_rtmp_door_streams', help: 'Streams in through the RTMP door for Live\'s keys', collect: async () => [{ value: await door.streams() }] });
+    }
+    app.get('/api/health', async (_req, res) => {
+        const body = { status: 'ok', service: 'openre-api', version: pkg.version, release: config.release };
+        if (door) body.rtmp_door = { on: true, streams: await door.streams().catch(() => null) };
+        res.json(body);
+    });
     // GET /release.json (ADR-016, D43): which release this API runs, its contracts and packages.
     // A release directory (/opt/openre.stream/releases/<sha>) is named by its commit and has no .git of its own.
     const releaseRoot = require('path').join(__dirname, '..');

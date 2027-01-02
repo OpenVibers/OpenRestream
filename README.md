@@ -288,6 +288,18 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   redirect, a JSMPEG feed held and back, held for the stream's own time, ended without a hold or when the streamer chose
   none), `test/live-feed-hold.test.js` (the FLV card in the streamer's colours, no card when they chose no hold).
 
+## The RTMP door for Live's keys
+
+OBS keeps running while Live is updated (step 6, first half; `OPENRE_RTMP_DOOR=on`, off by default). A publish on app
+`live` with a key OpenRestream does not know is asked of Live (`POST <OV_LIVE_INTERNAL_URL>/internal/openre/rtmp-key`,
+answers cached 60 s by a hash of the key and address, Live away: the last yes counts for 10 minutes; the key is never
+logged or stored). The ingest worker then holds OBS's connection and pushes the stream as it is to Live's RTMP server
+on this machine (`workers/rtmp-door.js`); when Live restarts, OBS stays connected and the push starts again with the
+headers and a key frame, timestamps going on. HEVC and AV1 from OBS (enhanced RTMP) go on where Live's answer says its
+server takes them; other video (VP9 too) is refused, and Live is told in words for the streamer. Live ends a stream with `POST /internal/rtmp-door/:stream_ref/end`;
+`/api/health` (`rtmp_door`) and `/metrics` (`openre_rtmp_door_streams`) count them. The contract with Live, and the
+order of the cutover, is [docs/rtmp-door.md](docs/rtmp-door.md).
+
 ## Live integration
 
 Live's side is in OpenVibe.Live (`server/openre/`). It is applied in Live (`f0ca18b`) and deployed in production, switched off: `OPENRE_URL` is not set in Live's env. **Switch off (the default) changes nothing**: with `OPENRE_URL` unset, or a slot on `'live'`, every changed code path returns what it returned before (`test/openre-switch.test.js` in the patch). The only observable difference is additive: owner responses built from `managed_streams` rows carry the two new columns (`ingest_authority: 'live'`, `openre_stream_id: null`). It adds:
