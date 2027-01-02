@@ -6,7 +6,7 @@
  * places whose catalogue entry allows them (catalogue.rerunsOf); on the others they are off, with the reason.
  * A rerun plays only while nobody is live on the stream and the server has room: real streams first.
  */
-const { rerunsOf } = require('./catalogue');
+const { rerunsOf, entryOfDestination } = require('./catalogue');
 const { StoreError } = require('./store/definitions');
 
 const MAX_RECORDINGS = 50;
@@ -84,6 +84,58 @@ function places(definition, destinations) {
     return out;
 }
 
+// What Media would say of a recording whose sound was muted or struck (its answer, or its meta). Media says none of
+// these today; any of them, once it does, keeps the recording from playing.
+const MUTED = ['audio_muted', 'sound_muted', 'muted', 'struck', 'strike'];
+// Where Media keeps a recording (its storage_provider) that a rerun may read: its own disk, or the R2 cache. Backblaze
+// (b2) is cold storage with a daily limit on reads, so a recording kept only there is never offered or played; nor is
+// one whose answer does not say where it is kept.
+const READABLE = ['local', 'r2'];
+
+/** Why Media's answer for a recording keeps it from playing, in plain words; null when it may play. */
+function notPlayable(vod) {
+    if (!vod) return 'Media no longer has it.';
+    if (vod.visibility !== 'public') return 'It is not public.';
+    if (vod.status !== 'ready' || vod.is_recording) return 'It is not ready.';
+    if (vod.clips_only) return 'Only clips of it are kept.';
+    if (vod.audio_only) return 'It has no picture.';
+    if (MUTED.some((k) => vod[k] || (vod.meta && vod.meta[k]))) return 'Its sound was muted or struck.';
+    if (vod.storage_provider === 'b2') return 'It is kept only in cold storage (Backblaze), which reruns never read.';
+    if (!READABLE.includes(vod.storage_provider)) return 'Media does not say where it is kept, so it is not read for reruns.';
+    return null;
+}
+
+/** A recording as it was streamed (its session's media_info): what decides whether it can be passed on as it is. */
+function shapeOf(info) {
+    const i = info || {};
+    const n = (v) => (Number(v) > 0 ? Number(v) : null);
+    return { video_codec: i.video_codec || null, audio_codec: i.audio_codec || null, width: n(i.width), height: n(i.height), fps: n(i.fps), bitrate_kbps: n(i.bitrate_kbps) };
+}
+
+/** The catalogue limits of the places a rerun of this stream goes to (OpenVibe.Live has none of its own). */
+function rerunLimits(destinations) {
+    return destinations.filter((d) => d.enabled && rerunsOf(d).allowed).map((d) => (entryOfDestination(d) || {}).limits || null);
+}
+
+/**
+ * Whether a recording of `shape` may be copied, never encoded, to places with these `limits`: H.264 and AAC, and its
+ * size, frame rate and bitrate within every place's. Anything not known (an older session, a WebRTC one) is encoded.
+ */
+function copies(shape, limits) {
+    const s = shape || {};
+    if (String(s.video_codec).toLowerCase() !== 'h264' || String(s.audio_codec).toLowerCase() !== 'aac' || !s.width || !s.height) return false;
+    return limits.every((l) => {
+        if (!l) return true;
+        if (Array.isArray(l.codecs) && !(l.codecs.includes('h264') && l.codecs.includes('aac'))) return false;
+        const m = /^(\d+)x(\d+)$/.exec(String(l.resolution || ''));
+        // Long side against long side: a portrait recording fits a place that says 1920x1080 as 1080x1920.
+        if (m && (Math.max(s.width, s.height) > Math.max(+m[1], +m[2]) || Math.min(s.width, s.height) > Math.min(+m[1], +m[2]))) return false;
+        if (l.fps && !(s.fps && s.fps <= l.fps + 0.5)) return false;
+        if (l.bitrate_kbps && !(s.bitrate_kbps && s.bitrate_kbps <= l.bitrate_kbps)) return false;
+        return true;
+    });
+}
+
 /**
  * Right now: { plays, why, next }. `open` is this stream's open sessions, `busy` the server's, `room` how many open
  * sessions leave room for reruns.
@@ -103,4 +155,4 @@ function decide({ plan, definition, recordings, places: where, open, busy, room,
     return { plays: true, why: `Up next: “${next.title}” on ${n === 1 ? 'one place' : `${n} places`}.`, next };
 }
 
-module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, recordedDay, label, places, decide };
+module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, recordedDay, label, places, decide, notPlayable, shapeOf, rerunLimits, copies };

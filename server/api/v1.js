@@ -101,7 +101,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function iso(ms) { return ms ? new Date(ms).toISOString() : null; }
 
-function createV1Router({ rt, auth, liveLink = null }) {
+function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
     const { store, config } = rt;
     const destinationViewers = createDestinationViewers({ fetchImpl: rt.fetchImpl || null });
     const router = express.Router();
@@ -419,6 +419,11 @@ function createV1Router({ rt, auth, liveLink = null }) {
 
     // ── Always on: the stream's reruns while nobody is live (off unless OPENRE_ALWAYS_ON) ──
 
+    // The picker asks Media which recordings may be offered (never one kept only in Backblaze), kept a few minutes.
+    let offers = null;
+    const rerunOffers = () => (offers ??= require('../rerun-offers').createRerunOffers({
+        media: require('../media-client').createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) }), clock: rt.clock }));
+
     async function alwaysOnView(d) {
         const a = store.alwaysOn;
         const [plan, recordings, destinations, open, busy] = await Promise.all([
@@ -430,12 +435,16 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const where = alwaysOn.places(d, destinations);
         // A rerun of this stream that plays now is not the streamer being live, and its own room is its to keep.
         const rerun = open.find((s) => s.rerun) || null;
+        const offered = await rerunOffers().of(recordings);
         return {
             stream_id: d.id,
             always_on: { ...p, updated_at: iso(p.updated_at) },
             recordings: recordings.map((r) => ({
                 id: r.id, recorded_at: iso(r.live_at), duration_seconds: r.ended_at ? Math.round((r.ended_at - r.live_at) / 1000) : null,
                 media: { app: r.media_app, vod_id: r.media_vod_id }, title: alwaysOn.label(d.title, r, p.time_zone),
+                // offered: false with the reason (kept only in cold storage, private…); null: Media could not say now.
+                offered: offered.get(r.id).offered, why_not: offered.get(r.id).why, views: offered.get(r.id).views,
+                copied: alwaysOn.copies(r.shape, alwaysOn.rerunLimits(destinations)),
             })),
             places: where,
             now: alwaysOn.decide({ plan: p, definition: d, recordings: chosen, places: where, open: open.filter((s) => !s.rerun), busy: busy - (rerun ? 1 : 0), room: config.alwaysOn.room, now: rt.clock.now() }),

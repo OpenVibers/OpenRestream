@@ -15,10 +15,13 @@ const t = suite('rerun-sessions');
 const MONDAY_NIGHT = Date.parse('2027-01-04T22:30:00Z');
 const PLAN = { on: true, recordings: ['rec_best', 'rec_old'], hours: [{ days: [1], from: '22:00', to: '06:00' }], time_zone: 'Europe/Berlin' };
 
-async function past(rt, definitionId, { liveAt, id, vod }) {
+// As node-media-server saw the streamer's encoder (workers/rtmp-ingest.js refreshMediaInfo): what decides the copy.
+const HD = { video_codec: 'H264', width: 1920, height: 1080, fps: 30, audio_codec: 'AAC', audio_samplerate: 48000, bitrate_kbps: 4500 };
+
+async function past(rt, definitionId, { liveAt, id, vod, info = null }) {
     const sid = `ses_${Math.random().toString(36).slice(2, 12)}`;
-    await rt.db.prepare(`INSERT INTO ingest_sessions (id, definition_id, protocol, state, created_at, live_at, ended_at, updated_at)
-        VALUES (?, ?, 'rtmp', 'ended', ?, ?, ?, ?)`).run(sid, definitionId, liveAt, liveAt, liveAt + 3600000, liveAt);
+    await rt.db.prepare(`INSERT INTO ingest_sessions (id, definition_id, protocol, state, created_at, live_at, ended_at, updated_at, media_info)
+        VALUES (?, ?, 'rtmp', 'ended', ?, ?, ?, ?, ?)`).run(sid, definitionId, liveAt, liveAt, liveAt + 3600000, liveAt, info ? JSON.stringify(info) : null);
     await rt.db.prepare(`INSERT INTO recordings (id, session_id, mode, state, media_app, media_vod_id, created_at, updated_at)
         VALUES (?, ?, 'vod', 'finalized', 'live', ?, ?, ?)`).run(id, sid, vod, liveAt, liveAt);
 }
@@ -29,7 +32,7 @@ async function setup({ env = {}, clock = manualClock(MONDAY_NIGHT), plan = PLAN 
     for (const [platform, server_url] of [['youtube', 'rtmp://a.rtmp.youtube.com/live2'], ['twitch', 'rtmps://live.twitch.tv/app']]) {
         await rt.store.outputs.createDestination(d.id, { platform, name: '', server_url, stream_key: `fake_${platform}_1234`, enabled: true, auto_start: true });
     }
-    await past(rt, d.id, { liveAt: Date.parse('2026-12-20T19:00:00Z'), id: 'rec_best', vod: '902' });
+    await past(rt, d.id, { liveAt: Date.parse('2026-12-20T19:00:00Z'), id: 'rec_best', vod: '902', info: HD });
     await past(rt, d.id, { liveAt: Date.parse('2026-12-12T19:00:00Z'), id: 'rec_old', vod: '901' });
     await rt.store.alwaysOn.put(d.id, plan);
     const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
@@ -97,6 +100,23 @@ t('a rerun plays: rerun: true in its events and answers, only where reruns are a
     } finally { await api.close(); }
 });
 
+t('copy: a recording that fits every place that takes the rerun is copied; one that does not say how it was streamed is encoded', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    await r.tick();
+    const { o } = f.made[0];
+    const [best, old] = o.recordings;
+    assert.strictEqual(o.copyOf(best), true, '1080p H.264 + AAC at 4500 kbps fits YouTube (and OpenVibe.Live)');
+    assert.strictEqual(o.copyOf(old), false, 'nothing known of how rec_old was streamed: encoded');
+    const uhd = { ...best, shape: { ...best.shape, width: 3840, height: 2160, bitrate_kbps: 60000 } };
+    assert.strictEqual(o.copyOf(uhd), false, 'faster than YouTube takes: encoded');
+    // YouTube is turned off while it plays: only OpenVibe.Live is left, which takes it as it is (read again each beat).
+    await s.rt.db.prepare('UPDATE destinations SET enabled = 0 WHERE definition_id = ?').run(s.d.id);
+    await r.tick();
+    assert.strictEqual(o.copyOf(uhd), true, 'the next time it plays it is copied');
+});
+
 t('hours over midnight in the plan\'s time zone: it plays on past midnight and ends at 06:00 Berlin', async () => {
     const s = await setup();
     const f = fakePlayers();
@@ -146,7 +166,7 @@ t('room: reruns wait while the server is full, and the one that plays gives its 
 
 t('a recording that disappears is skipped; when none may play the session ends and the stream rests', async () => {
     const s = await setup();
-    const vods = { 902: { visibility: 'public', status: 'ready' }, 901: { visibility: 'public', status: 'ready' } };
+    const vods = { 902: { visibility: 'public', status: 'ready', storage_provider: 'local' }, 901: { visibility: 'public', status: 'ready', storage_provider: 'r2' } };
     const gone = Object.assign(new Error('not found'), { status: 404 });
     const media = {
         configured: true,
@@ -199,9 +219,11 @@ t('the streamer goes live on another worker: admission ends the rerun there, and
     assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
 });
 
-t('take-over by a real RTMP stream: the rerun ends within 5 s and the live stream goes to the same places and more', async () => {
+t('take-over by a real RTMP stream: in the same session at its first keyframe; the places keep their one connection', async () => {
     if (!hasFfmpeg()) return console.log('  (skipped: no ffmpeg on PATH)');
+    const http = require('http');
     const { createRtmpIngest } = require('../workers/rtmp-ingest');
+    const { createHoldRelay, flvParser } = require('../workers/hold-relay');
     const rtmpPort = await freePort();
     const min = 20000 + Math.floor(Math.random() * 20000);
     const t0 = Date.now();
@@ -209,28 +231,51 @@ t('take-over by a real RTMP stream: the rerun ends within 5 s and the live strea
         OPENRE_RTMP_PORT: String(rtmpPort), OPENRE_RTMP_BIND: '127.0.0.1', OPENRE_WORKER_HEARTBEAT_MS: '250',
         OPENRE_RTMP_INTERNAL_PORT_MIN: String(min), OPENRE_RTMP_INTERNAL_PORT_MAX: String(min + 20),
     } });
-    const f = fakePlayers();
-    const ingest = createRtmpIngest({ rt: s.rt, log: silent, exit: () => {}, createPlayer: f.createPlayer, media: { configured: true } });
+    // A player whose relay is real and plays nothing (no recording bytes here): what a place reads is only the streamer.
+    const made = [];
+    const createPlayer = (o) => {
+        const p = { o, stopped: false, handedOver: null, relay: createHoldRelay({ sessionId: o.sessionId, rawUrl: o.rawUrl, config: o.config, log: silent, cardArgsOf: () => null }),
+            start: async () => ({ playing: o.recordings[0].id }), handOver(h) { p.handedOver = h; return true; }, stop() { p.stopped = true; p.relay.close(); } };
+        made.push(p);
+        return p;
+    };
+    const ingest = createRtmpIngest({ rt: s.rt, log: silent, exit: () => {}, createPlayer, media: { configured: true } });
     let pub = null;
+    let reader = null;
     try {
         await ingest.start();
         const rerun = await waitFor(async () => { const o = await open(s.rt, s.d.id); return o && o.rerun && o.state === 'live' ? o : null; }, { what: 'a rerun plays', timeoutMs: 5000 });
         await s.rt.store.outputs.ensureAutoOutputs();
-        const before = (await s.rt.store.outputs.outputsOfSession(rerun.id)).map((o) => o.destination_id);
+        const before = await s.rt.store.outputs.outputsOfSession(rerun.id);
+        assert.strictEqual(before.length, 1, 'YouTube carries the rerun');
+        // A place reading the session, as its output does: one connection, kept all along.
+        let pictures = 0;
+        let closed = false;
+        reader = http.get(`http://127.0.0.1:${ingest.endpoints().flvPort}/live/${rerun.id}.flv`, (res) => {
+            assert.strictEqual(res.statusCode, 200);
+            res.on('data', flvParser((tag) => { if (tag.type === 9 && tag.data[1] !== 0) pictures++; }));
+            res.on('close', () => { closed = true; });
+        });
         pub = publish(`rtmp://127.0.0.1:${rtmpPort}/live/${s.key.key}`, { seconds: 20 });
         const at = Date.now();
-        await waitFor(async () => (await s.rt.store.sessions.get(rerun.id)).state === 'ended', { what: 'the rerun ends', timeoutMs: 5000 });
-        assert.ok(Date.now() - at < 5000, `ended in ${Date.now() - at} ms`);
-        assert.strictEqual((await s.rt.store.sessions.get(rerun.id)).end_reason, 'streamer_live');
-        assert.strictEqual(f.made[0].stopped, true, 'the recording stops');
-        const live = await waitFor(async () => { const o = await open(s.rt, s.d.id); return o && o.state === 'live' ? o : null; }, { what: 'the streamer is live', timeoutMs: 10000 });
-        assert.strictEqual(live.rerun, false);
+        const live = await waitFor(async () => { const o = await s.rt.store.sessions.get(rerun.id); return o && !o.rerun ? o : null; }, { what: 'the streamer takes the session', timeoutMs: 5000 });
+        assert.strictEqual(live.state, 'live', 'the same session goes on');
+        assert.strictEqual((await open(s.rt, s.d.id)).id, rerun.id, 'no second session');
+        assert.ok(made[0].handedOver && !made[0].stopped, 'the player handed its relay over');
+        await waitFor(() => pictures > 10, { what: 'the streamer\'s pictures reach the place', timeoutMs: 5000 });
+        assert.ok(Date.now() - at < 5000, `the streamer's picture was out in ${Date.now() - at} ms`);
+        assert.strictEqual(closed, false, 'the place kept its one connection: no reconnect');
+        const started = (await outboxEnvelopes(s.rt.db)).filter((e) => e.event_type === 'openre.session.started' && e.payload.session_id === rerun.id);
+        assert.deepStrictEqual(started.map((e) => [e.payload.rerun, e.payload.took_over || null]), [[true, null], [false, 'rerun']], 'Live is told it is live now, with a newer revision');
+        assert.ok(!(await outboxEnvelopes(s.rt.db)).some((e) => e.event_type === 'openre.session.ended'), 'nothing ended');
         await s.rt.store.outputs.ensureAutoOutputs();
-        const after = (await s.rt.store.outputs.outputsOfSession(live.id)).map((o) => o.destination_id);
-        assert.ok(before.every((x) => after.includes(x)) && after.length === 2, 'the live stream is on the rerun\'s places and on Twitch too');
+        const after = await s.rt.store.outputs.outputsOfSession(rerun.id);
+        assert.ok(after.some((o) => o.id === before[0].id && o.desired === 'run'), 'YouTube\'s output is the same one');
+        assert.strictEqual(after.length, 2, 'and the live stream goes to Twitch too');
         await new Promise((ok) => setTimeout(ok, 600)); // two beats
-        assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
+        assert.strictEqual(made.length, 1, 'no rerun while the streamer is live');
     } finally {
+        if (reader) reader.destroy();
         if (pub) pub.kill('SIGKILL');
         await ingest.close();
         ingest.runtime.stop();

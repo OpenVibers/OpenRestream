@@ -106,6 +106,54 @@ t('a plan of your own recordings; each place says whether it takes reruns; what 
     } finally { await api.close(); }
 });
 
+t('cold-storage: the picker does not offer a recording Media keeps only in Backblaze, and says why; Media not answering is not a no', async () => {
+    const clock = manualClock(MONDAY_NIGHT);
+    const vods = {
+        901: { visibility: 'public', status: 'ready', storage_provider: 'b2', view_count: 40 },
+        902: { visibility: 'public', status: 'ready', storage_provider: 'local', view_count: 12 },
+        903: { visibility: 'private', status: 'ready', storage_provider: 'r2', view_count: 3 },
+    };
+    const asked = [];
+    let mediaDown = false;
+    const json = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+    const fetchImpl = async (url) => {
+        const u = new URL(String(url));
+        if (u.pathname === '/oauth/token') return json(200, { access_token: 'tok', token_type: 'Bearer', expires_in: 3600 });
+        const m = /^\/api\/v1\/live\/vods\/(\d+)$/.exec(u.pathname);
+        if (!m) return json(404, { error: 'not here' });
+        asked.push(u.pathname + u.search);
+        if (mediaDown) throw new Error('connect ECONNREFUSED');
+        return vods[m[1]] ? json(200, vods[m[1]]) : json(404, { error: 'VOD not found' });
+    };
+    const api = await bootApi({ clock, fetchImpl, env: { OPENRE_ALWAYS_ON: 'on', OV_OAUTH_CLIENT_SECRET: 'fixture-client-secret', MEDIA_URL: 'http://media.test' } });
+    try {
+        const { definition: d } = await api.rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true });
+        await session(api, d.id, { liveAt: Date.parse('2026-12-12T19:00:00Z'), recording: { id: 'rec_cold', vod: '901' } });
+        await session(api, d.id, { liveAt: Date.parse('2026-12-20T19:00:00Z'), recording: { id: 'rec_warm', vod: '902' } });
+        await session(api, d.id, { liveAt: Date.parse('2026-12-21T19:00:00Z'), recording: { id: 'rec_private', vod: '903' } });
+        await session(api, d.id, { liveAt: Date.parse('2026-12-22T19:00:00Z'), recording: { id: 'rec_unknown', vod: '904' } });
+        const url = `/api/v1/streams/${d.id}/always-on`;
+        const view = (await request(api.base, 'GET', url, { token: owner })).body;
+        const by = Object.fromEntries(view.recordings.map((r) => [r.id, [r.offered, r.why_not, r.views]]));
+        assert.deepStrictEqual(by.rec_cold, [false, 'It is kept only in cold storage (Backblaze), which reruns never read.', 40]);
+        assert.deepStrictEqual(by.rec_warm, [true, null, 12]);
+        assert.deepStrictEqual(by.rec_private, [false, 'It is not public.', 3]);
+        assert.deepStrictEqual(by.rec_unknown, [false, 'Media no longer has it.', null]);
+        assert.ok(asked.every((a) => !a.includes('signed-url')), 'only what Media says of each, never its bytes');
+        const n = asked.length;
+        await request(api.base, 'GET', url, { token: owner });
+        assert.strictEqual(asked.length, n, 'the answers are kept: the page opened again asks Media nothing');
+
+        clock.advance(10 * 60 * 1000); // kept no longer, and Media is down now
+        mediaDown = true;
+        const down = (await request(api.base, 'GET', url, { token: owner })).body;
+        for (const r of down.recordings) {
+            assert.strictEqual(r.offered, null, `${r.id}: not known, not "not offered"`);
+            assert.match(r.why_not, /Media could not be asked just now/);
+        }
+    } finally { await api.close(); }
+});
+
 t('private recordings are never played; a record-only stream has no reruns', async () => {
     const api = await bootApi({ clock: manualClock(MONDAY_NIGHT), env: { OPENRE_ALWAYS_ON: 'on' } });
     try {
