@@ -6,6 +6,8 @@
  *
  * A rerun session is a session like any other, with media_info.source 'rerun': every answer and event says `rerun: true`,
  * it is never recorded or posted as live, and its outputs go only to the places whose catalogue entry allows reruns.
+ * Each time a recording starts, its id and day are written into the session's media_info (`recording_id`, `recorded_at`:
+ * that recording's start), in order, so OpenVibe.Live's chip and cards say the recording's day, not the rerun's.
  * Real streams first:
  * - the streamer goes live over RTMP on this worker: handOver() gives them this very session (store.sessions.takeOver),
  *   so every place keeps its one connection and their picture takes over at its first keyframe (workers/rtmp-ingest.js);
@@ -70,12 +72,17 @@ function createRerunSessions({ rt, runtime, media, rawUrlOf, log = console, crea
         const a = await store.sessions.admit({ definition: d, key: null, protocol: 'rtmp', worker: runtime.me, source: 'rerun' });
         if (a.error) return false; // somebody is live, or another generation plays it
         const id = a.session.id;
-        const r = { definitionId: d.id, player: null, limits };
+        const r = { definitionId: d.id, player: null, limits, told: Promise.resolve() };
         running.set(id, r);
         r.player = createPlayer({
             sessionId: id, rawUrl: rawUrlOf(id), recordings, timeZone: plan.time_zone, media, config, log, ...(spawnImpl ? { spawnImpl } : {}),
             // Copied, never encoded, when it fits every place that takes the rerun now (their limits, read each beat).
             copyOf: (rec) => alwaysOn.copies(rec.shape, r.limits),
+            // One write after the other, so the recording that started last is the one the session says.
+            onPlay: (rec) => {
+                r.told = r.told.then(() => store.sessions.setRerunPlaying(id, rec))
+                    .catch((err) => log.error(`[rerun] ${id}: which recording plays not written: ${err.message}`));
+            },
             onEnd: (why) => {
                 if (running.get(id) !== r) return;
                 log.log(`[rerun] ${id}: ${why}`);
@@ -86,6 +93,7 @@ function createRerunSessions({ rt, runtime, media, rawUrlOf, log = console, crea
         try { p = await r.player.start(); } catch (err) { p = { why: `Media could not be asked: ${err.message}` }; }
         if (running.get(id) !== r) return false; // the streamer went live meanwhile
         if (!p.playing) { await end(id, 'rerun_over'); log.log(`[rerun] ${id}: ${p.why}`); return false; }
+        await r.told; // the first recording's day is in the session before it is live
         const t = await store.sessions.transition(id, 'live', { reason: 'rerun_playing', actor: actor() });
         if (!t.ok) { await end(id, 'rerun_over'); return false; }
         log.log(`[rerun] session ${id} plays for ${d.id}`);

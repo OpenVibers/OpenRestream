@@ -476,3 +476,43 @@ t('take-over by a stream through the RTMP door: the same session, fed from the d
 });
 
 t.run();
+
+t('which recording plays: its id and day are in the session\'s media_info and answer, each time a new one starts; never after the take-over', async () => {
+    const s = await setup();
+    const vods = { 902: { visibility: 'public', status: 'ready', storage_provider: 'local' }, 901: { visibility: 'public', status: 'ready', storage_provider: 'r2' } };
+    const media = { configured: true, forApp() { return this; }, getVod: async (id) => vods[id], signedUrl: async (id) => ({ url: `https://media.test/${id}.mp4` }) };
+    const procs = [];
+    const spawnImpl = (cmd, args) => {
+        const p = Object.assign(new EventEmitter(), { args, stdout: new EventEmitter(), stderr: new EventEmitter() });
+        p.kill = () => p.emit('close', null);
+        procs.push(p);
+        return p;
+    };
+    const r = reruns(s, { media, spawnImpl, createPlayer: createRerunPlayer });
+    const info = async (id) => (await s.rt.store.sessions.get(id)).media_info;
+    try {
+        await r.tick();
+        const ses = await open(s.rt, s.d.id);
+        assert.ok(ses && ses.state === 'live' && ses.rerun, 'a rerun plays');
+        assert.deepStrictEqual(ses.media_info, { source: 'rerun', recording_id: 'rec_best', recorded_at: '2026-12-20T19:00:00.000Z' },
+            'the first recording and the day it was streamed, as soon as the rerun is live');
+        await s.rt.store.sessions.setViewers(ses.id, 4);
+        procs[0].emit('close', 0); // rec_best is over: rec_old starts
+        await waitFor(async () => (await info(ses.id)).recording_id === 'rec_old', { what: 'the next recording is told' });
+        assert.deepStrictEqual(await info(ses.id), { source: 'rerun', viewers: 4, recording_id: 'rec_old', recorded_at: '2026-12-12T19:00:00.000Z' },
+            'merged: the rerun stays a rerun and keeps its viewers');
+
+        const api = await bootApi({ dir: s.rt.dir, clock: s.clock, env: { OPENRE_ALWAYS_ON: 'on', OPENRE_ALWAYS_ON_ROOM: '2' } });
+        try {
+            const answer = (await request(api.base, 'GET', `/api/v1/sessions/${ses.id}`, { token: userToken({ subjectId: OWNER }) })).body.session;
+            assert.strictEqual(answer.rerun, true);
+            assert.strictEqual(answer.media_info.recorded_at, '2026-12-12T19:00:00.000Z', 'what OpenVibe.Live reads for its chip and cards');
+            assert.strictEqual(answer.media_info.recording_id, 'rec_old');
+        } finally { await api.close(); }
+
+        // The streamer takes the session over: it is theirs, and a late write about a recording never marks it.
+        assert.strictEqual((await s.rt.store.sessions.takeOver(ses.id, { key: s.key, worker: s.fakeRuntime.me })).ok, true);
+        assert.strictEqual(await s.rt.store.sessions.setRerunPlaying(ses.id, { id: 'rec_best', live_at: Date.parse('2026-12-20T19:00:00Z') }), false);
+        assert.deepStrictEqual(await info(ses.id), {}, 'no recording, no day: it is live');
+    } finally { r.close(); }
+});

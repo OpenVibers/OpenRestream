@@ -36,6 +36,11 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         thumbnail: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{thumbnail_url}', to_jsonb(?::text), true)::text WHERE id = ? AND state IN ${OPEN}`),
         // The stream that never drops: when the source went away (ms) or null once it is back; merged like viewers.
         sourceLost: db.prepare(`UPDATE ingest_sessions SET media_info = jsonb_set(COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb), '{source_lost_at}', COALESCE(to_jsonb(?::bigint), 'null'::jsonb), true)::text WHERE id = ? AND state = 'live'`),
+        // Always on: the recording a rerun plays now and the day it was streamed, merged like viewers; only while the session
+        // is still an open rerun, so a late write never marks the streamer's own session once they took it over.
+        rerunPlaying: db.prepare(`UPDATE ingest_sessions SET media_info = (COALESCE(NULLIF(media_info, '')::jsonb, '{}'::jsonb)
+            || jsonb_build_object('recording_id', ?::text, 'recorded_at', ?::text))::text
+            WHERE id = ? AND state IN ${OPEN} AND COALESCE(NULLIF(media_info, '')::jsonb ->> 'source', '') = 'rerun'`),
         requestEnd: db.prepare(`UPDATE ingest_sessions SET desired_state = 'end', end_requested_by = ?, updated_at = ? WHERE id = ? AND state IN ${OPEN}`),
         endRequests: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND desired_state = 'end' AND state IN ${OPEN}`),
         ofWorker: db.prepare(`SELECT * FROM ingest_sessions WHERE worker_id = ? AND state IN ${OPEN}`),
@@ -309,6 +314,12 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         requestEnd,
         playback,
         setMediaInfo: async (id, info) => (await q.mediaInfo.run(JSON.stringify(info), id)).changes > 0,
+        /**
+         * Always on (workers/rerun-sessions.js): the rerun session `id` plays `recording` now ({ id, live_at }): media_info
+         * says which (`recording_id`) and from which day (`recorded_at`, the recording's start, ISO), so OpenVibe.Live can
+         * show it. False when the session is no open rerun any more (ended, or the streamer's since they took it over).
+         */
+        setRerunPlaying: async (id, recording) => (await q.rerunPlaying.run(String(recording.id), iso(Number(recording.live_at)), id)).changes > 0,
         setViewers: async (id, count) => (await q.viewers.run(Math.max(0, Number(count) || 0), id)).changes > 0,
         /**
          * Record the live frame's Media URL (decision 4) and emit openre.session.updated. A no-op

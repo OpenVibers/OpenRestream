@@ -628,3 +628,40 @@ if (!hasFfmpeg()) {
 
     t.run();
 }
+
+t('on-play: each recording that starts is told, the first too, in order; none once the streamer took over', async () => {
+    const { client } = fakeMedia({ 1: READY, 2: READY });
+    const { spawned, spawnImpl } = fakeSpawn();
+    const told = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_TOLD', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, config: load({}), log: silent,
+        recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], onPlay: (r) => told.push([r.id, new Date(r.live_at).toISOString()]),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        assert.deepStrictEqual(told, [['rec_a', '2026-12-20T19:00:00.000Z']], 'the first, as it starts');
+        spawned[0].emit('close', 0);
+        await waitFor(() => player.playing() === 'rec_b', { what: 'the next one' });
+        spawned[1].emit('close', 0);
+        await waitFor(() => player.playing() === 'rec_a', { what: 'round again' });
+        assert.deepStrictEqual(told.map(([id]) => id), ['rec_a', 'rec_b', 'rec_a'], 'each start, round again too');
+        assert.strictEqual(told[1][1], '2026-12-21T19:00:00.000Z', 'with its own day');
+        assert.strictEqual(player.handOver({ card: false }), true);
+        spawned[2].emit('close', 0);
+        await sleep(20);
+        assert.strictEqual(told.length, 3, 'the session is the streamer\'s: no recording is told any more');
+    } finally { player.stop(); }
+});
+
+t('on-play that throws does not stop the recording', async () => {
+    const { client } = fakeMedia({ 1: READY });
+    const { spawned, spawnImpl } = fakeSpawn();
+    const player = createRerunPlayer({
+        sessionId: 'ses_THROWS', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, config: load({}), log: silent,
+        recordings: [rec('rec_a', '1', '2026-12-20')], onPlay: () => { throw new Error('store down'); },
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        assert.strictEqual(spawned[0].killed, false, 'it plays');
+    } finally { player.stop(); }
+});
