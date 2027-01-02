@@ -29,6 +29,7 @@ const { renderPage, esc } = require('./layout');
 const { TWIN_PATH_RE } = require('../agent-pages');
 const { linkHeaderTags } = require('openvibe-shared/agent-layer');
 const { StoreError } = require('../store/definitions');
+const { roomFullWords } = require('../../workers/restream/shape-encodes');
 const { testDestination } = require('../destination-test');
 const { holdOf, MINUTES: HOLD_MINUTES } = require('../hold');
 const { createChatQueue } = require('../chat/queue');
@@ -156,6 +157,8 @@ function platformPicker(cur, outputs = {}) {
 <p class="muted" id="dest-key-where">Your key: <a href="${esc(chosen.key_page)}" rel="noopener" target="_blank">where ${esc(chosen.name)} shows it</a></p><p class="muted" id="dest-limits">${esc(catalogue.limitsText(chosen))}</p></fieldset>`;
 }
 const SHAPE_WORDS = { upright: 'upright 9:16', square: 'square 1:1' };
+// A place waiting for the room of shape encodes offers the person's own machine: OpenVibe.Link makes any shape there.
+const OWN_MACHINE_URL = 'https://openvibe.link/';
 // A destination's shape as the form's word: the API's object (OPENRE_SHAPES, 'same' is as it is) or the word itself.
 const kindOf = (s) => (s && typeof s === 'object' ? (s.kind === 'same' ? 'as_is' : s.kind) : s);
 const fitOf = (s) => (s && typeof s === 'object' && s.fit === 'blurred_sides' ? 'blurred_sides' : 'crop');
@@ -166,6 +169,23 @@ const SHAPE_HINT_SCRIPT = "(function(){var f=document.currentScript.closest('for
     + "t.textContent=p.dataset.name+' likes '+(k==='upright'?'upright':'square')+' pictures.';b.textContent='Use '+(k==='upright'?'upright':'square');b.dataset.kind=k;h.hidden=false;}"
     + "f.addEventListener('change',likes);b.addEventListener('click',function(){var r=f.querySelector('input[name=shape][value='+b.dataset.kind+']');if(r){r.checked=true;r.dispatchEvent(new Event('change',{bubbles:true}));}});likes();})();";
 const CROP_SCRIPT = "(function(){var f=document.currentScript.closest('form'),r=f&&f.querySelector('#dest-crop'),b=f&&f.querySelector('.ore-crop-frame');if(!r||!b)return;r.addEventListener('input',function(){b.style.setProperty('--x',r.value);});})();";
+// OPENRE_SHAPES: the shape's frame on the newest still, moved by pointer (mouse, pen or touch) and the arrow keys, with the
+// result beside it (the same still, cut by object-position: no filter). The frame's size comes from the still's own sides;
+// it moves across a wider picture and up and down a taller one, and writes crop_x or crop_y (0 to 100) for the form.
+const FRAME_SCRIPT = "(function(){var f=document.currentScript.closest('form'),c=f&&f.querySelector('.ore-frame');if(!c)return;var still=c.querySelector('.ore-frame-still'),box=c.querySelector('.ore-frame-box'),img=still.querySelector('img'),"
+    + "ix=f.querySelector('input[name=crop_x]'),iy=f.querySelector('input[name=crop_y]'),v={x:+ix.value,y:+iy.value},axis='x';"
+    + "function shape(){var k=f.querySelector('input[name=shape]:checked');return k&&k.value==='square'?1:9/16;}"
+    + "function draw(){var a=img&&img.naturalWidth?img.naturalWidth/img.naturalHeight:16/9,s=shape(),fw=Math.min(1,s/a),fh=Math.min(1,a/s);axis=fw<1?'x':'y';"
+    + "c.style.setProperty('--fw',fw);c.style.setProperty('--fh',fh);c.style.setProperty('--x',v.x);c.style.setProperty('--y',v.y);c.style.setProperty('--shape',s);"
+    + "box.setAttribute('aria-valuenow',v[axis]);box.setAttribute('aria-orientation',axis==='x'?'horizontal':'vertical');box.setAttribute('aria-valuetext',axis==='x'?(v.x<34?'left':v.x>66?'right':'middle')+', '+v.x+' of 100':(v.y<34?'top':v.y>66?'bottom':'middle')+', '+v.y+' of 100');}"
+    + "function put(k,n){v[k]=Math.max(0,Math.min(100,Math.round(n)));(k==='x'?ix:iy).value=v[k];draw();}"
+    + "function at(e){var r=still.getBoundingClientRect(),fw=+c.style.getPropertyValue('--fw'),fh=+c.style.getPropertyValue('--fh');"
+    + "if(fw<1)put('x',((e.clientX-r.left)/r.width-fw/2)/(1-fw)*100);if(fh<1)put('y',((e.clientY-r.top)/r.height-fh/2)/(1-fh)*100);}"
+    + "still.addEventListener('pointerdown',function(e){still.setPointerCapture(e.pointerId);box.focus();at(e);e.preventDefault();});"
+    + "still.addEventListener('pointermove',function(e){if(still.hasPointerCapture(e.pointerId))at(e);});"
+    + "box.addEventListener('keydown',function(e){var d={ArrowLeft:-1,ArrowUp:-1,ArrowRight:1,ArrowDown:1,PageUp:-10,PageDown:10}[e.key];"
+    + "if(e.key==='Home'||e.key==='End')put(axis,e.key==='Home'?0:100);else if(d)put(axis,v[axis]+d*(e.shiftKey?10:1));else return;e.preventDefault();});"
+    + "if(img)img.addEventListener('load',draw);f.addEventListener('change',draw);draw();})();";
 const PICKER_SCRIPT = "(function(){var form=document.currentScript.closest('form'),f=form&&form.querySelector('.ore-picker');if(!f)return;var q=f.querySelector('#dest-find'),none=f.querySelector('#dest-find-none'),where=f.querySelector('#dest-key-where a'),lim=f.querySelector('#dest-limits');var url=form.querySelector('#dest-server'),box=form.querySelector('#dest-near'),sel=form.querySelector('#dest-region');"
     + "var all=[].slice.call(f.querySelectorAll('.ore-option'));function fold(s){return String(s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu,'');}"
     + "var known={};all.forEach(function(l){JSON.parse(l.querySelector('input').dataset.servers).forEach(function(s){known[s[1]]=1;});});"
@@ -577,11 +597,11 @@ ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th>
                 const o = await outFor(x.id);
                 return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[kindOf(x.shape)] ? ` · ${SHAPE_WORDS[kindOf(x.shape)]}${fitOf(x.shape) === 'blurred_sides' ? ', blurred sides' : ''}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
-<td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
+<td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${o && o.last_error === roomFullWords(config.outputs.shapesRoom) ? `<br><a class="ore-own-offer" href="${OWN_MACHINE_URL}" rel="noopener">Send it from your own machine</a>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
-<h3>Add a destination</h3>${form(req, `/streams/${d.id}/destinations`, destinationFields({}))}</div>
+<h3>Add a destination</h3>${form(req, `/streams/${d.id}/destinations`, destinationFields({}, { still: newestStill(sessions), where: d.run_where }))}</div>
 ${await chatCard(req, d, dests)}
 <div class="card"><h2 class="ovk-titled" id="stream-settings">${kit.icon('gear', { cls: 'ovk-heading-icon' })}Settings</h2>${form(req, `/streams/${d.id}`, `
 <label>Title</label><input type="text" name="title" maxlength="140" value="${esc(d.title)}">
@@ -681,7 +701,7 @@ ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(is
      * for only where the platform has one, and the rarely needed settings (quality, SRT) fold into Advanced. What a
      * platform keeps for itself (its recording and visibility) is said, not offered as a switch we cannot work.
      */
-    function destinationFields(x) {
+    function destinationFields(x, around = {}) {
         const sel = (name, opts, cur, id) => `<select id="${id}" name="${name}">${opts.map(o => `<option${o === cur ? ' selected' : ''}>${o}</option>`).join('')}</select>`;
         const cur = x.id ? shownId(x) : 'twitch';
         const picker = platformPicker(cur, config.outputs);
@@ -703,7 +723,7 @@ ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(is
 <label for="dest-chat-url">Rumble Live Stream API address (optional, to read its chat${x.has_chat_url ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-url" name="chat_url" autocomplete="off" maxlength="2000" aria-describedby="dest-chat-url-hint">
 <p class="muted" id="dest-chat-url-hint">Rumble only: make one on rumble.com/account/livestream-api and paste it here. It is kept secret and used only to read your chat.</p>
 ${x.has_chat_url ? '<div class="ore-options"><label class="ore-option"><input type="checkbox" name="chat_url_remove" value="1"><span><strong>Remove the saved address</strong><span class="muted">Its chat is then no longer read here. A new address pasted above wins.</span></span></label></div>' : ''}
-${shapeFields(x)}
+${shapeFields(x, around)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
 <div><label for="dest-srt-pass">SRT passphrase ${x.id ? '(empty = keep)' : ''}</label><input type="password" id="dest-srt-pass" name="srt_passphrase" autocomplete="off" maxlength="79"></div></div>` })}
@@ -719,14 +739,35 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
      * two cut ones where the crop sits, moved once with the slider over a picture of the frame. As it is hides the
      * slider (CSS only); the little script only moves the frame while the slider is dragged.
      */
-    function shapeFields(x) {
+    function shapeFields(x, around = {}) {
         const cur = SHAPE_WORDS[kindOf(x.shape)] ? kindOf(x.shape) : 'as_is';
         const at = x.crop_x != null && Number.isInteger(Number(x.crop_x)) ? Number(x.crop_x) : 50;
         const options = [['as_is', 'As it is', 'The picture you send, untouched.'], ['upright', 'Upright 9:16', 'For TikTok, Shorts and Reels.'], ['square', 'Square 1:1', 'For feeds that show squares.']];
         return `<fieldset class="ore-choice ore-shape"><legend>Picture</legend><div class="ore-options">${options.map(([v, name, hint]) => `<label class="ore-option"><input type="radio" name="shape" value="${v}"${v === cur ? ' checked' : ''}><span><strong>${name}</strong><span class="muted">${hint}</span></span></label>`).join('')}</div>
-${config.outputs.shapes ? fitFields(x) : ''}<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
+${config.outputs.shapes ? fitFields(x) + frameFields(x, around) : `<div class="ore-crop"><label for="dest-crop">Where the crop sits</label><div class="ore-crop-frame" aria-hidden="true" style="--x:${at}"><span></span></div>
 <input type="range" id="dest-crop" name="crop_x" min="0" max="100" step="1" value="${at}" aria-describedby="dest-crop-hint">
-<p class="muted" id="dest-crop-hint">Drag it over what matters, like your camera. Upright and square are encoded again on our server.</p></div></fieldset><script>${CROP_SCRIPT}</script>`;
+<p class="muted" id="dest-crop-hint">Drag it over what matters, like your camera. Upright and square are encoded again on our server.</p></div><script>${CROP_SCRIPT}</script>`}</fieldset>`;
+    }
+
+    /**
+     * With OPENRE_SHAPES: the newest still of the stream with the shape's frame on it to drag, what the place gets beside
+     * it, and one line on what it costs and where it is made. `around`: { still (its address), where (the stream's) }.
+     */
+    function frameFields(x, { still = null, where = 'server' } = {}) {
+        const n = (v, d) => (v != null && Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 100 ? Number(v) : d);
+        const cx = n(x.crop_x, 50);
+        const cy = x.shape && typeof x.shape === 'object' ? n(Math.round(Number(x.shape.y) * 100), 50) : 50;
+        const src = /^https?:\/\/[^\s"'<>]+$/.test(String(still || '')) ? esc(still) : '';
+        const pic = src ? `<img src="${src}" alt="" draggable="false" decoding="async">` : '<span class="muted">Your picture shows here once you have been live.</span>';
+        const costs = where === 'own'
+            ? 'Free. Your own machine makes this shape with OpenVibe.Link; there it has no limit but your machine.'
+            : `Free. Our server makes this shape once for all your places with the same shape and size, up to ${config.outputs.shapesRoom} shapes at once.`;
+        return `<div class="ore-crop ore-frame" style="--x:${cx};--y:${cy}"><p class="ore-frame-label" id="dest-frame-label">Where the crop sits</p>
+<div class="ore-frame-pair"><div class="ore-frame-still">${pic}<span class="ore-frame-box" role="slider" tabindex="0" aria-labelledby="dest-frame-label" aria-describedby="dest-frame-hint" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${cx}"></span></div>
+<div class="ore-frame-result" aria-hidden="true">${src ? `<img src="${src}" alt="" draggable="false" decoding="async">` : ''}</div></div>
+<input type="hidden" name="crop_x" value="${cx}"><input type="hidden" name="crop_y" value="${cy}">
+<p class="muted" id="dest-frame-hint">Drag the frame over what matters, like your camera, or move it with the arrow keys. Beside it: what this place gets.</p></div>
+<p class="ore-shape-cost" id="dest-shape-cost">${esc(costs)}</p><script>${FRAME_SCRIPT}</script>`;
     }
 
     /** With OPENRE_SHAPES: how the picture fills the shape, and the line proposing the shape the platform likes. */
@@ -784,9 +825,11 @@ ${config.outputs.shapes ? fitFields(x) : ''}<div class="ore-crop"><label for="de
             srt_latency_ms: b.srt_latency_ms === '' || b.srt_latency_ms == null ? null : b.srt_latency_ms,
         };
         // A form from before shapes posts neither: the stored shape stays.
-        // With OPENRE_SHAPES the store takes the shape object; its y is left out here, so a y set in the API stays.
+        // With OPENRE_SHAPES the store takes the shape object; its y only from the frame's crop_y, so a y set in the API stays.
         if (b.shape !== undefined && config.outputs.shapes) out.shape = { kind: b.shape === 'as_is' ? 'same' : b.shape, ...(b.shape_fit !== undefined ? { fit: b.shape_fit } : {}) };
         else if (b.shape !== undefined) out.shape = b.shape;
+        // The frame's place up and down (0 to 100), as the shape's y; anything else leaves y as it is.
+        if (out.shape && typeof out.shape === 'object' && /^\d{1,3}$/.test(String(b.crop_y ?? '')) && Number(b.crop_y) <= 100) out.shape.y = Number(b.crop_y) / 100;
         if (b.crop_x !== undefined) out.crop_x = b.crop_x;
         if (channel !== undefined) out.channel_ref = p && p.channel ? channel : '';
         else if (switched) out.channel_ref = '';
@@ -805,6 +848,12 @@ ${config.outputs.shapes ? fitFields(x) : ''}<div class="ore-crop"><label for="de
             throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');
         }
         return out;
+    }
+
+    /** The newest picture of a stream: its sessions' thumbnails, newest first. */
+    function newestStill(list) {
+        const s = (list || []).find((x) => x.thumbnail_url);
+        return s ? s.thumbnail_url : null;
     }
 
     async function sessionTable(list) {
@@ -869,7 +918,7 @@ ${config.outputs.shapes ? fitFields(x) : ''}<div class="ore-crop"><label for="de
             title: `Destination ${x.name || x.platform}`, canonicalPath: `/destinations/${x.id}`,
             body: `${kit.pageHead({ title: x.name || x.platform, icon: 'link', back: { href: '/streams/' + own.definition.id, label: own.definition.title }, lede: 'Connection settings and delivery history.' })}
 ${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</strong> It was saved before Rumble had its own place here. Pick Rumble below and save: then you can paste its Live Stream API address, and its chat shows on OpenVibe.</div>' : ''}
-<div class="card">${form(req, `/destinations/${x.id}`, destinationFields(x))}</div>
+<div class="card">${form(req, `/destinations/${x.id}`, destinationFields(x, config.outputs.shapes ? { still: newestStill(await store.sessions.list({ definition_id: own.definition.id, limit: 15 })), where: own.definition.run_where } : {}))}</div>
 <h2 class="ovk-titled">${kit.icon('list', { cls: 'ovk-heading-icon' })}Log</h2>${logs.length ? `<table data-ovk-scroll><tr><th>When</th><th>Level</th><th>Message</th></tr>${logs.map(l => `<tr><td>${esc(iso(l.at))}</td><td>${pill(l.level === 'error' ? 'failed' : l.level === 'warn' ? 'error' : 'ok')}</td><td class="mono">${esc(l.message)}</td></tr>`).join('')}</table>` : '<p class="muted">Nothing logged yet.</p>'}`,
         });
     });

@@ -173,6 +173,14 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .ore-shape:has(input[value=square]:checked) .ore-crop-frame span{--w:56.25%}.ore .ore-shape:has(input[value=as_is]:checked) .ore-crop{display:none}
 .ore .ore-shape:has(input[value=as_is]:checked) .ore-fit,.ore .ore-shape:has(input[value=blurred_sides]:checked) .ore-crop{display:none}.ore .ore-shape-hint{margin:6px 0}
 .ore .ore-crop input[type=range]{display:block;width:100%;max-width:360px;min-height:44px;margin:0;accent-color:var(--ore-accent)}
+.ore .ore-frame-label{margin:8px 0 4px;font-weight:600}.ore .ore-frame-pair{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;max-width:100%}
+.ore .ore-frame-still{position:relative;flex:1 1 200px;max-width:360px;min-width:0;min-height:44px;border:1px solid var(--ore-line);border-radius:8px;background:var(--ore-field);overflow:hidden;touch-action:none;user-select:none;cursor:grab}
+.ore .ore-frame-still:not(:has(img)){aspect-ratio:16/9;display:grid;place-items:center;padding:0 12px;text-align:center}.ore .ore-frame-still img{display:block;width:100%;height:auto;pointer-events:none}
+.ore .ore-frame-box{position:absolute;left:calc((1 - var(--fw,.3164)) * var(--x,50) * 1%);top:calc((1 - var(--fh,1)) * var(--y,50) * 1%);width:calc(var(--fw,.3164) * 100%);height:calc(var(--fh,1) * 100%);box-sizing:border-box;border:2px solid var(--ore-accent);border-radius:6px;background:color-mix(in srgb,var(--ore-accent) 18%,transparent)}
+.ore .ore-frame-box:focus-visible{outline:3px solid var(--ore-text);outline-offset:2px}
+.ore .ore-frame-result{flex:0 0 auto;width:96px;aspect-ratio:9/16;border:1px solid var(--ore-line);border-radius:8px;background:var(--ore-field);overflow:hidden}.ore .ore-shape:has(input[value=square]:checked) .ore-frame-result{width:140px;aspect-ratio:1}
+.ore .ore-frame-result img{display:block;width:100%;height:100%;object-fit:cover;object-position:calc(var(--x,50) * 1%) calc(var(--y,50) * 1%)}
+.ore .ore-shape:has(input[value=as_is]:checked) .ore-shape-cost{display:none}.ore .ore-shape-cost{margin:8px 0 0}
 .ore .ovk-page-head h1{margin:0}.ore .ovk-page-lede{margin-left:56px}.ore .ovk-page-head a,.ore .ovk-btn,.ore .ovk-icon-btn{color:inherit;text-decoration:none}
 .ore .ovk-btn--primary{color:var(--on-accent-strong,#fff)}
 .ore-session-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:16px}

@@ -24,7 +24,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `shape_fit`, `crop_y`), made by `ffmpeg-args.js` `shapeFilter` (a cut, or `blurred_sides`: the whole picture over its
   copy blurred at a sixteenth of the size). `OPENRE_SHAPES` (off) answers and takes `shape` as `{ kind, fit, x, y }`
   (`server/store/outputs.js` `shapeObject`, `shapeColumns`) and lets the form propose the catalogue's `shape` of a
-  platform. Not yet: one encode for places of one shape, the room for encodes, Link's recipe block, the draggable frame.
+  platform. With it the restream worker makes each shape once (`workers/restream/shape-encodes.js`: the places of one
+  session with the same `shapeOf` share one ffmpeg, MPEG-TS on a loopback address, each place's ffmpeg copies it on,
+  `shapeEncodeArgs`/`shareCopyArgs`), at most `OPENRE_SHAPES_ROOM` (2) at once; a WebRTC place still encodes itself and
+  holds a room alone. A place of another shape in a full room reports `error` with `roomFullWords` and tries again every
+  5 s, never in another shape; the stream page then offers OpenVibe.Link. The form shows the stream's newest still with
+  the shape's frame (role slider: pointer, touch, arrow keys, Home, End; `crop_x`, `crop_y`), the result beside it by
+  `object-position`, and one line on cost and where it is made. Not yet: Link's recipe block.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
