@@ -145,6 +145,9 @@ main.ore .sc-hero,main.ore .sc-sec,main.ore .sc-cta{padding-left:0;padding-right
 .ore .pill.live,.ore .pill.ok{background:#22c55e;color:#04110a}.ore .pill.starting,.ore .pill.ending,.ore .pill.pending,.ore .pill.error,.ore .pill.draining{background:#f59e0b;color:#1a1000}
 .ore .pill.failed,.ore .pill.lost{background:#b91c1c;color:#fff}
 .ore .ore-chat-one{border-top:1px solid var(--ore-line);padding-top:10px;margin-top:10px}.ore .ore-chat-one p{overflow-wrap:anywhere}.ore .ore-chat button{min-height:44px}
+.ore .ore-source{border-top:1px solid var(--ore-line);padding-top:10px;margin-top:10px}.ore .ore-source p{overflow-wrap:anywhere}.ore .ore-source-error{border-left:3px solid var(--ore-warn);padding-left:8px}
+.ore .ore-source-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.ore .ore-source-auto{display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1 1 260px}.ore .ore-source-auto .ore-option{flex:1 1 200px}
+.ore .ore-sources .ore-option{margin:.6em 0}.ore .ore-source-auto .ore-option{margin:0}.ore .ore-source-eg{margin:.3em 0 .6em;padding-left:1.2em}.ore .ore-source-eg li{overflow-wrap:anywhere}
 .ore .flash{border-left:4px solid var(--ore-accent);padding:8px 12px;background:var(--ore-panel);margin:12px 0}.ore .flash.bad{border-color:var(--ore-bad)}
 .ore .ore-choice{border:0;padding:0;margin:.4em 0 .7em}.ore .ore-choice legend{color:var(--ore-muted);font-size:.88rem;padding:0;margin-bottom:.35em}
 .ore .ore-options{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}

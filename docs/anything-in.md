@@ -33,7 +33,7 @@ picture from anything, with the safety first.
    - **RTSP(S)** (a public IP camera, built): ffmpeg talks to a loopback relay of ours that connects only to the checked
      address, over TCP (`-rtsp_transport tcp`, no UDP to addresses an SDP names), drops any 3xx answer, does TLS for
      RTSPS, and adds the login itself, so ffmpeg's command line holds neither address nor login.
-   - **SRT (caller)** and **RTMP**: the same loopback relay; the passphrase or key never on a command line.
+   - **SRT (caller)** and **RTMP(S)** (built): the same loopback relay; the passphrase or key never on a command line.
 2. **A camera at home, through the person's own machine:** OpenVibe.Link pulls the camera on the home network (allowed
    only in Link's own panel on that machine) and sends it to us like any encoder. Never from our server, never from an
    official node on a home line.
@@ -70,10 +70,25 @@ picture from anything, with the safety first.
   to name the relay. H.264 is copied; H.265 (or any other picture) is encoded within `OPENRE_SOURCES_ROOM`; no sound
   gets silence added.
 
+- **SRT (caller) and RTMP(S)** (`workers/pull-relay.js`): `srt://server:port` with only `streamid`, `passphrase` (10
+  to 79 characters) and `pbkeylen` after the `?` (`mode` may only be `caller`), and `rtmp(s)://server/app/stream`, the
+  stream name being the key (shown as `rtmp://server/app/…`). The relay looks the server up once under the rule and
+  listens on `127.0.0.1`: for RTMP it takes one TCP connection from there and relays it to those numbers (TLS for
+  RTMPS, the certificate checked for the name); for SRT it passes datagrams between the first loopback port that speaks
+  and the server, and nothing from anywhere else. A reader ffmpeg opens the relay by numbers from an ffconcat list on
+  its stdin, whose `option` lines carry the key (`rtmp_playpath`, with the real `rtmp_tcurl`) or the passphrase and
+  streamid, so no command line holds an address or a secret; its stderr is never read, since a server's error can
+  quote the key. It copies the picture and sound as they are to MPEG-TS, whose table says the codecs (H.264 copied,
+  H.265 encoded, no sound: silence added), and its first picture must come within the connect limit. The server is
+  read only as fast as ffmpeg reads: RTMP's socket is paused while the reader is behind; SRT keeps no queue here, its
+  own flow window holds the server back. SRT needs an ffmpeg built with libsrt.
+- **The Sources card** on the stream page (`server/ui/sources.js`, only while `OPENRE_SOURCES` is on): each source
+  with its kind, its shown address, its state in a word (Off, When nobody is live, Starting, Pulling now, Trying again
+  soon), the last thing the address did wrong in plain words, Start or Stop, the "When nobody is live" box, and Remove;
+  then Add a source by kind, name and address. Its forms post to `/streams/:id/sources…` through the same store rules
+  as the API; a refused address comes back in its words, and a login, key or passphrase is never on the page.
+
 ## Left for later
 
-- **SRT (caller) and RTMP pull** through the same relay, the passphrase or key never on a command line.
-- **The stream page's Sources card** (add by address, start and stop, "when nobody is live", the error in plain words).
-  Until it is there, sources are set through the API.
 - **HLS** (playlists and segments fetched by us under the same rule, piped as MPEG-TS).
 - **A camera at home through OpenVibe.Link** (step 2): never from our server.

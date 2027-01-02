@@ -7,6 +7,7 @@
  *   /streams                  definitions + create
  *   /streams/:id              ingest URL, keys (rotate: the new key is shown once), settings,
  *                             destinations (add, edit, delete, test, start, stop), sessions
+ *   /streams/:id/sources…     the Sources card's forms (OPENRE_SOURCES): add, start, stop, when nobody is live, remove (ui/sources.js)
  *   /streams/:id/audience     who came from where (OPENRE_AUDIENCE): a stream by place, the week, titles (ui/audience.js)
  *   /sessions                 recent sessions
  *   /sessions/:id             lifecycle, outputs with health and logs, recording, playback
@@ -39,6 +40,7 @@ const { connectLine } = require('../chat/relay-out');
 const { sessionAudience } = require('../audience');
 const { streamAudience, zoneOf } = require('../audience-days');
 const { audiencePage } = require('./audience');
+const { sourcesCard } = require('./sources');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -598,6 +600,7 @@ ${form(req, `/streams/${d.id}/rotate`, `<div class="row"><div><label>Old key sta
 </div>
 <div class="card"><h2 class="ovk-titled">${kit.icon('live', { cls: 'ovk-heading-icon' })}Now</h2>${open ? `<p>${pill(open.state)} since ${esc(iso(open.live_at || open.created_at))} on ${esc(open.worker_kind)} generation ${esc(open.worker_generation)} · <a href="/sessions/${esc(open.id)}">session</a></p>
 ${form(req, `/sessions/${open.id}/end`, '<button type="submit" class="danger">End session</button>', { cls: 'inline', confirm: 'Disconnect the encoder?' })}` : '<p class="muted">Offline.</p>'}</div>
+${config.sources.enabled ? sourcesCard({ d, list: await store.sources.list(d.id), open, form: (action, inner, o) => form(req, action, inner, o) }) : ''}
 <div class="card"><h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Restream destinations</h2>${d.record_to ? '<p class="muted">Off while this stream records only to your videos.</p>' : ''}
 ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th><th>Health</th><th>Actions</th></tr>${(await Promise.all(dests.map(async (x) => {
                 const o = await outFor(x.id);
@@ -921,6 +924,38 @@ ${config.outputs.shapes ? fitFields(x) + frameFields(x, around) : `<div class="o
         if (req.body.end_sessions === '1') for (const s of await store.sessions.openFor(d.id)) await store.sessions.requestEnd(s.id, `key_rotation:${req.caller.subject}`);
         await keyPage(req, res, await store.definitions.get(d.id), r.key, 'New ingest key');
     });
+
+    // The Sources card (server/ui/sources.js): the same store rules as /api/v1/streams/:id/sources, back to the card.
+    async function ownSource(req, res) {
+        const d = config.sources.enabled ? await ownDefinition(req, res, req.params.id) : (notFound(req, res, 'stream'), null);
+        if (!d || !req.params.source) return d && { d };
+        const s = await store.sources.row(req.params.source);
+        if (!s || s.definition_id !== d.id) return void notFound(req, res, 'stream');
+        return { d, s };
+    }
+    const toCard = (res, d) => res.redirect(303, `/streams/${d.id}#sources`);
+    const autoOf = (b) => (b.auto === 'when_nobody_is_live' ? 'when_nobody_is_live' : 'manual');
+    post('/streams/:id/sources', async (req, res) => {
+        const o = await ownSource(req, res);
+        if (!o) return;
+        const b = req.body || {};
+        await store.sources.add(o.d, { kind: b.kind, url: b.url, name: b.name, auto: autoOf(b) });
+        toCard(res, o.d);
+    });
+    post('/streams/:id/sources/:source', async (req, res) => {
+        const o = await ownSource(req, res);
+        if (!o) return;
+        await store.sources.change(o.s.id, { auto: autoOf(req.body || {}) });
+        toCard(res, o.d);
+    });
+    for (const [verb, act] of [['start', (id) => store.sources.want(id, true)], ['stop', (id) => store.sources.want(id, false)], ['delete', (id) => store.sources.remove(id)]]) {
+        post(`/streams/:id/sources/:source/${verb}`, async (req, res) => {
+            const o = await ownSource(req, res);
+            if (!o) return;
+            await act(o.s.id);
+            toCard(res, o.d);
+        });
+    }
 
     post('/streams/:id/destinations', async (req, res) => {
         const d = await ownDefinition(req, res, req.params.id);

@@ -64,7 +64,11 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
 - **Anything in** (`OPENRE_SOURCES`, off by default; the plan is `docs/anything-in.md`): `server/sources.js` (rules + store,
   table `stream_sources`, migration 0036) and `server/api/sources.js` (`GET/POST /api/v1/streams/:id/sources`,
   `PATCH/DELETE …/:source`, `POST …/:source/start|stop`): an address OpenRestream pulls a stream's picture from; step 1
-  is HTTP-FLV and RTSP(S). `ruleOf` also refuses this server's own addresses (every address of `os.networkInterfaces()`
+  is HTTP-FLV, RTSP(S), SRT (caller) and RTMP(S). The stream page's Sources card (`server/ui/sources.js`, posts to
+  `/streams/:id/sources…`) adds, starts, stops and removes them, with "When nobody is live" and the error in words.
+  SRT and RTMP: `workers/pull-relay.js`, a loopback relay (TCP, TLS for RTMPS; UDP for SRT, nothing queued) to the
+  checked numbers, and a reader ffmpeg that gets the key, passphrase and streamid only in an ffconcat list on its stdin
+  and copies to MPEG-TS, whose table gives the codecs. `ruleOf` also refuses this server's own addresses (every address of `os.networkInterfaces()`
   and `MEDIASOUP_ANNOUNCED_IP`, by numbers and by every answer of a name), whatever a test allowance says; test fakes
   listen on 127.0.0.2. RTSP(S): `workers/rtsp-relay.js`, a loopback relay with a random token: it looks the camera up
   once, asks DESCRIBE itself (the codecs, the login), then relays ffmpeg's one connection to those same numbers, TCP

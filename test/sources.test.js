@@ -179,7 +179,7 @@ t('the API: a login and a query are sealed, never answered; private, internal an
             assert.match(r.body.detail, /not on the public internet|server itself/, url); // ::1 is also this server's own
         }
         for (const [body, why] of [[{ kind: 'http_flv', url: 'file:///etc/passwd' }, /starts with http/], [{ kind: 'http_flv', url: 'rtmp://cam.example.com/live' }, /starts with http/],
-            [{ kind: 'srt', url: 'srt://cam.example.com:9000' }, /kind is one of http_flv, rtsp/], [{ kind: 'http_flv', url: 'http://nowhere.example.com/x.flv' }, /could not be found/],
+            [{ kind: 'hls', url: 'https://cam.example.com/x.m3u8' }, /kind is one of http_flv, rtsp, srt, rtmp/], [{ kind: 'http_flv', url: 'http://nowhere.example.com/x.flv' }, /could not be found/],
             [{ kind: 'http_flv', url: 'https://cam.example.com/x.flv', auto: 'always' }, /auto is manual or when_nobody_is_live/]]) {
             const r = await request(api.base, 'POST', base, { token, body });
             assert.strictEqual(r.status, 400, JSON.stringify(body));
@@ -398,14 +398,14 @@ t('never this server itself: its own addresses by numbers, by a name, and by a n
     try {
         const mine = Object.values(os.networkInterfaces()).flat().map((a) => a.address.split('%')[0]);
         assert.ok(mine.includes('127.0.0.1'));
-        for (const [kind, scheme] of [['http_flv', 'http'], ['rtsp', 'rtsp']]) {
-            for (const ip of [...mine, OWN_PUBLIC, `::ffff:${OWN_PUBLIC}`]) await refused(kind, `${scheme}://${net.isIPv6(ip) ? `[${ip}]` : ip}:${port}/x`);
+        for (const [kind, scheme, x] of [['http_flv', 'http', '/x'], ['rtsp', 'rtsp', '/x'], ['srt', 'srt', ''], ['rtmp', 'rtmp', '/live/x']]) {
+            for (const ip of [...mine, OWN_PUBLIC, `::ffff:${OWN_PUBLIC}`]) await refused(kind, `${scheme}://${net.isIPv6(ip) ? `[${ip}]` : ip}:${port}${x}`);
             s.rt.config.sources.egress.lookup = resolver({ 'me.example.com': OWN_PUBLIC, 'lo.example.com': '127.0.0.1' });
-            await refused(kind, `${scheme}://me.example.com/x`);
-            await refused(kind, `${scheme}://lo.example.com:${port}/x`);
+            await refused(kind, `${scheme}://me.example.com:9000${x}`);
+            await refused(kind, `${scheme}://lo.example.com:${port}${x}`);
             // Public when it was saved; this server's loopback at the connect: refused, and nothing here is reached.
             s.rt.config.sources.egress.lookup = resolver({ 'cam.example.com': PUBLIC_IP });
-            const src = await s.rt.store.sources.add(s.d, { kind, url: `${scheme}://cam.example.com:${port}/x` });
+            const src = await s.rt.store.sources.add(s.d, { kind, url: `${scheme}://cam.example.com:${port}${x}` });
             await s.rt.store.sources.want(src.id, true);
             s.rt.config.sources.egress.lookup = resolver({ 'cam.example.com': '127.0.0.1' });
             await beat(pulls(s, f.impl));
