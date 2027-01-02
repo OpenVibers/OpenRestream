@@ -240,6 +240,23 @@ t('two destinations on one platform, one silent: the sum of the one that said, n
     } finally { await x.close(); }
 });
 
+t('paid lines are the ones the relay kept `paid` on, never a badge', async () => {
+    const x = await twoTwitch({}, async () => ({ viewers: 10 }));
+    try {
+        await x.tick();
+        x.twitch.say({ id: 'p1', text: 'cheer100', writer: { id: '1', login: 'a' }, paid: { kind: 'bits', bits: 100 } });
+        x.twitch.say({ id: 'p2', text: 'thanks', writer: { id: '2', login: 'b' }, paid: { kind: 'super_chat', amount_minor: 500, currency: 'USD' } });
+        // A rant's badge alone (no amount), a paid mark that is not whole (no currency) and a gift are no paid line.
+        x.twitch.say({ id: 'p3', text: 'Rant', writer: { id: '3', login: 'c', badges: [{ id: 'rant', version: '500' }] } });
+        x.twitch.say({ id: 'p4', text: 'hm', writer: { id: '4', login: 'd' }, paid: { kind: 'tip', amount_minor: 500 } });
+        x.twitch.say({ id: 'p5', text: 'gift', writer: { id: '5', login: 'e' }, gift: { count: 5 } });
+        x.clock.advance(MIN);
+        await x.tick();
+        const tw = (await x.answer()).places.find((p) => p.place === 'twitch');
+        assert.deepStrictEqual(tw.chat, { lines: 5, people: 5, wrote_before: 0, paid: 2 });
+    } finally { await x.close(); }
+});
+
 t('no data: a session nobody sampled answers no places, not zeros', async () => {
     const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' } });
     try {

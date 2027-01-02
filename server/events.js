@@ -12,6 +12,8 @@
  *   openre.session.updated      a live session's thumbnail_url changed     subject ingest_session
  *   openre.session.ended        a session that had been live ended        subject ingest_session
  *   openre.session.failed       a session failed (worker lost, error)     subject ingest_session
+ *   openre.session.audience     a counted session ended: each place's      subject ingest_session (server/audience.js,
+ *                               totals (who came from where)                  OPENRE_AUDIENCE)
  *   openre.output.healthy       a restream output confirmed live          subject output
  *   openre.output.failed        an output gave up (circuit breaker)       subject output
  *   openre.recording.requested  Media accepted a recording request        subject recording
@@ -36,6 +38,7 @@ const TYPES = Object.freeze({
     sessionUpdated: 'openre.session.updated',
     sessionEnded: 'openre.session.ended',
     sessionFailed: 'openre.session.failed',
+    sessionAudience: 'openre.session.audience',
     outputHealthy: 'openre.output.healthy',
     outputFailed: 'openre.output.failed',
     recordingRequested: 'openre.recording.requested',

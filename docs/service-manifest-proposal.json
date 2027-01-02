@@ -31,6 +31,7 @@
     "openre.session.updated",
     "openre.session.ended",
     "openre.session.failed",
+    "openre.session.audience",
     "openre.output.healthy",
     "openre.output.failed",
     "openre.recording.requested",
