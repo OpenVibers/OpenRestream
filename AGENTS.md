@@ -51,7 +51,7 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   `rerun: false`, `took_over: 'rerun'`; the rerun's relay is the session's, so every output keeps its connection);
   `store.sessions.admit` of any other publisher ends an open rerun (`streamer_live`).
 - **Anything in** (`OPENRE_SOURCES`, off by default; the plan is `docs/anything-in.md`): `server/sources.js` (rules + store,
-  table `stream_sources`, migration 0035) and `server/api/sources.js` (`GET/POST /api/v1/streams/:id/sources`,
+  table `stream_sources`, migration 0036) and `server/api/sources.js` (`GET/POST /api/v1/streams/:id/sources`,
   `PATCH/DELETE …/:source`, `POST …/:source/start|stop`): an address OpenRestream pulls a stream's picture from; step 1
   is HTTP-FLV only. `workers/pull-sessions.js` in the RTMP ingest worker pulls what each stream should take (started by
   hand first, else `auto: when_nobody_is_live`) as a session with `media_info.source` `pull`: one GET through

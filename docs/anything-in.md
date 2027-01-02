@@ -44,7 +44,7 @@ picture from anything, with the safety first.
 
 ## Step 1 as built
 
-- `server/sources.js`: the rules and the store (table `stream_sources`, migration 0035). A source is
+- `server/sources.js`: the rules and the store (table `stream_sources`, migration 0036). A source is
   `{ id, stream_id, kind, name, url, has_login, auto: manual | when_nobody_is_live, started, session_id, error }`. `url`
   is the address without login and query; the whole address is sealed like a stream key. At most `OPENRE_SOURCES_MAX`
   (5) a person.
