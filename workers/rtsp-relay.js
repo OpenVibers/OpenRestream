@@ -10,7 +10,8 @@
  * - RTSPS over TLS, its certificate checked for the name;
  * - the login added by the relay (Basic or Digest, as the camera asks), so ffmpeg's command line, requests and answers
  *   hold neither the address nor the login. Answers are rewritten so every rtsp:// in them names the relay.
- * One connection is taken on the listener (with the token), then it closes. Silent for timeoutMs: it ends.
+ * One connection is taken on the listener (with the token), then it closes. Silent for timeoutMs: it ends. A camera is
+ * read only as fast as ffmpeg reads the relay, so one that sends faster than that fills no memory here.
  *
  *   openRtsp(url, { rule, timeoutMs }) -> { url (the loopback one), video, audio (null: no sound), close(), done }
  *     rejects with an OPENRE_SOURCE error in plain words, or the socket's own error (server/sources.js words()).
@@ -102,7 +103,7 @@ function camera(target, login, { onFrame, onEnd, timeoutMs }) {
     let ended = false;
     let idle = null;
     const end = (err) => { if (ended) return; ended = true; clearTimeout(idle); sock.destroy(); for (const w of waiting.values()) w.done(null, err); waiting.clear(); onEnd(err); };
-    const quiet = () => { clearTimeout(idle); idle = setTimeout(() => end(fail(`Nothing came from the camera for ${Math.round(timeoutMs / 1000)} s.`)), timeoutMs); };
+    const quiet = (why = `Nothing came from the camera for ${Math.round(timeoutMs / 1000)} s.`) => { clearTimeout(idle); idle = setTimeout(() => end(fail(why)), timeoutMs); };
     quiet();
     const send = (w) => {
         const m = { ...w.m, headers: w.m.headers.filter(([n]) => n.toLowerCase() !== 'authorization') };
@@ -139,6 +140,9 @@ function camera(target, login, { onFrame, onEnd, timeoutMs }) {
             send(w);
         }),
         media: (f) => { if (!ended) sock.write(f); },
+        // ffmpeg is behind: nothing more is read from the camera until it has caught up, for timeoutMs at most.
+        pause: () => { if (!ended) { sock.pause(); quiet('The camera sends more than can be taken in here.'); } },
+        resume: () => { if (!ended && sock.isPaused()) { quiet(); sock.resume(); } },
         end,
     };
 }
@@ -189,6 +193,7 @@ async function openRtsp(url, { rule, timeoutMs }) {
             ff.setTimeout(timeoutMs, () => { if (!cam) ff.destroy(); });
             ff.on('error', () => stop(null));
             ff.on('close', () => stop(null));
+            ff.on('drain', () => { if (cam) cam.resume(); });
             ff.on('data', reader((f) => cam && cam.media(f), async (m) => {
                 const [method, u, v] = m.first.split(' ');
                 const cseq = head(m, 'cseq');
@@ -199,7 +204,7 @@ async function openRtsp(url, { rule, timeoutMs }) {
                     if (to === null || (method !== 'OPTIONS' && method !== 'DESCRIBE') || closed) return ff.destroy();
                     server.close();
                     closing = () => stop(null);
-                    cam = camera(target, login, { onFrame: (f) => ff.write(f), onEnd: (err) => stop(err), timeoutMs });
+                    cam = camera(target, login, { onFrame: (f) => { if (!ff.write(f)) cam.pause(); }, onEnd: (err) => stop(err), timeoutMs });
                 }
                 if (to === null || v !== 'RTSP/1.0') return no(400, 'Bad Request');
                 if (!METHODS.has(method)) return no(405, 'Method Not Allowed');

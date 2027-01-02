@@ -14,7 +14,7 @@ const path = require('path');
 const dgram = require('dgram');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { reader } = require('../workers/rtsp-relay');
+const { reader, openRtsp } = require('../workers/rtsp-relay');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const { spawn } = require('child_process');
@@ -570,6 +570,32 @@ t('RTSP: private addresses, a name that turns private, a move, a wrong or missin
         assert.strictEqual(await ff.ask('SETUP', `${url}/@/live/garden/trackID=0`, [['Transport', 'RTP/AVP/TCP;unicast;interleaved=0-1']]), null);
         await ff.closed;
     } finally { for (const x of [elsewhere, mover, locked, udp, mute, hevc]) x.close(); }
+});
+
+t('RTSP: a camera that sends faster than ffmpeg reads waits at its own end, and every byte still comes', async () => {
+    let send;
+    const cam = await fakeRtsp({ sdp: SDP('H264'), media: (s) => { send = s; } });
+    const rule = { refusal: () => null, lookup: (host, opts, cb) => cb(null, '127.0.0.2', 4), tls: {} };
+    const r = await openRtsp(new URL(`rtsp://cam.example.com:${cam.port}/live/garden`), { rule, timeoutMs: 8000 });
+    try {
+        const ff = net.connect(Number(new URL(r.url).port), '127.0.0.1');
+        let got = 0, told = () => {};
+        ff.on('error', () => {});
+        ff.on('data', reader((f) => { got += f.length; }, (m) => told(m), () => {}));
+        const ask = (method, n, headers = '') => new Promise((ok) => { told = ok; ff.write(`${method} ${r.url} RTSP/1.0\r\nCSeq: ${n}\r\n${headers}\r\n`); });
+        assert.strictEqual(status(await ask('DESCRIBE', 1)), 200);
+        assert.strictEqual(status(await ask('SETUP', 2, 'Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n')), 200);
+        assert.strictEqual(status(await ask('PLAY', 3)), 200);
+        ff.pause(); // an encoder that is busy
+        const frame = Buffer.alloc(60000, 7), frames = 1000;
+        for (let i = 0; i < frames; i++) send(frame);
+        await new Promise((ok) => setTimeout(ok, 700));
+        const atCamera = Math.max(...[...cam.open].map((x) => x.writableLength));
+        assert.ok(atCamera > 30e6, `most of 60 MB still waits at the camera, not here: ${atCamera}`);
+        ff.resume();
+        await waitFor(() => got === frames * (frame.length + 4), { what: 'every byte', timeoutMs: 6000 });
+        ff.destroy();
+    } finally { r.close(); cam.close(); }
 });
 
 t('RTSPS: the relay speaks TLS to the camera and checks its certificate for the name', async () => {
