@@ -6,7 +6,10 @@
  *   places   per place (OpenVibe included): streams it was in, minutes with a number, average and peak viewers, minutes
  *            watched (an estimate, and it says so), chat lines, people, wrote before, paid when there were any; a number
  *            the place never gave is null and named in not_given, never guessed; minutes counted from only some of
- *            its destinations are named there as viewers_in_part.
+ *            its destinations are named there as viewers_in_part. People and wrote before count each writer once
+ *            over the days (audience_writers: one row a writer of the stream, with its place since migration 0035),
+ *            not once a stream; where rows from before 0035 (no place) could be a place's, its people and wrote
+ *            before are null with why 'counted_before_places'.
  *   week     7 × 24 (Monday first) in the caller's time zone, checked: the average viewers of all places together in
  *            each hour, the minutes and streams behind it; null for an hour the stream was never counted in.
  *   brought  per title and per category (audience_sessions): streams, average viewers, minutes watched; only with at
@@ -65,9 +68,12 @@ async function streamAudience(db, d, { days, tz, now }) {
     const places = new Map();
     const sessions = new Map();   // session → { minutes: Map(minute → viewers of all places), first }
     for (const r of rows) {
-        const p = places.get(r.place) || places.set(r.place, { place: r.place, streams: new Set(), n: 0, sum: 0, peak: null, lines: 0, people: 0, back: 0, paid: 0, why: null, part: 0, partWhy: null }).get(r.place);
+        const p = places.get(r.place) || places.set(r.place, { place: r.place, streams: new Set(), n: 0, sum: 0, peak: null, lines: 0, paid: 0, firstWriter: null, why: null, part: 0, partWhy: null }).get(r.place);
         p.streams.add(r.session_id);
-        for (const [k, c] of [['lines', 'lines'], ['people', 'people'], ['back', 'came_back'], ['paid', 'paid']]) p[k] += Number(r[c]);
+        p.lines += Number(r.lines);
+        p.paid += Number(r.paid);
+        // The minutes' people are per session (a writer in five streams is five): kept only to know when a place had some.
+        if (Number(r.people) > 0 && p.firstWriter == null) p.firstWriter = Number(r.minute);
         const s = sessions.get(r.session_id) || sessions.set(r.session_id, { minutes: new Map(), first: Number(r.minute) }).get(r.session_id);
         if (r.viewers == null) { if (r.why) p.why = r.why; continue; }
         // A count of only some of the place's destinations (one did not say): a part, named as such (server/audience.js).
@@ -76,6 +82,18 @@ async function streamAudience(db, d, { days, tz, now }) {
         p.n++; p.sum += v; p.peak = Math.max(p.peak ?? 0, v);
         s.minutes.set(Number(r.minute), (s.minutes.get(Number(r.minute)) || 0) + v);
     }
+
+    // Each writer once: a writer who wrote in the days has their row (their last line is in them; a row lives 30 days).
+    const writers = new Map((await db.many(`SELECT place, count(*)::int AS people, count(*) FILTER (WHERE came_back_at >= $2)::int AS back, max(seen_at) AS newest
+        FROM audience_writers WHERE stream_id = $1 AND seen_at >= $2 GROUP BY place`, [d.id, from])).map((w) => [w.place, w]));
+    // Rows from before 0035 have no place. Their writers' last line was at `newest` at the latest, so a place whose first
+    // writer of the days came after it cannot have any of them; one with writers before could, and is not guessed.
+    const placeless = writers.has(null) ? Number(writers.get(null).newest) : null;
+    const chatOf = (p) => {
+        const w = writers.get(p.place) || { people: 0, back: 0 };
+        const unsure = placeless != null && p.firstWriter != null && p.firstWriter <= placeless;
+        return { lines: p.lines, people: unsure ? null : w.people, wrote_before: unsure ? null : w.back, ...(p.paid ? { paid: p.paid } : {}) };
+    };
 
     const slot = slotter(tz);
     const cells = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => null));
@@ -111,11 +129,12 @@ async function streamAudience(db, d, { days, tz, now }) {
 
     return {
         stream_id: d.id, days, time_zone: tz, from: new Date(from).toISOString(), to: new Date(now).toISOString(), streams: list.length,
-        places: [...places.values()].map((p) => ({
+        places: [...places.values()].map((p) => ({ ...p, chat: p.place === 'openvibe' ? null : chatOf(p) })).map((p) => ({
             place: p.place, name: placeName(p.place), streams: p.streams.size, sampled_minutes: p.n,
             average: mean(p.sum, p.n), peak: p.peak, minutes_watched: watched(p.sum, p.n),
-            chat: p.place === 'openvibe' ? null : { lines: p.lines, people: p.people, wrote_before: p.back, ...(p.paid ? { paid: p.paid } : {}) },
+            chat: p.chat,
             not_given: [...(p.n ? [] : [{ what: 'viewers', why: p.why || 'no_sample' }]),
+                ...(p.chat && p.chat.people == null ? ['people', 'wrote_before'].map((what) => ({ what, why: 'counted_before_places' })) : []),
                 ...(p.part ? [{ what: 'viewers_in_part', why: p.partWhy, minutes: p.part }] : []), ...(p.place === 'openvibe' ? [{ what: 'chat', why: 'counted_by_openvibe_chat' }] : [])],
         })).sort((a, b) => (b.minutes_watched ? b.minutes_watched.value : -1) - (a.minutes_watched ? a.minutes_watched.value : -1)),
         week: {
