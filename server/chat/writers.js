@@ -31,12 +31,16 @@
  * admin, sealed on the destination like its stream key): POST /api/integrations/chat/send, through the same address check
  * as its reading (server/own-server.js). Owncast answers no id and the line comes back from the token's bot user, so our
  * copy is known by its text from a bot (account.bot_echo). Owncast publishes no chat limit: 15 in 30 s, as Kick.
+ * zap.stream (NIP-53 kind 1311, server/chat/zapstream.js createZapStreamWriter; account { nostr, user_id }): signed by the
+ * streamer's own Nostr signer through live-post's NIP-46 connection, only with its chat right (OPENRE_LIVE_POST_NOSTR_CHAT).
  * Errors are in plain words for the streamer's "last error"; a token or webhook address is never in one. A sign-in the
  * platform no longer takes (401) is `signInGone`: the relay marks that account "connect again" at once.
  */
 const TIMEOUT_MS = 5000;
 const { ownRequest } = require('../own-server');
 const { ownAddress } = require('./owncast');
+const { createZapStreamWriter } = require('./zapstream');
+const { createNostr } = require('../live-post/nostr');
 const tooFast = (place) => Object.assign(new Error(`${place} says we wrote too fast. We write less for a while.`), { rateLimited: true });
 
 const https = (u) => (typeof u === 'string' && /^https:\/\/[^\s"<>]+$/.test(u) && u.length <= 500 ? u : null);
@@ -255,7 +259,9 @@ function createOwncast(own) {
     };
 }
 
-function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls = {}, clock = { now: () => Date.now() }, youtubeUnits = 3000, own = {} } = {}) {
+/** `nostr`: createNostr's options (the tests' fakes); `publishers`: OPENRE_CHAT_ZAPSTREAM_PUBLISHERS. */
+function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls = {}, clock = { now: () => Date.now() }, youtubeUnits = 3000, own = {},
+    nostr = {}, publishers = [] } = {}) {
     const base = { twitch: 'https://api.twitch.tv', kick: 'https://api.kick.com', youtube: 'https://www.googleapis.com', telegram: 'https://api.telegram.org', ...urls };
 
     /** `explain(status, body)` may name a platform's own refusal in plain words first (an Error, or null). */
@@ -339,7 +345,8 @@ function createWriters({ fetchImpl = globalThis.fetch, env = process.env, urls =
     const youtube = createYouTube({ call, json, base: base.youtube, clock, units: youtubeUnits });
     const telegram = createTelegram(call, base.telegram);
     const owncast = createOwncast(own);
-    return { twitch, kick, discord, youtube, telegram, owncast };
+    const zapStream = createZapStreamWriter({ nostr: createNostr(nostr), publishers, clock, opts: { isAllowed: nostr.isAllowed, tls: nostr.tls } });
+    return { twitch, kick, discord, youtube, telegram, owncast, 'zap-stream': zapStream };
 }
 
 module.exports = { createWriters, pacificDay, OWNCAST_TOKEN, WEBHOOK, BOT_TOKEN, CHAT };
