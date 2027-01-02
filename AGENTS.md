@@ -198,14 +198,20 @@ cookie; cookies are SameSite=Lax.
 **A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
 machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
 `on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
-with `where: own` has its outputs given to that person's ready machines (the least loaded first), and has no
+with `where: own` has its outputs given to that person's ready machines heard from within two beats (`ownFreshMs`; one
+silent longer is not picked and makes no place wait, whatever its lease says; the least loaded first), and has no
 OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
-its outputs with a new epoch; an older epoch's report changes nothing. If the machine goes away, OpenVibe's server takes
+its outputs with a new epoch; an older epoch's report changes nothing. Its lease stays `OPENRE_WORKER_LEASE_MS`: Link
+stops its senders itself at lease − 2 beats (11 s) after its last answered heartbeat, so a shorter lease would let a
+10 s hiccup at home end its places. A report's progress keeps `kbps`, `fps`, `frames`, `dropped`, `speed`, `out_ms` and
+`bytes`; fps and frames of 0 (ffmpeg 6 with -c copy) are left out, and the pages show the time and bytes sent instead. If the machine goes away, OpenVibe's server takes
 over (the stream's `own_fallback`, on by default, migration 0024; off: the places wait for a machine): a place with no
 worker that waited `OPENRE_OWN_TAKEOVER_MS` (10 s) since it became pending, with none of the owner's machines ready, goes
-to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write), at most
+to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write; a place
+that was live waits for nothing, and the places a machine was sending when its lease ran out go to our server in that
+same tick, not to another machine of the person, `releaseSending`), at most
 OPENRE_MAX_DESTINATIONS places of a session in the order of the places. Such a place (`taken_at`) stays on our server until
 the session ends; new places and the next session go to the machine again. Each output, and `places` in `GET
 /api/v1/own-machines`, says where it runs now (`runs_on`: `own` or `server`, `taken_over`). A place told `stop` in one

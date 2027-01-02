@@ -84,7 +84,8 @@ function createWorkers({ db, config, clock }) {
         OWN_KIND,
         register,
         registerOwn,
-        ownReady: async (owner) => (await q.ownReady.all(owner, now() - config.workers.leaseMs)).map(shape),
+        /** The person's machines that may be given a place: ready, and heard from within two beats. */
+        ownReady: async (owner) => (await q.ownReady.all(owner, now() - config.workers.ownFreshMs)).map(shape),
         ofOwner: async (owner) => (await q.ofOwner.all(owner)).map(shape),
         /** The Link's machine rows still alive (one Link is one machine: a new sign-in ends the earlier run). */
         ofLink: async (link) => (await q.ofLink.all(link)).map(shape),

@@ -12,7 +12,8 @@
  *                    (deadline = now + drainMaxMs). New sessions then only reach the newest one.
  *   5. outputs       live sessions get their auto-start outputs; pending outputs are assigned to
  *                    the newest ready restream generation, or (where: own) to one of the owner's machines; with
- *                    none of them ready for OPENRE_OWN_TAKEOVER_MS, our server takes over (own_fallback on)
+ *                    none of them ready for OPENRE_OWN_TAKEOVER_MS, our server takes over (own_fallback on); a place
+ *                    that was live, or that a machine that went away was sending, is taken over at once
  *   6. keys          grace periods that ended become revocations; with OPENRE_ACCOUNT_KEYS a destination with no
  *                    key typed gets its connected account's (server/accounts/stream-keys.js, not waited for)
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
@@ -22,7 +23,7 @@
  * OPENRE_CHAT_RELAY): it reads the chats of the live sessions' destinations while this coordinator holds the lease, and
  * lets them all go when it loses the lease or stops, so only one process ever reads a chat.
  */
-const { KINDS } = require('./store/workers');
+const { KINDS, OWN_KIND } = require('./store/workers');
 const { assertNotDrill } = require('./config');
 const { createKeyFiller } = require('./accounts/stream-keys');
 const { createLivePoster } = require('./live-post');
@@ -82,7 +83,11 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             if (await store.workers.lose(w.id, 'heartbeat_missed')) {
                 out.lost++;
                 out.failed += await failSessionsOf(w, 'worker_lost');
-                await store.outputs.release(w.id);
+                // A person's machine that went away: the places it was sending go to our server in this tick
+                // (own_fallback on), not to another of the person's machines; the rest wait as before.
+                const sending = w.kind === OWN_KIND ? await store.outputs.releaseSending(w.id) : (await store.outputs.release(w.id), []);
+                const server = sending.length && config.outputs.ownMachines ? await store.workers.newestReady('restream') : null;
+                if (server) out.outputsTakenOver = (out.outputsTakenOver || 0) + await store.outputs.takeOver(server, { failed: sending });
                 log.warn(`[coordinator] worker ${w.kind}#${w.generation} (${w.id}) lost; sessions failed, outputs released`);
             }
         }
@@ -110,7 +115,7 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
         // Outputs of streams with where: own go to their owner's own machines only (OpenVibe.Link, kind restream-own).
         out.outputsAssigned += await store.outputs.assignOwn((owner) => store.workers.ownReady(owner));
         // The machine went away (own_fallback on): after OPENRE_OWN_TAKEOVER_MS our server takes the waiting places over.
-        if (restream && config.outputs.ownMachines) out.outputsTakenOver = await store.outputs.takeOver(restream);
+        if (restream && config.outputs.ownMachines) out.outputsTakenOver = (out.outputsTakenOver || 0) + await store.outputs.takeOver(restream);
         await store.outputs.stopOrphans();
         // 6. keys
         out.keysRevoked = await store.definitions.expireGraceKeys();

@@ -9,6 +9,7 @@ const { bootApi, request, userToken, serviceToken, manualClock, suite, silent, s
 const { createCoordinator } = require('../server/coordinator');
 const { open } = require('../server/own-seal');
 const { createToldStop } = require('../server/api/own-machines');
+const { progressWords } = require('../server/ui/routes');
 
 const t = suite('own-machines');
 const LINK_A = 'lnk_01J0000000000000000000000A';
@@ -137,22 +138,22 @@ t('a person\'s machines carry all of their places, share them, and see nobody el
         assert.strictEqual(await count(rt, b.id), 12);
         assert.strictEqual(await count(rt, server.id), 0);
 
-        // The last machine's lease runs out: the outputs wait for a machine of the person (our server takes over only
-        // after OPENRE_OWN_TAKEOVER_MS, below).
+        // The last machine's lease runs out: the place that was live is empty now, so our server takes it at once; the
+        // others wait for a machine of the person (our server takes them only after OPENRE_OWN_TAKEOVER_MS, below).
         clock.advance(rt.config.workers.leaseMs + 1);
         await rt.store.workers.heartbeat(server.id);
         await rt.store.workers.heartbeat(other.id);
         await rt.store.workers.heartbeat(ingest.id);
         await coordinator.syncTick();
         assert.strictEqual((await rt.store.workers.get(b.id)).state, 'lost');
-        assert.strictEqual(await count(rt, server.id), 0);
+        assert.deepStrictEqual((await rt.store.outputs.forWorker(server.id)).map((o) => o.id), [first.id]);
         assert.strictEqual(await count(rt, other.id), 0);
         const c = await register(api, LINK_A, OWNER, 'Home PC');
         await coordinator.syncTick();
-        assert.strictEqual(await count(rt, c.id), 12, 'back on the machine once it signs in again');
+        assert.strictEqual(await count(rt, c.id), 11, 'the rest are back on the machine once it signs in again');
 
         const list = await request(api.base, 'GET', '/api/v1/own-machines', { token: me });
-        assert.deepStrictEqual(list.body.machines.map((m) => [m.name, m.carries]), [['Home PC', 12]]);
+        assert.deepStrictEqual(list.body.machines.map((m) => [m.name, m.carries]), [['Home PC', 11]]);
     } finally { await api.close(); }
 });
 
@@ -625,6 +626,162 @@ t('two coordinators at once never both give one place away, nor more than 10', a
         const rows = await rt.db.prepare('SELECT COUNT(*) AS n FROM outputs WHERE session_id = ? AND taken_at IS NOT NULL').get(sessionId);
         assert.strictEqual(Number(rows.n), 10);
     } finally { await api.close(); }
+});
+
+/** The machine's heartbeat through the API, and each place it is given reported live. */
+async function sending(api, m) {
+    const hb = await request(api.base, 'POST', `/api/v1/own-machine/${m.id}/heartbeat`, { token: m.token });
+    assert.strictEqual(hb.status, 200, hb.text);
+    for (const o of hb.body.outputs) {
+        const r = await request(api.base, 'POST', `/api/v1/own-machine/${m.id}/outputs/${o.id}/report`, { token: m.token, body: { epoch: o.epoch, state: 'live' } });
+        assert.strictEqual(r.body.applied, true);
+    }
+    return hb.body.outputs;
+}
+
+const addPlace = async (api, me, id, name) => assert.strictEqual((await request(api.base, 'POST', `/api/v1/streams/${id}/destinations`, { token: me,
+    body: { platform: 'custom', name, server_url: 'rtmp://127.0.0.1:19350/app', stream_key: `live_key_${name}` } })).status, 201);
+
+t('a machine silent for more than two beats is not given a new place, whatever its lease says', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, me, id, ingestId } = await ownLive(api, 1);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const b = await register(api, LINK_B, OWNER, 'Laptop');
+        // b carries nothing, so it would be the first pick; but it is silent for two beats and a bit, a keeps beating.
+        await later(rt, clock, 2 * rt.config.workers.heartbeatMs + 1, ingestId, a.id);
+        assert.strictEqual((await rt.store.workers.get(b.id)).state, 'ready', 'its lease has not run out');
+        await addPlace(api, me, id, 'second');
+        await coordinator.syncTick();
+        assert.deepStrictEqual([await count(rt, a.id), await count(rt, b.id)], [2, 0]);
+        // Heard from again: it is picked as before.
+        await later(rt, clock, 0, b.id);
+        await addPlace(api, me, id, 'third');
+        await coordinator.syncTick();
+        assert.deepStrictEqual([await count(rt, a.id), await count(rt, b.id)], [2, 1]);
+    } finally { await api.close(); }
+});
+
+/** Steps the clock a second at a time (our workers and the awake machines beating) until pred, at most `max` seconds. */
+async function secondsUntil(rt, clock, coordinator, awake, pred, max = 60) {
+    for (let s = 1; s <= max; s++) {
+        await later(rt, clock, 1000, ...awake);
+        await coordinator.syncTick();
+        if (await pred()) return s;
+    }
+    return null;
+}
+
+t('after one failed machine the next try is our server, not the person\'s other machine, and in the same tick', async () => {
+    for (const fallback of [true, false]) {
+        const clock = manualClock();
+        const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+        const { rt } = api;
+        try {
+            const { coordinator, me, id, sessionId, ingestId } = await ownLive(api, 2);
+            if (!fallback) await request(api.base, 'PATCH', `/api/v1/streams/${id}`, { token: me, body: { own_fallback: false } });
+            const server = await rt.store.workers.register({ kind: 'restream' });
+            await rt.store.workers.ready(server.id);
+            const a = await register(api, LINK_A, OWNER, 'Home PC');
+            await coordinator.syncTick();
+            const held = await sending(api, a);
+            assert.strictEqual(held.length, 2);
+            const b = await register(api, LINK_B, OWNER, 'Laptop');
+            // a is cut off without a word; b beats on.
+            const s = await secondsUntil(rt, clock, coordinator, [server.id, ingestId, b.id], async () => (await rt.store.workers.get(a.id)).state === 'lost');
+            assert.strictEqual(s, Math.floor(rt.config.workers.leaseMs / 1000) + 1, 'lost once its lease ran out');
+            if (!fallback) {
+                assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [0, 2, 0], 'own_fallback off: the person\'s other machine');
+                continue;
+            }
+            assert.deepStrictEqual(await where(rt, sessionId, [server.id], [b.id]), [2, 0, 0], 'on our server in the tick a was lost');
+            // a comes back: told to sign in again before anything else, and what it held is no longer its epoch.
+            assert.strictEqual((await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token })).status, 404);
+            for (const o of held) {
+                assert.strictEqual(await rt.store.outputs.report(o.id, { state: 'live' }, { workerId: a.id, outputEpoch: o.epoch }), null);
+                assert.ok((await rt.store.outputs.outputRow(o.id)).delivery_epoch > o.epoch);
+            }
+        } finally { await api.close(); }
+    }
+});
+
+t('a place that was live is taken over at once; one that never went live still waits OPENRE_OWN_TAKEOVER_MS', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, sessionId, ingestId } = await ownLive(api, 2);
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const hb = (await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token })).body.outputs;
+        await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/outputs/${hb[0].id}/report`, { token: a.token, body: { epoch: hb[0].epoch, state: 'live' } });
+        // The machine says stop (Link quits): both places are pending with nobody, and none of the person's machines is there.
+        assert.strictEqual((await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/stop`, { token: a.token })).status, 204);
+        await coordinator.syncTick();
+        assert.deepStrictEqual((await rt.store.outputs.forWorker(server.id)).map((o) => o.id), [hb[0].id], 'the live one, with no wait');
+        await later(rt, clock, rt.config.outputs.ownTakeoverMs - 1, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [1, 0, 1]);
+        await later(rt, clock, 1, server.id, ingestId);
+        await coordinator.syncTick();
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [2, 0, 0]);
+    } finally { await api.close(); }
+});
+
+t('a 10 s hiccup at home changes nothing: the machine keeps its places and epochs, and its lease is not shortened', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, sessionId, ingestId } = await ownLive(api, 2);
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const pair = sealPair();
+        const token = linkToken(LINK_A, OWNER);
+        const signIn = await request(api.base, 'POST', '/api/v1/own-machine/register', { token, body: { seal_key: pair.seal_key } });
+        const a = { id: signIn.body.machine.id, token };
+        // Link stops its senders itself at lease − 2 beats after its last answered heartbeat: after a 10 s hiccup, and
+        // before we may give its places to anybody else.
+        const { lease_ms: lease, heartbeat_ms: beat } = signIn.body;
+        assert.ok(lease - 2 * beat > 10000 && lease - 2 * beat < lease, `lease ${lease}, beat ${beat}`);
+        await coordinator.syncTick();
+        const held = await sending(api, a);
+        // 10 s without a word, and the beat after it.
+        for (let s = 0; s < 12; s++) {
+            await later(rt, clock, 1000, server.id, ingestId);
+            await coordinator.syncTick();
+        }
+        assert.strictEqual((await rt.store.workers.get(a.id)).state, 'ready');
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id]), [0, 2, 0]);
+        const back = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token });
+        assert.deepStrictEqual(back.body.outputs.map((o) => [o.id, o.epoch, o.desired]), held.map((o) => [o.id, o.epoch, 'run']));
+    } finally { await api.close(); }
+});
+
+t('a copied stream\'s progress (ffmpeg 6, -c copy: frame 0, fps 0) shows time and bytes sent, never 0 fps', async () => {
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock: manualClock() });
+    const { rt } = api;
+    try {
+        const { coordinator } = await ownLive(api, 1);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        await coordinator.syncTick();
+        const [o] = (await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/heartbeat`, { token: a.token })).body.outputs;
+        const r = await request(api.base, 'POST', `/api/v1/own-machine/${a.id}/outputs/${o.id}/report`, { token: a.token,
+            body: { epoch: o.epoch, state: 'live', progress: { frames: 0, fps: 0, kbps: 2500, out_ms: 61000, bytes: 19000000, speed: -1 } } });
+        assert.strictEqual(r.body.applied, true);
+        const kept = JSON.parse((await rt.store.outputs.outputRow(o.id)).progress);
+        assert.deepStrictEqual(kept, { kbps: 2500, out_ms: 61000, bytes: 19000000 });
+        assert.strictEqual(progressWords(kept), '2500 kbit/s · 1:01 sent · 19.0 MB');
+    } finally { await api.close(); }
+    // Our own worker's progress as before; a count of none says nothing, not "0 fps" or "?".
+    assert.strictEqual(progressWords({ frame: 900, fps: 30, bitrate_kbps: 6000, speed: 1, out_ms: 3723000 }), '30 fps · 6000 kbit/s · 1:02:03 sent · speed 1');
+    assert.strictEqual(progressWords({ frame: 0, fps: 0, speed: 0 }), '');
+    assert.strictEqual(progressWords(null), '');
 });
 
 t.run();

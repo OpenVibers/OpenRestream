@@ -40,6 +40,25 @@ const { REASONS: LIVE_REASONS } = require('../live-link');
 // A channel URL comes from Live's answer; only an http(s) URL becomes a link.
 const httpUrl = (u) => (/^https?:\/\/[^\s"'<>]+$/.test(String(u || '')) ? String(u) : null);
 const pill = (state) => `<span class="pill ${esc(state)}">${esc(state)}</span>`;
+const positive = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
+/**
+ * A place's progress in words. Frames and fps only when ffmpeg counts them (ffmpeg 6 with -c copy says 0 while the
+ * picture runs): else the time and bytes sent; nothing at all when it says none of these, never "0 fps" or "?".
+ */
+function progressWords(p) {
+    if (!p) return '';
+    const kbps = p.bitrate_kbps ?? p.kbps;
+    const t = Math.floor(p.out_ms / 1000);
+    const two = (n) => String(n).padStart(2, '0');
+    const h = Math.floor(t / 3600);
+    return [
+        positive(p.fps) && `${p.fps} fps`,
+        typeof kbps === 'number' && Number.isFinite(kbps) && `${kbps} kbit/s`,
+        positive(p.out_ms) && `${h ? `${h}:${two(Math.floor(t / 60) % 60)}` : Math.floor(t / 60)}:${two(t % 60)} sent`,
+        positive(p.bytes) && `${(p.bytes / 1e6).toFixed(1)} MB`,
+        positive(p.speed) && `speed ${p.speed}`,
+    ].filter(Boolean).map((x) => esc(x)).join(' · ');
+}
 
 // The front page's description reaches the <meta>, og:*/twitter:* and the softwareApp JSON-LD from
 // one place (server/ui/layout.js clips it to 160 for the meta tags).
@@ -549,7 +568,7 @@ ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th>
                 const o = await outFor(x.id);
                 return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
-<td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
+<td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
@@ -893,7 +912,7 @@ ${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</stro
 <tr><th>Recording</th><td>${rec ? `${pill(rec.state)} ${rec.media_vod_id ? `Media ${esc(rec.media_app)} VOD ${esc(rec.media_vod_id)}` : ''} ${esc(rec.last_error || '')}${rec.media_app === config.media.videosAppId ? `<br>Private, in <a href="${esc(config.videoUrl)}/me/videos">your videos on OpenVibe.Video</a> once it is ready.` : ''}` : '<span class="muted">none</span>'}</td></tr>
 <tr><th>Playback</th><td>${pb && pb.flv && pb.flv.public_url && s.state === 'live' ? `<a class="mono" href="${esc(pb.flv.public_url)}">${esc(pb.flv.public_url)}</a> (HTTP-FLV)` : '—'}</td></tr>
 </table>${open ? form(req, `/sessions/${s.id}/end`, '<button type="submit" class="danger">End session</button>', { confirm: 'Disconnect the encoder?' }) : ''}</div>
-<h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Outputs</h2>${outputs.length ? `<table data-ovk-scroll><tr><th>Output</th><th>State</th><th>Health</th><th>Restarts</th></tr>${(await outputs.map(o => `<tr><td class="mono">${esc(o.id)}<br><span class="muted">${esc(o.destination_id)}</span></td><td>${pill(o.state)}</td><td>${o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s` : ''} ${esc(o.last_error || '')}</td><td>${esc(o.restart_attempts)}/${esc(o.max_restart_attempts)}</td></tr>`)).join('')}</table>` : kit.empty({ icon: 'link', text: 'Delivery health appears here when this session sends to a destination.' })}
+<h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Outputs</h2>${outputs.length ? `<table data-ovk-scroll><tr><th>Output</th><th>State</th><th>Health</th><th>Restarts</th></tr>${(await outputs.map(o => `<tr><td class="mono">${esc(o.id)}<br><span class="muted">${esc(o.destination_id)}</span></td><td>${pill(o.state)}</td><td>${progressWords(o.progress)} ${esc(o.last_error || '')}</td><td>${esc(o.restart_attempts)}/${esc(o.max_restart_attempts)}</td></tr>`)).join('')}</table>` : kit.empty({ icon: 'link', text: 'Delivery health appears here when this session sends to a destination.' })}
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Lifecycle</h2><table data-ovk-scroll>${(await store.sessions.transitions(s.id)).map(t => `<tr><td>${esc(iso(t.at))}</td><td>${esc(t.from_state || '·')} → ${pill(t.to_state)}</td><td>${esc(t.reason || '')}</td><td class="mono muted">${esc(t.actor || '')}</td></tr>`).join('')}</table>`,
         });
     });
@@ -909,4 +928,4 @@ ${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</stro
     return router;
 }
 
-module.exports = { createUiRouter, csrfFor };
+module.exports = { progressWords, createUiRouter, csrfFor };
