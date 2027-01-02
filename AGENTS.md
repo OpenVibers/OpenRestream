@@ -47,7 +47,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   that already ended, or any answer after the take-over or the stop, changes nothing; between two files no card plays,
   `cardArgsOf` → null). Copied (`-c copy`, no mark) when it fits every place that takes the rerun as it was streamed (its
   session's media_info: H.264 + AAC within each place's catalogue limits, `copies`, read again each beat); else encoded
-  once at nice 19 with "Recorded <day>" on the picture. The streamer's source takes over at its first keyframe and the
+  once at nice 19 with "Recorded <day>" on the picture. Each start (`onPlay`) merges `recording_id` and `recorded_at` (that
+  recording's start, ISO) into the session's media_info, in order, only while it is an open rerun
+  (`store.sessions.setRerunPlaying`): what OpenVibe.Live shows as the recording's day. The streamer's source takes over at its first keyframe and the
   recording stops. The picker (`server/rerun-offers.js`) asks Media for each recording (never its bytes; kept 5 min, 3 s
   at most): `offered` false with `why_not`, null when Media did not answer. The sessions are `workers/rerun-sessions.js`, run by the RTMP ingest worker each heartbeat:
   `media_info.source` 'rerun' (`rerun: true` in answers and events, not recorded, not live-posted, outputs only where

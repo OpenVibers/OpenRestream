@@ -71,13 +71,15 @@ function rerunArgs({ url, recordedAt, timeZone = 'UTC', copy = false }) {
  * One session's reruns. start() plays the first recording that may play (→ { playing: recording id } or { why }); each
  * one that ends is followed by the next, asked of Media again; onEnd(why) once none may play any more, none could be
  * played, or Media could not be asked. copyOf(recording): whether it is passed on as it is (asked each time one plays,
- * so a place added meanwhile counts). relay is the session's hold relay: subscribe() its readers.
+ * so a place added meanwhile counts). onPlay(recording): a new one starts playing (each time, the first too; never once
+ * the streamer took over), so the session can say which and from which day. relay is the session's hold relay:
+ * subscribe() its readers.
  * handOver({ params, card, onLost, onBack }): the streamer goes live in this same session. What plays goes on until the
  * streamer's first keyframe, then stops; no recording is asked for or started again, and after that the relay is the
  * caller's (a lost source: the ordinary card with params(), or none when card is false).
  */
 function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', media, config, log = console, spawnImpl, params = () => ({}), onEnd = () => {},
-    recheckMs = RECHECK_MS, copyOf = () => false }) {
+    recheckMs = RECHECK_MS, copyOf = () => false, onPlay = () => {} }) {
     let now = null; // { recording, url, withdrawn }: what plays now; null between two, once the live picture took over, or at the end
     let cursor = null; // the recording id played last: the next is asked for after it
     let ended = false;
@@ -139,6 +141,7 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         cursor = p.recording.id;
         relay.play();
         log.log(`[rerun] ${sessionId}: plays ${p.recording.id} (${p.copy ? 'copied' : 'encoded'})`);
+        try { onPlay(p.recording); } catch (err) { log.error(`[rerun] ${sessionId}: onPlay: ${err.message}`); }
         watch(p);
         return { playing: p.recording.id };
     }
