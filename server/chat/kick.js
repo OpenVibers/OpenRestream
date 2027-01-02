@@ -15,6 +15,9 @@
  * Kick's lines carry emotes as "[emote:37226:KEKW]": the text keeps the name and the emote its place (code points,
  * as Twitch). Kick sends no pictures in chat: picture stays null. A connection that does not reach the room within
  * answerMs, or goes silent past Pusher's activity timeout plus answerMs, is given up so the relay reconnects.
+ * Gifted subs (GiftedSubscriptionsEvent) are one line of the gifter with `gift.count`, never the names of those who got
+ * them; a subscription (SubscriptionEvent) is a line with `member_months`. Neither has an id, so theirs is a hash of the
+ * event's body, as Rumble's lines are told apart (server/chat/rumble.js). Kick gives no amount and no tier for them.
  */
 const crypto = require('crypto');
 const WebSocket = require('ws');
@@ -65,6 +68,27 @@ function lineOf(p, room) {
         emotes,
         reply_to: (p.type === 'reply' && orig && idOf(orig.id)) || null,
         born_at: Date.parse(p.created_at) || null,
+    };
+}
+
+/** A GiftedSubscriptionsEvent or SubscriptionEvent as the relay's line, or null when it gifts nothing or names nobody. */
+function subLineOf(event, p, raw) {
+    const gift = event === 'App\\Events\\GiftedSubscriptionsEvent';
+    const name = typeof (gift ? p.gifter_username : p.username) === 'string' ? (gift ? p.gifter_username : p.username).trim() : '';
+    const count = gift && Array.isArray(p.gifted_usernames) ? p.gifted_usernames.length : 0;
+    const months = Number(p.months);
+    const m = Number.isInteger(months) && months >= 1 ? Math.min(months, 1200) : 1;
+    // A gift without a gifter's name (given anonymously) still goes out, as "Someone"; a sub without a name does not.
+    if (gift ? !count : !name) return null;
+    const born = Date.parse(p.created_at);
+    return {
+        id: `s${crypto.createHash('sha256').update(String(raw)).digest('base64url').slice(0, 23)}`,
+        text: gift ? `${name || 'Someone'} gifted ${count} sub${count === 1 ? '' : 's'}` : `${name} subscribed${m > 1 ? ` for ${m} months` : ''}`,
+        writer: { id: null, login: name ? name.toLowerCase() : null, name: name || null, color: null, picture: null, badges: [], owner: false },
+        emotes: [],
+        reply_to: null,
+        born_at: Number.isFinite(born) ? born : null,
+        ...(gift ? { gift: { count: Math.min(count, 10000) } } : { member_months: m }),
     };
 }
 
@@ -167,6 +191,9 @@ function createKickDriver({ fetchImpl = globalThis.fetch, WebSocketImpl = WebSoc
                     if (p.code >= 4000 && p.code < 4300) ws.close();
                 } else if (msg.event === 'App\\Events\\ChatMessageEvent') {
                     on.line(lineOf(p, slug));
+                } else if (msg.event === 'App\\Events\\GiftedSubscriptionsEvent' || msg.event === 'App\\Events\\SubscriptionEvent') {
+                    const l = msg.channel === chatChannel && subLineOf(msg.event, p, typeof msg.data === 'string' ? msg.data : JSON.stringify(msg.data));
+                    if (l) on.line(l);
                 } else if (msg.event === 'App\\Events\\MessageDeletedEvent') {
                     const id = idOf(p.message && p.message.id);
                     if (id) on.deleted({ ids: [id] });
@@ -204,4 +231,4 @@ function createKickDriver({ fetchImpl = globalThis.fetch, WebSocketImpl = WebSoc
     return { platform: 'kick', connect };
 }
 
-module.exports = { createKickDriver, parseEmotes, lineOf, KICK_PUSHER_FALLBACK };
+module.exports = { createKickDriver, parseEmotes, lineOf, subLineOf, KICK_PUSHER_FALLBACK };

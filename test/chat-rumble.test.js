@@ -68,14 +68,16 @@ t('an address is Rumble\'s own https one; lines are told apart by livestream, wr
     assert.notStrictEqual(linesOf({ livestreams: [{ id: 'v2', chat: body.livestreams[0].chat }] })[0].id, lines[0].id, 'another livestream, another line');
 });
 
-t('a rant is a line marked with its amount, once, apart from plain lines; the viewers are what the live ones watch', () => {
+t('a rant is a line with its amount in paid, once, apart from plain lines; the viewers are what the live ones watch', () => {
     // The shape of the help article's recent_rants: amount_cents and amount_dollars, the rant also in recent_messages.
     const body = { livestreams: [{ id: 'v1', is_live: true, watching_now: 19, chat: {
         recent_messages: [said('A_Viewer', 1, 'hi'), said('B_Viewer', 2, 'Rant Message', ['premium'])],
         recent_rants: [rant('B_Viewer', 2, 'Rant Message', 500), rant('C_Viewer', 3, 'a bit more', 550), { ...rant('D_Viewer', 4, '', 0), amount_dollars: 2 }, rant('E_Viewer', 5, 'none said', 0)] } }] };
     const lines = linesOf(body);
-    assert.deepStrictEqual(lines.map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hi'], ['B_Viewer', 'Rant $5: Rant Message'], ['C_Viewer', 'Rant $5.50: a bit more'],
-        ['D_Viewer', 'Rant $2'], ['E_Viewer', 'Rant: none said']], 'the rant is not a plain line too; dollars when cents are not given; no amount, no number');
+    assert.deepStrictEqual(lines.map((l) => [l.writer.name, l.text, l.paid]), [['A_Viewer', 'hi', undefined],
+        ['B_Viewer', 'Rant Message', { kind: 'rant', amount_minor: 500, currency: 'USD' }], ['C_Viewer', 'a bit more', { kind: 'rant', amount_minor: 550, currency: 'USD' }],
+        ['D_Viewer', 'Rant', { kind: 'rant', amount_minor: 200, currency: 'USD' }], ['E_Viewer', 'none said', undefined]],
+        'the rant is not a plain line too; its own words, the amount in paid (dollars when cents are not given); no amount, no paid, the line still goes');
     assert.deepStrictEqual(lines[1].writer.badges, [{ id: 'rant', version: '500' }, { id: 'premium', version: null }]);
     assert.deepStrictEqual(lines[4].writer.badges[0], { id: 'rant', version: null });
     assert.match(lines[1].id, /^r[A-Za-z0-9_-]{23}$/);
@@ -100,7 +102,7 @@ t('a rant that expires while its words stay in recent_messages is not sent again
     const h = driver.connect('live-stream-api', { open() {}, line: (l) => got.push(l.text), deleted() {}, viewers() {}, closed: (w) => got.push(`closed: ${w}`) }, { destination_id: 'dst_expired' });
     await waitFor(() => polls >= 4, { what: 'polls after the rant expired' });
     h.close();
-    assert.deepStrictEqual(got, ['Rant $5: paid words', 'hi'], 'the rant once, its copy never');
+    assert.deepStrictEqual(got, ['paid words', 'hi'], 'the rant once, its copy never');
 });
 
 t('the address is sealed on a Rumble destination, never shown, kept on an edit, only for Rumble, and the room says only that one is saved', async () => {
@@ -154,14 +156,14 @@ t('a Rumble chat is polled: recent lines once each, old ones not, an address ref
     rumble.state.watching = 7;
     rumble.state.rants.push(rant('R_Viewer', 1, 'paid words', 1000));
     await waitFor(() => lines().length === 2 && relay.status()[0].viewers.count === 7, { what: 'the rant and the new count' });
-    assert.deepStrictEqual([lines()[1].text, lines()[1].writer.badges[0]], ['Rant $10: paid words', { id: 'rant', version: '1000' }]);
+    assert.deepStrictEqual([lines()[1].text, lines()[1].paid, lines()[1].writer.badges[0]], ['paid words', { kind: 'rant', amount_minor: 1000, currency: 'USD' }, { id: 'rant', version: '1000' }]);
     rumble.state.rants = [];
     rumble.state.chat.push(said('B_Viewer', 1, 'twice'), said('B_Viewer', 1, 'twice'));
     rumble.state.now = NOW + 2;
     await waitFor(() => lines().length === 4, { what: 'the new lines' });
     const polls = rumble.asked.length;
     await waitFor(() => rumble.asked.length >= polls + 3, { what: 'more polls' });
-    assert.deepStrictEqual(lines().map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hello'], ['R_Viewer', 'Rant $10: paid words'], ['B_Viewer', 'twice'], ['B_Viewer', 'twice']], 'each once, old ones never');
+    assert.deepStrictEqual(lines().map((l) => [l.writer.name, l.text]), [['A_Viewer', 'hello'], ['R_Viewer', 'paid words'], ['B_Viewer', 'twice'], ['B_Viewer', 'twice']], 'each once, old ones never');
     const [a] = lines();
     assert.deepStrictEqual([a.room, a.platform, a.writer.badges, a.born_at, a.emotes, a.reply_to], ['live-stream-api', 'rumble', [{ id: 'premium', version: null }], '2026-12-31T23:59:55.000Z', [], null]);
     for (const l of lines()) assert.ok(schemaOf['openre.chat.message'](l), JSON.stringify(schemaOf['openre.chat.message'].errors));
@@ -174,7 +176,7 @@ t('a Rumble chat is polled: recent lines once each, old ones not, an address ref
     saved = rumble.url('second_secret_key');
     await waitFor(() => lines().length === 5, { what: 'the line after the new address' });
     assert.strictEqual(relay.status()[0].state, 'connected');
-    assert.deepStrictEqual(lines().map((l) => l.text), ['hello', 'Rant $10: paid words', 'twice', 'twice', 'after the new one'], 'a reconnect sends nothing twice');
+    assert.deepStrictEqual(lines().map((l) => l.text), ['hello', 'paid words', 'twice', 'twice', 'after the new one'], 'a reconnect sends nothing twice');
     rumble.state.live = false;
     await waitFor(() => relay.status()[0].viewers && relay.status()[0].viewers.live === false, { what: 'the stream ended there' });
     assert.strictEqual(relay.status()[0].viewers.count, 0);

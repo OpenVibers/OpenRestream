@@ -31,10 +31,13 @@
  * says "Not connected" and nothing is written; a sign-in the platform refused (401) is marked "connect again" at once
  * (`accounts.refused(account)`). Without an account, `accounts.chatNeed(target)` says why (not_connected, no_right,
  * connect_again, other_channel): it is the status's `connect`, and connectLine() makes one plain line of them for the
- * stream page and the API. Lines are never logged.
+ * stream page and the API. A paid line the relay read (`paid(id, paid)`, kept for the last SEEN_MAX of them) is named
+ * in words where it goes, as no chat written to has a field for it: "alex (Twitch): gave 500 bits: hi",
+ * "bob (Rumble): $5.00 rant: hi". Lines are never logged.
  */
 const catalogue = require('../catalogue');
 const { goneWords, placeWrites } = require('./places');
+const { paidWords } = require('./paid');
 
 const ECHO_MS = 60_000;
 const COPY_MS = 10 * 60_000;
@@ -98,6 +101,8 @@ function render(line, links) {
         if (Number.isInteger(e.start) && Number.isInteger(e.end) && e.end >= e.start && e.name) chars.splice(e.start, e.end - e.start + 1, e.name);
     }
     let text = oneLine(chars.join(''));
+    const paid = paidWords(line.paid);
+    if (paid) text = `${paid}: ${text}`;
     if (line.reply_to_name) text = `→ ${clip(oneLine(line.reply_to_name), NAME_MAX)} ${text}`;
     if (links && /^https:\/\//.test(line.picture_url || '')) text += ` ${line.picture_url}`;
     return text;
@@ -143,6 +148,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
     const now = () => clock.now();
     const dests = new Map(); // destination id -> { target, queue, sent, echoes, ids, … }
     const seen = new Map(); // line id -> at (once)
+    const paidOf = new Map(); // line id -> what the relay read it was paid with
     const copies = new Map(); // line id -> { at, list: [{ d, id }] }
     const gone = new Map(); // line ids deleted -> { at, streams: the streams it was deleted on, null for every stream }
     const running = new Set();
@@ -172,6 +178,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         if (seen.has(line.id) || isGone(line)) return 0;
         seen.set(line.id, now());
         while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value);
+        if (paidOf.has(line.id)) { line = { ...line, paid: paidOf.get(line.id) }; paidOf.delete(line.id); }
         let n = 0;
         const home = line.born_on === 'openvibe';
         const channels = new Set();
@@ -422,6 +429,7 @@ function createRelayOut({ writers = {}, accounts = { forDestination: async () =>
         deleted,
         deletedFrom,
         isEcho,
+        paid(id, p) { paidOf.delete(id); paidOf.set(id, p); while (paidOf.size > SEEN_MAX) paidOf.delete(paidOf.keys().next().value); },
         pumpAll: () => { for (const d of dests.values()) pump(d); },
         stopAll: () => { for (const d of dests.values()) clearTimeout(d.timer); dests.clear(); },
         flush: async () => { while (running.size) await Promise.all([...running]); },

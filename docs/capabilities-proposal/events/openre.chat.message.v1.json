@@ -192,6 +192,104 @@
     "echo": {
       "type": "boolean",
       "description": "true when OpenRestream wrote this line itself (it is never sent out again)."
+    },
+    "paid": {
+      "description": "What the platform says this line was paid with, as the platform reports it: a Rumble rant, a YouTube Super Chat or Super Sticker, Twitch Bits, a tip. OpenVibe never took, holds or passes on this money: never a balance, a payout, a purchase or a reason to grant anything. Bits are counted in bits, never turned into money (no amount_minor, no currency). Every other kind has an amount and its currency, never a made-up or converted one: when the platform does not say the currency, the line has no paid. Left out for a line nobody paid for.",
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "Money: a rant (Rumble), a Super Chat or Super Sticker (YouTube), a tip (any other platform that says a line was paid), with its amount and currency.",
+          "required": [
+            "kind",
+            "amount_minor",
+            "currency"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "rant",
+                "super_chat",
+                "super_sticker",
+                "tip"
+              ]
+            },
+            "amount_minor": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "The amount in the currency's ISO 4217 minor unit (cents for USD, yen for JPY, fils for KWD): 500 is $5.00."
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$",
+              "description": "ISO 4217, the currency the platform says was paid; never assumed, never converted."
+            },
+            "tier": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "description": "A band to show it by, 1 the smallest to 5 the largest: the platform's own band where it has one (YouTube's tier, 6 and above as 5; Twitch's cheer tiers 1, 100, 1000, 5000 and 10000 bits). Left out when the platform has none; the amount is the truth."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "description": "Twitch Bits: how many were cheered, never a money amount.",
+          "required": [
+            "kind",
+            "bits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bits"
+            },
+            "bits": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "description": "How many Twitch Bits were cheered."
+            },
+            "tier": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5,
+              "description": "A band to show it by, 1 the smallest to 5 the largest: the platform's own band where it has one (YouTube's tier, 6 and above as 5; Twitch's cheer tiers 1, 100, 1000, 5000 and 10000 bits). Left out when the platform has none; the amount is the truth."
+            }
+          }
+        }
+      ]
+    },
+    "gift": {
+      "type": "object",
+      "description": "The line says the writer gifted subscriptions or memberships to others (Twitch gift subs, Kick gifted subs, YouTube gifted memberships): how many, never to whom. One gift is one line: a platform's separate line for each one who got one is no gift of its own. No amount is made up for it (no paid).",
+      "required": [
+        "count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "How many subscriptions or memberships were gifted."
+        },
+        "tier": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "The subscription's tier where the platform numbers them (Twitch: 1000 is 1, 2000 is 2, 3000 is 3). Left out when it has none."
+        }
+      }
+    },
+    "member_months": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1200,
+      "description": "The line says the writer subscribed or is a member, and for how many months in all (1 for a new one): a Twitch sub or resub, a YouTube new member or milestone, a Kick subscription. Left out on every other line."
     }
   },
   "if": {
