@@ -119,19 +119,25 @@ t('OBS sends HEVC (enhanced RTMP) and Live\'s server takes HEVC: it goes on as H
 
 t('HEVC where Live\'s server takes only H.264: refused in plain words within 1 s, Live told once, nothing pushed', async () => {
     const live = liveServer(livePort);
-    const enc = obsHevc(`${url}/live-key-h264-only`);
-    await waitFor(() => refusals.length === 1, { what: 'Live told', timeoutMs: 10000 });
-    await enc.exited;
-    const [r] = refusals;
-    assert.strictEqual(r.stream_ref, 'live:managed_stream:live-key-h264-only');
-    assert.deepStrictEqual([r.reason, r.video, r.auth], ['video_not_taken', 'hevc', 'Bearer tok-live']);
-    assert.match(r.words, /cannot take HEVC \(H\.265\) video yet\. In OBS, pick an H\.264 encoder/);
-    const asked = asks.find(a => a.key === 'live-key-h264-only').at;
-    assert.ok(enc.exitedAt - asked < 1000, `OBS closed ${enc.exitedAt - asked} ms after Live was asked`);
-    await sleep(500);
-    assert.strictEqual(live.tags.length, 0, 'nothing reached Live\'s server');
-    live.kill('SIGKILL');
-    await live.exited;
+    try {
+        const enc = obsHevc(`${url}/live-key-h264-only`);
+        await waitFor(() => refusals.length === 1, { what: 'Live told', timeoutMs: 10000 });
+        await enc.exited;
+        const [r] = refusals;
+        assert.strictEqual(r.stream_ref, 'live:managed_stream:live-key-h264-only');
+        assert.deepStrictEqual([r.reason, r.video, r.auth], ['video_not_taken', 'hevc', 'Bearer tok-live']);
+        assert.match(r.words, /cannot take HEVC \(H\.265\) video yet\. In OBS, pick an H\.264 encoder/);
+        // From the refusal on: the encoder's own start (ffmpeg 8 takes longer than 6) is not the door's time.
+        assert.ok(enc.exitedAt - r.at < 1000, `OBS closed ${enc.exitedAt - r.at} ms after it was refused`);
+        const asked = asks.find(a => a.key === 'live-key-h264-only').at;
+        assert.ok(r.at - asked < 4000, `refused ${r.at - asked} ms after Live was asked`);
+        await sleep(500);
+        assert.strictEqual(live.tags.length, 0, 'nothing reached Live\'s server');
+    } finally {
+        // Whatever failed: the stand-in lets its port go, or every test after this one talks to it.
+        live.kill('SIGKILL');
+        await live.exited;
+    }
     await waitFor(() => ingest.doorStreams().length === 0, { what: 'the door stream gone' });
 });
 
