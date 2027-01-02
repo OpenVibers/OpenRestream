@@ -26,9 +26,9 @@ async function past(rt, definitionId, { liveAt, id, vod, info = null }) {
         VALUES (?, ?, 'vod', 'finalized', 'live', ?, ?, ?)`).run(id, sid, vod, liveAt, liveAt);
 }
 
-async function setup({ env = {}, clock = manualClock(MONDAY_NIGHT), plan = PLAN } = {}) {
+async function setup({ env = {}, clock = manualClock(MONDAY_NIGHT), plan = PLAN, refs = [] } = {}) {
     const rt = await runtime({ clock, env: { OPENRE_ALWAYS_ON: 'on', OPENRE_ALWAYS_ON_ROOM: '2', ...env } });
-    const { definition: d, key } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true });
+    const { definition: d, key } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true, external_refs: refs });
     for (const [platform, server_url] of [['youtube', 'rtmp://a.rtmp.youtube.com/live2'], ['twitch', 'rtmps://live.twitch.tv/app']]) {
         await rt.store.outputs.createDestination(d.id, { platform, name: '', server_url, stream_key: `fake_${platform}_1234`, enabled: true, auto_start: true });
     }
@@ -219,6 +219,23 @@ t('the streamer goes live on another worker: admission ends the rerun there, and
     assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
 });
 
+t('a stream through the RTMP door, on another worker: its admission ends the rerun like any real stream\'s', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    const r = reruns(s, { createPlayer: f.createPlayer });
+    await r.tick();
+    const rerunId = (await open(s.rt, s.d.id)).id;
+    const w = await s.rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: {} });
+    await s.rt.store.workers.ready(w.id);
+    const a = await s.rt.store.sessions.admit({ definition: s.d, key: null, protocol: 'rtmp', worker: await s.rt.store.workers.get(w.id), source: 'door' });
+    assert.ok(a.session, `the door's stream is admitted (${a.error})`);
+    assert.deepStrictEqual([a.session.rerun, a.session.media_info.source], [false, 'door']);
+    const ended = await s.rt.store.sessions.get(rerunId);
+    assert.deepStrictEqual([ended.state, ended.end_reason], ['ended', 'streamer_live']);
+    await r.tick();
+    assert.strictEqual(f.made[0].stopped, true);
+});
+
 t('Start by hand during a rerun: only where reruns are allowed, on the page, in the API and in the store', async () => {
     const s = await setup();
     const f = fakePlayers();
@@ -381,6 +398,75 @@ t('take-over by a real RTMP stream: in the same session at its first keyframe; t
         assert.strictEqual(after.length, 2, 'and the live stream goes to Twitch too');
         await new Promise((ok) => setTimeout(ok, 600)); // two beats
         assert.strictEqual(made.length, 1, 'no rerun while the streamer is live');
+    } finally {
+        if (reader) reader.destroy();
+        if (pub) pub.kill('SIGKILL');
+        await ingest.close();
+        ingest.runtime.stop();
+    }
+});
+
+t('take-over by a stream through the RTMP door: the same session, fed from the door; the places keep their one connection', async () => {
+    if (!hasFfmpeg()) return console.log('  (skipped: no ffmpeg on PATH)');
+    const http = require('http');
+    const { createRtmpIngest } = require('../workers/rtmp-ingest');
+    const { createHoldRelay, flvParser } = require('../workers/hold-relay');
+    const rtmpPort = await freePort();
+    const livePort = await freePort(); // Live's RTMP server is not there: the door keeps trying, its places go on
+    const min = 20000 + Math.floor(Math.random() * 20000);
+    const t0 = Date.now();
+    const s = await setup({ clock: { now: () => MONDAY_NIGHT + Date.now() - t0 }, refs: [{ service: 'live', type: 'managed_stream', id: '12' }], env: {
+        OPENRE_RTMP_PORT: String(rtmpPort), OPENRE_RTMP_BIND: '127.0.0.1', OPENRE_WORKER_HEARTBEAT_MS: '250',
+        OPENRE_RTMP_INTERNAL_PORT_MIN: String(min), OPENRE_RTMP_INTERNAL_PORT_MAX: String(min + 20),
+        OPENRE_RTMP_DOOR: '1', OPENRE_RTMP_DOOR_PLACES: '1', OV_OAUTH_CLIENT_SECRET: 'test-secret', OV_LIVE_INTERNAL_URL: 'http://live.test',
+    } });
+    const fetchImpl = (u, opts) => {
+        if (String(u).endsWith('/oauth/token')) return Promise.resolve(new Response(JSON.stringify({ access_token: 'tok-live', expires_in: 300 }), { status: 200 }));
+        if (String(u).endsWith('/internal/openre/rtmp-key') && JSON.parse(opts.body).key === 'live-key-12') {
+            return Promise.resolve(new Response(JSON.stringify({ stream_ref: 'live:managed_stream:12', live_url: `rtmp://127.0.0.1:${livePort}/live/door-12`, hold_s: 120 }), { status: 200 }));
+        }
+        return Promise.resolve(new Response('{}', { status: 403 }));
+    };
+    const made = [];
+    const createPlayer = (o) => {
+        const p = { o, stopped: false, handedOver: null, relay: createHoldRelay({ sessionId: o.sessionId, rawUrl: o.rawUrl, config: o.config, log: silent, cardArgsOf: () => null }),
+            start: async () => ({ playing: o.recordings[0].id }), handOver(h) { p.handedOver = h; return true; }, stop() { p.stopped = true; p.relay.close(); } };
+        made.push(p);
+        return p;
+    };
+    const ingest = createRtmpIngest({ rt: s.rt, log: silent, exit: () => {}, createPlayer, media: { configured: true }, fetchImpl });
+    let pub = null;
+    let reader = null;
+    try {
+        await ingest.start();
+        const rerun = await waitFor(async () => { const o = await open(s.rt, s.d.id); return o && o.rerun && o.state === 'live' ? o : null; }, { what: 'a rerun plays', timeoutMs: 5000 });
+        await s.rt.store.outputs.ensureAutoOutputs();
+        const before = await s.rt.store.outputs.outputsOfSession(rerun.id);
+        let pictures = 0;
+        let closed = false;
+        reader = http.get(`http://127.0.0.1:${ingest.endpoints().flvPort}/live/${rerun.id}.flv`, (res) => {
+            assert.strictEqual(res.statusCode, 200);
+            res.on('data', flvParser((tag) => { if (tag.type === 9 && tag.data[1] !== 0) pictures++; }));
+            res.on('close', () => { closed = true; });
+        });
+        pub = publish(`rtmp://127.0.0.1:${rtmpPort}/live/live-key-12`, { seconds: 60 });
+        // From the publish: the encoder's own start (2 s with ffmpeg 8), the door's question, a key frame, a beat.
+        const live = await waitFor(async () => { const o = await s.rt.store.sessions.get(rerun.id); return o && !o.rerun ? o : null; }, { what: 'the door\'s stream takes the session', timeoutMs: 20000 });
+        assert.deepStrictEqual([live.state, live.media_info.source, live.key_id], ['live', 'door', null], 'the same session goes on, as the door\'s (never recorded here)');
+        assert.strictEqual((await open(s.rt, s.d.id)).id, rerun.id, 'no second session');
+        assert.strictEqual(ingest.doorStreams()[0].session_id, rerun.id);
+        assert.ok(made[0].handedOver && !made[0].stopped, 'the player handed its relay over');
+        await waitFor(() => pictures > 10, { what: 'the door\'s pictures reach the place', timeoutMs: 10000 });
+        assert.strictEqual(closed, false, 'the place kept its one connection: no reconnect');
+        const started = (await outboxEnvelopes(s.rt.db)).filter((e) => e.event_type === 'openre.session.started' && e.payload.session_id === rerun.id);
+        assert.deepStrictEqual(started.map((e) => [e.payload.rerun, e.payload.took_over || null]), [[true, null], [false, 'rerun']]);
+        await s.rt.store.outputs.ensureAutoOutputs();
+        assert.ok((await s.rt.store.outputs.outputsOfSession(rerun.id)).some((o) => o.id === before[0].id && o.desired === 'run'), 'YouTube\'s output is the same one');
+        await new Promise((ok) => setTimeout(ok, 600)); // two beats
+        assert.strictEqual(made.length, 1, 'no rerun while the door\'s stream is live');
+        pub.kill('SIGKILL');
+        const gone = await waitFor(async () => { const o = await s.rt.store.sessions.get(rerun.id); return o.state === 'ended' ? o : null; }, { what: 'OBS gone: the session ends', timeoutMs: 10000 });
+        assert.strictEqual(gone.end_reason, 'publisher_disconnected');
     } finally {
         if (reader) reader.destroy();
         if (pub) pub.kill('SIGKILL');

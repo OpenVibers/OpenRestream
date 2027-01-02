@@ -5,8 +5,8 @@
  *
  * It reads the publisher's loopback FLV and keeps what a new connection needs: the metadata, the AVC/HEVC/AV1/AAC headers
  * and the frames since the last key frame (at most bufferMs and bufferBytes; over either, none until the next key
- * frame). When Live's server goes (Live restarts) OBS stays connected: every retryMs it tries again, and starts again
- * with the headers and the kept frames from the key frame, timestamps going on, never back.
+ * frame). When Live's server goes (Live restarts) OBS stays connected: it tries again (retryIn: a little apart for each
+ * stream), and starts again with the headers and the kept frames from the key frame, timestamps going on, never back.
  * OBS gone: the push ends at once (ffmpeg's own end, as a real end looks to Live). Live away longer than hold_s: onGiveUp.
  * Video Live's server does not take (Live's answer names what it takes; AVC when it says nothing) or no picture in
  * noPictureMs: nothing is pushed, onRefused({ reason, video, words }) and OBS is closed.
@@ -89,7 +89,7 @@ function ffmpegArgs(liveUrl) {
         '-map', '0:v?', '-map', '0:a?', '-c', 'copy', '-copyts', '-flush_packets', '1', '-rw_timeout', '5000000', '-f', 'flv', liveUrl];
 }
 
-function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config, log = console, spawnImpl = spawn, now = Date.now, onGiveUp = () => {}, onRefused = () => {} }) {
+function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config, log = console, spawnImpl = spawn, now = Date.now, random = Math.random, onGiveUp = () => {}, onRefused = () => {} }) {
     const c = config.rtmpDoor;
     const heads = { meta: null, video: null, audio: null };
     const gop = createGop({ maxMs: c.bufferMs, maxBytes: c.bufferBytes });
@@ -101,6 +101,7 @@ function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config
     let timer = null;
     let awaySince = null;
     let reconnects = 0;
+    let tries = 0; // failed pushes since Live was last there
     let req = null;
     let video = null; // what OBS sends: from its metadata or its first video tag
     let picture = false; // a key frame came
@@ -164,7 +165,7 @@ function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config
         proc = p;
         started = false;
         // A push that holds for 5 s: Live is there. One that fails sooner is still the same absence.
-        const held = setTimeout(() => { if (proc === p) awaySince = null; }, 5000);
+        const held = setTimeout(() => { if (proc === p) { awaySince = null; tries = 0; } }, 5000);
         held.unref?.();
         p.stdin.on('error', () => {});
         p.on('error', () => {});
@@ -176,10 +177,19 @@ function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config
             if (!awaySince) log.log('[door] Live\'s RTMP server went away; OBS stays, trying again');
             awaySince ??= now();
             reconnects++;
-            timer = setTimeout(connect, c.retryMs);
+            timer = setTimeout(connect, retryIn(tries++));
         });
         const frames = gop.frames();
         if (frames.length) { begin(frames[0]); for (const t of frames) send(t); }
+    }
+
+    /**
+     * The wait before the next push: retryMs, doubling to retryMaxMs while Live stays away (20 streams try about 20 times a
+     * second at most), and a share of retrySpreadMs of this stream's own, so when Live is back they do not all reach it
+     * in the same moment; each tries again within retryMaxMs + retrySpreadMs (1.25 s) of Live's return.
+     */
+    function retryIn(n) {
+        return Math.min(c.retryMs * 2 ** Math.min(n, 10), Math.max(c.retryMs, c.retryMaxMs)) + Math.floor(random() * c.retrySpreadMs);
     }
 
     function end() {
@@ -212,7 +222,7 @@ function createDoorPush({ rawUrl, liveUrl, holdS, video: taken = ['avc'], config
         connect();
     }
 
-    const stats = () => ({ video, pushing: Boolean(proc && started), reconnects, buffered_ms: gop.ms(), buffered_bytes: gop.bytes(), away: Boolean(awaySince) });
+    const stats = () => ({ video, picture: picture && !ended, pushing: Boolean(proc && started), reconnects, buffered_ms: gop.ms(), buffered_bytes: gop.bytes(), away: Boolean(awaySince) });
     return { start, end, stats };
 }
 

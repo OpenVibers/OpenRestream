@@ -126,11 +126,12 @@ function createRerunSessions({ rt, runtime, media, rawUrlOf, log = console, crea
          * The streamer of `definition` goes live over RTMP on this worker: a rerun of it that plays here becomes their
          * session (→ { sessionId, player }, the player handed over to the caller and no longer ours), or null when none
          * plays here or it could not be taken over (it is ended then, streamer_live, before the streamer is admitted).
+         * source: the session's media_info.source from now on ('door': a stream through the RTMP door, key null).
          */
-        async handOver(definition, key) {
+        async handOver(definition, key, source = null) {
             for (const [id, r] of [...running]) {
                 if (r.definitionId !== definition.id) continue;
-                const t = r.player ? await store.sessions.takeOver(id, { key, worker: runtime.me }) : { ok: false };
+                const t = r.player ? await store.sessions.takeOver(id, { key, worker: runtime.me, source }) : { ok: false };
                 if (running.get(id) !== r) return null; // it ended meanwhile
                 if (!t.ok) { await end(id, 'streamer_live'); return null; }
                 running.delete(id);

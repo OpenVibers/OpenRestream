@@ -178,14 +178,15 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
      * that this worker holds a lease on: it is no rerun from now on (media_info without source, their key, live from now),
      * and openre.session.started is told again with rerun: false and a newer revision, so Live takes it as going live.
      */
-    async function takeOver(id, { key, worker }) {
+    async function takeOver(id, { key, worker, source = null }) {
         return await db.tx(async () => {
             const s = shape(await q.get.get(id));
             if (!s || s.state !== 'live' || !s.rerun || s.worker_id !== worker.id || !(s.lease_expires_at > now())) return { ok: false, code: 'not_a_rerun' };
             if (key && key.definition_id && key.definition_id !== s.definition_id) return { ok: false, code: 'not_a_rerun' };
             const t = now();
-            await db.prepare(`UPDATE ingest_sessions SET media_info = '{}', key_id = ?, live_at = ?, updated_at = ?, revision = revision + 1
-                WHERE id = ? AND state = 'live'`).run(key ? key.id : null, t, t, id);
+            // source: 'door' for a stream through the RTMP door (never recorded here: Live records it).
+            await db.prepare(`UPDATE ingest_sessions SET media_info = ?, key_id = ?, live_at = ?, updated_at = ?, revision = revision + 1
+                WHERE id = ? AND state = 'live'`).run(JSON.stringify(source ? { source } : {}), key ? key.id : null, t, t, id);
             await q.transitionRow.run(id, 'live', 'live', 'streamer_took_over', `worker:${worker.id}`, t);
             const session = shape(await q.get.get(id));
             const definition = await definitions.row(session.definition_id);

@@ -96,6 +96,7 @@ const { sessionAudience } = require('../audience');
 const { streamAudience, zoneOf, daysOf } = require('../audience-days');
 const alwaysOn = require('../always-on');
 const { holdOf } = require('../hold');
+const { doorPlacesOn } = require('../rtmp-door');
 const { plan: routePlan, say } = require('../routing/plan');
 const { worldOf } = require('../routing/world');
 const { createModeration, createModerators, PLATFORMS: MODERATED } = require('../chat/moderation');
@@ -630,6 +631,8 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
     // ── Live's one feed (ORFEED): Live hands a running stream over once, as plain RTP from its media plane, to the
     // newest WebRTC worker here (workers/webrtc/live-feed.js); it is then an ordinary session with outputs and health.
     const liveId = (v) => typeof v === 'string' && /^[1-9][0-9]{0,19}$/.test(v);
+    const doorWaits = async (ref) => doorPlacesOn(config) && (await store.workers.alive())
+        .some(w => w.kind === 'rtmp-ingest' && Array.isArray(w.endpoints && w.endpoints.door_waiting) && w.endpoints.door_waiting.includes(ref));
     const rtpParameters = (p) => p && typeof p === 'object' && Array.isArray(p.codecs) && p.codecs.length >= 1 && p.codecs.length <= 4
         && Array.isArray(p.encodings) && p.encodings.length >= 1 && p.encodings.length <= 4;
     router.post('/live-feeds', guard('openre.stream.write'), handle(async (req, res) => {
@@ -656,6 +659,13 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
         const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
         // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
         if (!d || d.state !== 'active' || d.owner_subject !== c.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no active stream here for this Live slot and owner');
+        const openNow = await store.sessions.openFor(d.id);
+        // The RTMP door wins (docs/rtmp-door.md): its session already feeds the stream's places, so Live's copy never
+        // goes there too; nor while a door stream of this slot waits for its session (an ingest worker lists its slot
+        // in endpoints.door_waiting): Live's feed ended, the door's session starts at that worker's next beat.
+        if (openNow.some(s => s.media_info && s.media_info.source === 'door') || await doorWaits(`live:managed_stream:${b.live_slot_id}`)) {
+            return fail(req, res, 409, 'openre.feed_in_door', 'this stream came in through the RTMP door: its places are fed from there, not from Live\'s feed');
+        }
         // The coordinator's rule (store.outputs.canSend): a destination with no stream key or a record-only stream sends
         // nothing, so it is no destination on.
         if (!(await store.outputs.canSend(d.id))) {
@@ -664,7 +674,7 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
         // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
         // anything else to the newest. A feed of Live's copy of an OBS or JSMPEG stream is recorded as rtmp or jsmpeg, on
         // a WebRTC worker all the same.
-        const open = (await store.sessions.openFor(d.id)).find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
+        const open = openNow.find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
         const holder = open && await store.workers.get(open.worker_id);
         const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;

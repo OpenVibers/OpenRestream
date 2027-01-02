@@ -35,7 +35,7 @@ const { createMediaClient } = require('../server/media-client');
 const { createHoldRelay } = require('./hold-relay');
 const { createRerunSessions } = require('./rerun-sessions');
 const { holdOf } = require('../server/hold');
-const { createRtmpDoor } = require('../server/rtmp-door');
+const { createRtmpDoor, definitionFor } = require('../server/rtmp-door');
 const { createDoorPush } = require('./rtmp-door');
 const { newId } = require('../server/ids');
 
@@ -93,6 +93,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     // long, and the card's colours, are the stream's own (server/hold.js), read each time its source connects.
     const relays = new Map();
     const held = new Map();
+    // Door streams whose own places run from the door's feed (OPENRE_RTMP_DOOR_PLACES): session id → the publisher. The
+    // session is read at /live/<session id>.flv like any RTMP session's, served from the door stream's /live/<dor_ id>.
+    const doorSessions = new Map();
     let publicServers = [];
     const publicPorts = new Set([config.rtmp.port, ...config.rtmp.extraPorts]);
     let playServer = null;
@@ -108,7 +111,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             onDrainDeadline: async () => { await endAll('drain_deadline'); for (const id of [...held.keys()]) await endHeld(id, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
-            onHeartbeat: async () => { await refreshMediaInfo(); await countDoor(); await reruns.tick(); },
+            onHeartbeat: async () => { await refreshMediaInfo(); for (const [id, p] of publishers) if (p.door && p.push) await doorPlaces(id, p); await countDoor(); await reruns.tick(); },
             // Reruns too: a drain ends them without waiting (onDrain beside the beat), so the worker stays until each is ended.
             activeCount: () => publishers.size + pendingEnds + held.size + reruns.active(),
             onExit: () => closeAll(),
@@ -336,6 +339,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             // OBS left (or Live ended it): the push ends at once, as a real end looks to Live.
             publishers.delete(id);
             if (p.push) p.push.end();
+            if (p.sessionId) await endDoorSession(p, p.endReason || 'publisher_disconnected');
             log.log(`[rtmp] door stream ${p.doorId} ended (${p.endReason || 'publisher_disconnected'})`);
             await countDoor();
             if (runtime.draining) runtime.exitWhenIdle();
@@ -377,7 +381,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     async function refreshMediaInfo() {
         for (const [id, p] of publishers) {
             const s = nms(id);
-            if (!s || !s.isPublishing || p.door) continue;
+            if (!s || !s.isPublishing || (p.door && !p.sessionId)) continue;
             const r = relays.get(p.sessionId);
             if (r) r.params = { width: s.videoWidth, height: s.videoHeight, fps: s.videoFps, sampleRate: s.audioSamplerate, channels: s.audioChannels };
             await store.sessions.setMediaInfo(p.sessionId, {
@@ -388,18 +392,28 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
                 audio_codec: s.audioCodecName || null,
                 audio_samplerate: s.audioSamplerate || null,
                 bitrate_kbps: s.bitrate || null,
+                // Live records a door stream itself (it gets the push): never a second recording here (store/recordings.js).
+                ...(p.door ? { source: 'door' } : {}),
             });
         }
     }
 
-    /** How many streams came through the door: in the worker row (endpoints.door_streams) for /api/health and metrics. */
+    /**
+     * How many streams came through the door: in the worker row (endpoints.door_streams) for /api/health and metrics.
+     * With their places on, also the slots (Live's stream_ref) of door streams still waiting for their session
+     * (endpoints.door_waiting): POST /api/v1/live-feeds refuses Live's feed of those, so between the end of Live's feed
+     * session and the door's own no second source starts the stream's places.
+     */
     async function countDoor() {
         if (!door.enabled || !endpoints || !runtime.me) return;
-        const n = [...publishers.values()].filter(p => p.door).length;
-        if (endpoints.door_streams === n) return;
-        endpoints = { ...endpoints, door_streams: n };
+        const mine = [...publishers.values()].filter(p => p.door);
+        const waiting = door.places ? [...new Set(mine.filter(waits).map(p => p.door.stream_ref))].sort() : [];
+        if (endpoints.door_streams === mine.length && String(endpoints.door_waiting || []) === String(waiting)) return;
+        endpoints = { ...endpoints, door_streams: mine.length, ...(door.places ? { door_waiting: waiting } : {}) };
         await store.workers.setEndpoints(runtime.me.id, endpoints);
     }
+    /** A door stream whose places will run from the door: no session yet, not ended by hand, and its stream is ours. */
+    const waits = (p) => !p.sessionId && !p.placesOff && !p.notOurs;
 
     /** Live ends, kicks or bans (POST /internal/rtmp-door/:stream_ref/end on the API, then here): OBS's side closes. */
     function endDoor(ref) {
@@ -407,6 +421,70 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         let n = 0;
         for (const [id, p] of publishers) if (p.door && p.door.stream_ref === ref) { p.endReason = 'ended_by_live'; stopNms(id); n++; }
         return n;
+    }
+
+    /**
+     * A door stream's own places (OPENRE_RTMP_DOOR_PLACES): its OpenRestream stream, found by Live's stream_ref, gets an
+     * ordinary RTMP session on this worker, read from the door's feed (no second pull of Live's feed), so the coordinator
+     * starts its destinations, and they run on while Live restarts. The door wins over Live's feed: an open session
+     * of Live's feed for the stream is asked to end (its worker ends it at its next beat), and this is tried again at each
+     * heartbeat (the first from its first key frame) until the door has the stream. Nothing is started when no destination is on, or before a key frame.
+     */
+    async function doorPlaces(nmsId, p) {
+        // Only once a picture the door passes on has come: a stream refused in words never starts a place.
+        if (!door.places || p.sessionId || p.placesOff || p.attaching || runtime.draining || !runtime.me || !p.push.stats().picture) return;
+        p.attaching = true;
+        try {
+            const d = await definitionFor(store, p.door);
+            p.notOurs = !d; // another user's slot, or no stream here for it: Live's feed of that slot is not held back
+            if (!d || !(await store.outputs.canSend(d.id))) return;
+            // Always on: a rerun of the stream plays here. The door's stream takes that very session over, as an RTMP
+            // streamer does (takeRerun), so every place keeps its one connection; one elsewhere is ended by admit.
+            const over = config.alwaysOn.enabled ? await reruns.handOver(d, null, 'door') : null;
+            if (over) return await doorTakesRerun(nmsId, p, over);
+            const a = await store.sessions.admit({ definition: d, key: null, protocol: 'rtmp', worker: runtime.me, source: 'door' });
+            if (a.error === 'duplicate_publisher') {
+                const other = await store.sessions.get(a.existing);
+                if (other && other.media_info && other.media_info.source === 'live_feed' && await store.sessions.requestEnd(other.id, `rtmp-door:${p.doorId}`)) {
+                    log.log(`[rtmp] door stream ${p.doorId}: Live's feed session ${other.id} of the same stream is asked to end`);
+                }
+                return;
+            }
+            if (a.error) return;
+            const sessionId = a.session.id;
+            if (publishers.get(nmsId) !== p) { await store.sessions.finish(sessionId, { reason: 'publisher_disconnected', actor: `worker:${runtime.me.id}` }); return; }
+            p.sessionId = sessionId;
+            doorSessions.set(sessionId, p);
+            const t = await store.sessions.transition(sessionId, 'live', { reason: 'media_flowing', actor: `worker:${runtime.me.id}` });
+            if (!t.ok) { doorSessions.delete(sessionId); p.sessionId = null; p.placesOff = true; return; }
+            log.log(`[rtmp] door stream ${p.doorId}: session ${sessionId} feeds the places of ${d.id}`);
+            startThumbnails(p);
+        } finally { p.attaching = false; }
+    }
+
+    /** The rerun's relay is the door session's from now on: it reads the door's feed (raw, by the session id). */
+    async function doorTakesRerun(nmsId, p, { sessionId, player }) {
+        const mine = { relay: player.relay, params: {}, lostAt: null, timer: null, rerun: true };
+        // No card of our own: the door holds OBS, and a lost OBS ends the door stream and this session with it.
+        player.handOver({ params: () => ({ ...mine.params, ...mine.look }), card: false });
+        relays.set(sessionId, mine);
+        doorSessions.set(sessionId, p);
+        p.sessionId = sessionId;
+        if (publishers.get(nmsId) !== p) return await endDoorSession(p, 'publisher_disconnected'); // OBS left meanwhile
+        mine.relay.attach();
+        log.log(`[rtmp] door stream ${p.doorId}: takes the rerun session ${sessionId} over`);
+        startThumbnails(p);
+    }
+
+    async function endDoorSession(p, reason) {
+        const sessionId = p.sessionId;
+        doorSessions.delete(sessionId);
+        closeRelay(sessionId); // a rerun it took over
+        p.sessionId = null;
+        if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
+        pendingEnds++;
+        try { await store.sessions.finish(sessionId, { reason, actor: `worker:${runtime.me.id}` }); } finally { pendingEnds--; }
+        log.log(`[rtmp] session ${sessionId} of door stream ${p.doorId} ended (${reason})`);
     }
 
     /** Live thumbnails from the loopback HTTP-FLV this worker serves (decision 4). Best effort. */
@@ -425,6 +503,9 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     async function endSession(sessionId, reason) {
         if (reruns.has(sessionId)) return await reruns.end(sessionId, reason);
         if (held.has(sessionId)) return await endHeld(sessionId, reason);
+        // A door stream's places end; OBS's push to Live goes on (ending that is Live's: /internal/rtmp-door/…/end).
+        const dp = doorSessions.get(sessionId);
+        if (dp) { dp.placesOff = true; await endDoorSession(dp, reason); return true; }
         for (const [id, p] of publishers) {
             if (p.sessionId === sessionId) { p.endReason = reason; await stopNms(id); return true; }
         }
@@ -504,13 +585,15 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             if (req.method !== 'GET' || !m) { res.statusCode = 404; return res.end(); }
             const relay = !m[1] && relays.get(m[2]);
             const rerun = !m[1] && reruns.relay(m[2]);
-            if (!relay && !rerun && !context.publishers.has(`/live/${m[2]}`)) { res.statusCode = 404; return res.end(); }
+            // A door stream's session: its places (or the relay of a rerun it took over, raw) read the door's own feed.
+            const name = doorSessions.has(m[2]) ? doorSessions.get(m[2]).doorId : m[2];
+            if (!relay && !rerun && !context.publishers.has(`/live/${name}`)) { res.statusCode = 404; return res.end(); }
             res.setHeader('Content-Type', 'video/x-flv');
             res.setHeader('Cache-Control', 'no-cache, no-store');
             // Readers get the relay (the source, or the card while it is away); the relay reads node-media-server's own.
             if (relay) return relay.relay.subscribe(res);
             if (rerun) return rerun.subscribe(res); // always on: the recording that plays
-            req.url = `/live/${m[2]}.flv`;
+            req.url = `/live/${name}.flv`;
             req.nmsConnectionType = 'http';
             new NodeFlvSession(nmsConfig, req, res).run();
             return undefined;
@@ -538,7 +621,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         runtime,
         endpoints: () => endpoints,
         publishers: () => [...publishers.values()],
-        doorStreams: () => [...publishers.values()].filter(p => p.door).map(p => ({ door_id: p.doorId, stream_ref: p.door.stream_ref, ...(p.push ? p.push.stats() : {}) })),
+        doorStreams: () => [...publishers.values()].filter(p => p.door).map(p => ({ door_id: p.doorId, stream_ref: p.door.stream_ref, session_id: p.sessionId || null, ...(p.push ? p.push.stats() : {}) })),
         holdState: (sessionId) => (relays.has(sessionId) ? relays.get(sessionId).relay.state() : null),
         reruns: () => reruns,
         drain: async (reason) => await runtime.drainNow(reason),

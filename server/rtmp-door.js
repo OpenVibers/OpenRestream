@@ -32,9 +32,17 @@ function checkAnswer(b) {
     return { stream_ref: String(b.stream_ref), slot_ref: ref(b.slot_ref), user_ref: ref(b.user_ref), live_url: u.href, hold_s: hold, video: video.length ? video : ['avc'] };
 }
 
+/**
+ * Whether the door is on: the one answer the worker, the routes, health and metrics read. OPENRE_RTMP_DOOR alone is not
+ * enough: without OV_OAUTH_CLIENT_SECRET nothing can ask Live, and a restore drill (OPENRE_DRILL) takes no streams.
+ */
+const doorOn = (config) => Boolean(config.rtmpDoor.enabled && config.oauth.clientSecret && !config.drill);
+/** A door stream's own places from the door's feed (OPENRE_RTMP_DOOR_PLACES): only with the door itself on. */
+const doorPlacesOn = (config) => Boolean(doorOn(config) && config.rtmpDoor.places);
+
 function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, log = console }) {
     const c = config.rtmpDoor;
-    const enabled = Boolean(c.enabled && config.oauth.clientSecret && !config.drill);
+    const enabled = doorOn(config);
     const tokens = enabled ? createServiceTokenClient({ tokenUrl: `${config.networkInternalUrl}/oauth/token`, clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret, audience: 'openvibe.live', fetch: fetchImpl }) : null;
     const answers = new Map(); // hash → { at, result }
     const good = new Map(); // hash → { at, answer }: the last yes
@@ -120,7 +128,26 @@ function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, 
         } catch (err) { log.warn(`[door] Live did not hear the refusal of ${streamRef} (${err.name || 'error'})`); return false; }
     }
 
-    return { enabled, ask, forget, refused };
+    return { enabled, places: doorPlacesOn(config), ask, forget, refused };
 }
 
-module.exports = { createRtmpDoor, checkAnswer, REF };
+const SLOT_REF = /^live:managed_stream:([1-9][0-9]{0,19})$/;
+const USER_REF = /^live:user:([1-9][0-9]{0,19})$/;
+
+/**
+ * The OpenRestream stream of a door stream (OPENRE_RTMP_DOOR_PLACES): Live's stream_ref names its slot
+ * (live:managed_stream:<id>), the stream's own live:managed_stream ref. Only an active one, and when the stream names
+ * its Live user, only for that user (Live's user_ref): a slot id alone never feeds somebody else's places.
+ */
+async function definitionFor(store, answer) {
+    const slot = SLOT_REF.exec(String(answer && answer.stream_ref || ''));
+    if (!slot) return null;
+    const d = await store.definitions.findByRef('live', 'managed_stream', slot[1]);
+    if (!d || d.state !== 'active') return null;
+    const user = (d.external_refs || []).find(r => r.service === 'live' && r.type === 'user');
+    const named = USER_REF.exec(String(answer.user_ref || ''));
+    if (user && (!named || named[1] !== String(user.id))) return null;
+    return d;
+}
+
+module.exports = { createRtmpDoor, checkAnswer, definitionFor, doorOn, doorPlacesOn, REF };
