@@ -43,6 +43,7 @@ const { RETRY_MS: KEY_RETRY_MS } = require('../accounts/stream-keys');
 function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
     const now = () => clock.now();
     const delivery = createOutputDeliveries({ db, config, clock });
+    const zapOpts = { relays: (config.chat && config.chat.zapStream && config.chat.zapStream.relays) || [] };
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
         chatTokenOf: db.prepare("SELECT chat_token_enc FROM destinations WHERE id = ? AND platform = 'owncast'"),
@@ -213,8 +214,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
             else if (platform === 'goodgame' && channelKey(raw)) f.channel_ref = channelKey(raw);
-            // zap.stream: the stream's naddr, saved again with the public wss relays it names that fit 200 (server/chat/zapstream.js).
-            else if (platform === 'zap-stream' && zapRoom(raw)) f.channel_ref = zapRoom(raw);
+            // zap.stream: the stream's naddr, or the streamer's npub (followed to their live stream), saved again with the
+            // public wss relays that fit 200 (server/chat/zapstream.js); an npub alone takes OPENRE_CHAT_ZAPSTREAM_RELAYS.
+            else if (platform === 'zap-stream' && zapRoom(raw, zapOpts)) f.channel_ref = zapRoom(raw, zapOpts);
             else if (platform === 'twitcasting' && userRef(raw)) f.channel_ref = userRef(raw);
             else throw new StoreError(400, 'openre.invalid_channel_ref',
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
@@ -223,7 +225,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 : platform === 'owncast' ? 'channel_ref for owncast is the web address of your Owncast server (https://, a public server), or empty'
                 : platform === 'peertube' ? 'channel_ref for peertube is the watch address of your live (https://your-server/w/…, a public server), or empty'
                 : platform === 'goodgame' ? 'channel_ref for goodgame is the channel name from its address (goodgame.ru/<name>), or empty'
-                : platform === 'zap-stream' ? 'channel_ref for zap-stream is the stream\'s address (naddr1… or https://zap.stream/naddr1…) naming a public wss relay, or empty'
+                : platform === 'zap-stream' ? `channel_ref for zap-stream is the stream's address (naddr1… or https://zap.stream/naddr1…) naming a public wss relay, or the streamer's ${zapOpts.relays.length ? 'npub1… or ' : ''}nprofile1… naming one, or empty`
                 : platform === 'twitcasting' ? 'channel_ref for twitcasting is your user id from its address (twitcasting.tv/<id>), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {

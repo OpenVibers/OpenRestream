@@ -155,7 +155,7 @@ async function fakeSigner(relay) {
         s.asked.push(req.method);
         let result;
         let error;
-        if (req.method === 'connect') { if (req.params[1] === s.secret) result = 'ack'; else error = 'wrong secret'; }
+        if (req.method === 'connect') { s.rights = req.params[2]; if (req.params[1] === s.secret) result = 'ack'; else error = 'wrong secret'; }
         if (req.method === 'get_public_key') result = s.userPk;
         if (req.method === 'sign_event') {
             const e = JSON.parse(req.params[0]);
@@ -168,13 +168,13 @@ async function fakeSigner(relay) {
     return s;
 }
 
-async function setup() {
+async function setup(env = {}) {
     const clock = manualClock();
     const fake = fakeWeb();
     const relay = await fakeRelay();
     const signer = await fakeSigner(relay);
     const drivers = {};
-    const api = await bootApi({ env: ON, dir, clock, livePostDrivers: drivers });
+    const api = await bootApi({ env: { ...ON, ...env }, dir, clock, livePostDrivers: drivers });
     for (const table of ['live_posts', 'live_post_places', 'live_post_apps', 'output_logs', 'outputs', 'recordings', 'ingest_sessions', 'destinations', 'stream_definitions', 'workers', 'leases']) {
         await api.rt.db.prepare(`DELETE FROM ${table}`).run();
     }
@@ -411,11 +411,14 @@ t('Bluesky: handle to DID to PDS, PAR with PKCE and DPoP (nonces asked), a card 
 t('Nostr: a bunker address, a live event signed by the person\'s own signer, status ended at the end; a wrong signature is never sent', async () => {
     const s = await setup();
     assert.strictEqual((await s.send('POST', '/api/v1/live-post/nostr', { bunker: 'nsec1notabunker' })).status, 400);
+    const off = await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker, chat: true });
+    assert.deepStrictEqual([off.status, off.body.detail], [400, 'writing zap.stream chat with Nostr is off here (OPENRE_LIVE_POST_NOSTR_CHAT)']);
+    assert.strictEqual(s.signer.rights, undefined, 'the signer was not asked');
     const bad = await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker.replace('bunker-secret', 'guess') });
     assert.deepStrictEqual([bad.status, bad.body.detail], [400, 'Your Nostr signer said no (wrong secret).']);
     const c = await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker });
     assert.strictEqual(c.status, 201, c.text);
-    assert.deepStrictEqual([c.body.state, c.body.on], ['connected', false]);
+    assert.deepStrictEqual([c.body.state, c.body.on, s.signer.rights], ['connected', false, 'sign_event:30311,sign_event:5']);
     const stored = JSON.parse(s.api.rt.box.open((await s.api.rt.db.prepare("SELECT secret_enc FROM live_post_places WHERE place = 'nostr'").get()).secret_enc));
     assert.strictEqual(stored.pubkey, s.signer.userPk);
     assert.notStrictEqual(stored.client_sk, hex(s.signer.userSk), 'never the person\'s key');
@@ -546,6 +549,26 @@ t('switched off, or made private, while the picture was fetched: nothing goes ou
     await s.tick();
     assert.strictEqual(s.fake.statuses.size, 0);
     assert.deepStrictEqual((await s.posts()).filter((p) => p.session_id === b).map((p) => [p.state, p.message]), [['skipped', 'Only public streams are posted.']]);
+    await s.close();
+});
+
+t('Nostr with chat (OPENRE_LIVE_POST_NOSTR_CHAT): the signer is asked for sign_event:1311 too, only when the person asks; connecting again without it takes it back', async () => {
+    const s = await setup({ OPENRE_LIVE_POST_NOSTR_CHAT: 'on' });
+    const place = async () => (await s.send('GET', '/api/v1/live-post')).body.places.find((p) => p.place === 'nostr');
+    assert.deepStrictEqual([(await place()).chat, (await place()).connect.chat], [false, true], 'not connected; chat may be asked for');
+    assert.strictEqual((await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker, chat: 'yes' })).status, 400);
+    const c = await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker, chat: true });
+    assert.strictEqual(c.status, 201, c.text);
+    assert.strictEqual(s.signer.rights, 'sign_event:30311,sign_event:5,sign_event:1311');
+    await s.send('PUT', '/api/v1/live-post/nostr', { on: true });
+    const p = await place();
+    assert.deepStrictEqual([p.chat, p.on], [true, true]);
+    assert.ok(!('secret' in p) && !JSON.stringify(p).includes(s.signer.pk), 'never the connection itself');
+    assert.strictEqual((await s.api.rt.store.livePost.account(OWNER, 'nostr')).secret.chat, true);
+    const again = await s.send('POST', '/api/v1/live-post/nostr', { bunker: s.signer.bunker });
+    assert.strictEqual(again.status, 201);
+    assert.strictEqual(s.signer.rights, 'sign_event:30311,sign_event:5');
+    assert.deepStrictEqual([(await place()).chat, (await place()).on], [false, true], 'the same npub keeps its switch; chat is gone');
     await s.close();
 });
 

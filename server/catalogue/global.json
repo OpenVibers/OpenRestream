@@ -1341,7 +1341,7 @@
    "can": {
     "video": true,
     "chat_read": true,
-    "chat_write": false,
+    "chat_write": true,
     "log": false,
     "controls": false,
     "link": false

@@ -5,11 +5,15 @@
  * our own a connection (the "client" key NIP-46 talks with), sealed like a stream key.
  *
  *   parseBunker(text)           bunker://<signer>?relay=wss://…&secret=… → { signer, relays, secret } or null
- *   connect(bunker)             NIP-46 connect + get_public_key → { client_sk, signer, relays, pubkey }
+ *   connect(bunker, { chat })   NIP-46 connect + get_public_key → { client_sk, signer, relays, pubkey, chat }; with
+ *                               chat (OPENRE_LIVE_POST_NOSTR_CHAT) the signer is asked for sign_event:1311 too
  *   live(conn, post)            signs and sends the live event (status live); its d tag is the session, so a retry
  *                               replaces it and never makes a second one → { id: its address 30311:<pubkey>:<d> }
  *   ended(conn, post)           the same event, status ended (Nostr's edit: an addressable event replaced)
  *   remove(conn, post)          a NIP-09 deletion of it (kind 5, its `a` address)
+ *   chat(conn, stream, text)    a NIP-53 chat line (kind 1311, the stream's `a` address) to the stream's relays → its id
+ *   unchat(conn, stream, id)    a NIP-09 deletion of that line (kind 5, its `e` id), to the same relays
+ *   query(relays, filters)      the valid events the relays hold for the filters, once every relay said EOSE
  *
  * Every socket goes through openvibe-shared/egress (a relay is anybody's address). A signed event is checked before it
  * goes out: the person's key, our kind, tags and words, and a valid signature. Messages to the signer are NIP-44 v2.
@@ -21,6 +25,9 @@ const { schnorr, secp256k1 } = require('@noble/curves/secp256k1');
 const { createSafeLookup, isPublicAddress, isInternalName } = require('openvibe-shared/egress');
 
 const HEX64 = /^[0-9a-f]{64}$/;
+// What the NIP-46 connection asks the signer for (NIP-46 `connect`'s third parameter, a comma-separated list).
+const RIGHTS = 'sign_event:30311,sign_event:5';
+const RIGHTS_CHAT = `${RIGHTS},sign_event:1311`;
 const plain = (message, more = {}) => Object.assign(new Error(message), { plain: true, ...more });
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -116,7 +123,7 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
         const run = (async () => {
             await opened;
             if (!sockets.some((ws) => ws.readyState === 1)) throw plain('No Nostr relay could be reached.', { retry: true, unreached: true });
-            return await fn(send, (l) => listeners.add(l));
+            return await fn(send, (l) => listeners.add(l), sockets.filter((ws) => ws.readyState === 1).length);
         })();
         const out = Promise.race([run, new Promise((_, reject) => { timer = setTimeout(() => reject(plain('Nostr did not answer in time.', { retry: true })), answerMs); })]);
         return out.finally(() => { clearTimeout(timer); for (const ws of sockets) { try { ws.terminate(); } catch { /* gone */ } } });
@@ -142,14 +149,15 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
         }));
     }
 
-    async function connect(bunker) {
+    async function connect(bunker, { chat = false } = {}) {
         const b = typeof bunker === 'string' ? parseBunker(bunker, opts) : bunker;
         if (!b) throw plain('That is not a bunker address. Copy it from your Nostr signer: it starts with bunker://.');
         const conn = { client_sk: hex(secp256k1.utils.randomPrivateKey()), signer: b.signer, relays: b.relays };
-        await ask(conn, 'connect', [b.signer, b.secret || '', 'sign_event:30311,sign_event:5']);
+        // The live post's two rights; chat lines (kind 1311) only when the person asked for them.
+        await ask(conn, 'connect', [b.signer, b.secret || '', chat ? RIGHTS_CHAT : RIGHTS]);
         const pubkey = String(await ask(conn, 'get_public_key', []) || '').toLowerCase();
         if (!HEX64.test(pubkey)) throw plain('Your Nostr signer did not say who you are.');
-        return { ...conn, pubkey };
+        return { ...conn, pubkey, chat: Boolean(chat) };
     }
 
     /** The signer signs `e` as the person; anything but exactly that, signed validly, is refused. */
@@ -161,14 +169,34 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
         return got;
     }
 
-    /** Sends a signed event to the signer's relays and ours; posted when at least one relay takes it. */
-    function publish(conn, ev) {
-        const relays = [...new Set([...conn.relays, ...publishTo.map((r) => relayAddress(r, opts)).filter(Boolean)])];
+    /** Sends a signed event to the signer's relays and ours (or to `to`); posted when at least one relay takes it. */
+    function publish(conn, ev, to = null) {
+        const relays = to || [...new Set([...conn.relays, ...publishTo.map((r) => relayAddress(r, opts)).filter(Boolean)])];
         return withRelays(relays, (send, on) => new Promise((resolve) => {
             on((m) => { if (m[0] === 'OK' && m[1] === ev.id && m[2] === true) resolve(ev.id); });
             send(['EVENT', ev]);
         }));
     }
+
+    /** The valid events the relays hold for `filters`, each once, when every relay reached said EOSE (or CLOSED). */
+    function query(relays, filters) {
+        const sub = crypto.randomBytes(8).toString('hex');
+        return withRelays(relays, (send, on, open) => new Promise((resolve) => {
+            const got = new Map();
+            const done = new Set();
+            on((m, ws) => {
+                if (m[1] !== sub) return;
+                if (m[0] === 'EVENT' && m[2] && typeof m[2] === 'object' && !got.has(m[2].id) && valid(m[2])) got.set(m[2].id, m[2]);
+                else if ((m[0] === 'EOSE' || m[0] === 'CLOSED') && done.add(ws).size >= open) resolve([...got.values()]);
+            });
+            send(['REQ', sub, ...filters]);
+        }));
+    }
+    // A chat line needs the right to sign kind 1311: a connection made without it is never asked to.
+    const chatting = (conn) => {
+        if (!conn || conn.chat !== true) throw plain('Connect Nostr again in Go live and allow chat: your signer was asked for live posts only.');
+        return conn;
+    };
 
     const at = (ms) => String(Math.floor(ms / 1000));
     const liveEvent = (p, status, text) => ({
@@ -189,8 +217,17 @@ function createNostr({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = t
             return { id: address(conn, p), url: null };
         },
         async ended(conn, p) { await publish(conn, await sign(conn, liveEvent(p, 'ended', p.end_text))); },
+        async chat(conn, s, text) {
+            const ev = await sign(chatting(conn), { kind: 1311, created_at: Math.floor(Date.now() / 1000), content: text, tags: [['a', s.addr, s.relays[0] || '']] });
+            await publish(conn, ev, s.relays);
+            return ev.id;
+        },
+        async unchat(conn, s, id) {
+            await publish(conn, await sign(chatting(conn), { kind: 5, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['e', id], ['k', '1311']] }), s.relays);
+        },
+        query,
         async remove(conn, p) { await publish(conn, await sign(conn, { kind: 5, created_at: Math.floor(Date.now() / 1000), content: '', tags: [['a', address(conn, p)], ['k', '30311']] })); },
     };
 }
 
-module.exports = { createNostr, parseBunker, relayAddress, encrypt, decrypt, conversationKey, paddedLength, signWith, valid, eventId };
+module.exports = { RIGHTS, RIGHTS_CHAT, createNostr, parseBunker, relayAddress, encrypt, decrypt, conversationKey, paddedLength, signWith, valid, eventId };

@@ -5,11 +5,14 @@
  *
  *   GET    /api/v1/live-post                 openre.stream.read   Mastodon, Bluesky and Nostr: connected or not, switched on
  *                                  or not, their words, what happens at the end (and which of edit, delete, keep that
- *                                  place can do), where to connect; and the last posts with their links or why not
+ *                                  place can do), where to connect; and the last posts with their links or why not. Nostr
+ *                                  also says chat (connected with the chat right) and connect.chat (it may be asked for)
  *   PUT    /api/v1/live-post/:place          openre.stream.write  { on, words, end_words, at_end }: words up to 250
  *                                  characters (empty: the stream's title; left out: as they were, as at_end); on counts
  *                                  from now, for the next go-live
- *   POST   /api/v1/live-post/nostr           openre.stream.write  { bunker: 'bunker://…' } from the person's Nostr signer
+ *   POST   /api/v1/live-post/nostr           openre.stream.write  { bunker: 'bunker://…', chat? } from the person's Nostr signer;
+ *                                  chat: true (only with OPENRE_LIVE_POST_NOSTR_CHAT) asks the signer for sign_event:1311 too,
+ *                                  so their zap.stream chat is written as them; connecting again without it takes it back
  *   DELETE /api/v1/live-post/:place          openre.stream.write  forget it here (and, best effort, at the place)
  */
 const express = require('express');
@@ -38,11 +41,16 @@ function createLivePostRouter({ rt, auth, drivers }) {
 
     router.get('/live-post', auth.guard('openre.stream.read'), handle(async (req, res, me) => {
         const mine = await store.livePost.list(me);
+        // Only whether the chat right was given: the connection itself never leaves the store.
+        const nostr = mine.some((p) => p.place === 'nostr') ? await store.livePost.account(me, 'nostr') : null;
+        const chat = Boolean(nostr && nostr.secret && nostr.secret.chat === true);
         res.json({
             places: PLACES.map((place) => ({
                 place, state: 'not_connected', server: null, handle: null, name: null, on: false, words: null, end_words: null, at_end: AT_END[place][0],
                 message: null, connected_at: null, ...(mine.find((p) => p.place === place) || {}), at_end_choices: AT_END[place],
-                connect: place === 'nostr' ? { bunker: `${config.baseUrl}/api/v1/live-post/nostr` } : { url: `${config.baseUrl}/live-post/${place}/connect`, asks: place === 'mastodon' ? 'server' : 'handle' },
+                ...(place === 'nostr' ? { chat } : {}),
+                connect: place === 'nostr' ? { bunker: `${config.baseUrl}/api/v1/live-post/nostr`, chat: config.livePost.nostrChat }
+                    : { url: `${config.baseUrl}/live-post/${place}/connect`, asks: place === 'mastodon' ? 'server' : 'handle' },
             })),
             recent: await store.livePost.recent(me),
         });
@@ -67,14 +75,17 @@ function createLivePostRouter({ rt, auth, drivers }) {
     router.post('/live-post/nostr', auth.guard('openre.stream.write'), handle(async (req, res, me) => {
         const bunker = drivers.nostr.parseBunker(req.body && req.body.bunker);
         if (!bunker) return fail(req, res, 400, 'openre.invalid_request', 'bunker: the bunker:// address from your Nostr signer');
+        const chat = req.body.chat === undefined ? false : req.body.chat;
+        if (typeof chat !== 'boolean') return fail(req, res, 400, 'openre.invalid_request', 'chat: true or false');
+        if (chat && !config.livePost.nostrChat) return fail(req, res, 400, 'openre.invalid_request', 'writing zap.stream chat with Nostr is off here (OPENRE_LIVE_POST_NOSTR_CHAT)');
         let conn;
-        try { conn = await drivers.nostr.connect(bunker); } catch (err) {
+        try { conn = await drivers.nostr.connect(bunker, { chat }); } catch (err) {
             if (err && err.plain) return fail(req, res, 400, 'openre.not_connected', err.message);
             throw err;
         }
         const npub = conn.pubkey;
         res.status(201).json(await store.livePost.connect(me, 'nostr', { account_id: npub, handle: `${npub.slice(0, 8)}…${npub.slice(-4)}`, name: null,
-            secret: { client_sk: conn.client_sk, signer: conn.signer, relays: conn.relays, pubkey: conn.pubkey } }));
+            secret: { client_sk: conn.client_sk, signer: conn.signer, relays: conn.relays, pubkey: conn.pubkey, chat: conn.chat === true } }));
     }));
 
     router.delete('/live-post/:place', auth.guard('openre.stream.write'), handle(async (req, res, me) => {

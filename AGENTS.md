@@ -71,7 +71,11 @@ sent once the rant expires), and `watching_now` of the live ones is the relay's 
 is asked on its page and the stream page to pick Rumble again; the form's "Remove the saved address" clears `chat_url`;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
 that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away; one naming more than 100 lines goes out
-as several `openre.chat.deleted` of at most 100) by the line's own author; not written: live-post's NIP-46 right is `sign_event:30311,sign_event:5` only;
+as several `openre.chat.deleted` of at most 100) by the line's own author; or the streamer's npub/nprofile (saved as an nprofile; an npub alone
+on `OPENRE_CHAT_ZAPSTREAM_RELAYS`), following their newest live kind 30311: their own, one naming them Host with its NIP-53 proof, or
+from a publisher in `OPENRE_CHAT_ZAPSTREAM_PUBLISHERS` (zap.stream's key; never a stranger's); written (`createZapStreamWriter`, with
+`OPENRE_LIVE_POST_NOSTR_CHAT`) as kind 1311 by the owner's live-post Nostr connected with `chat: true` (the signer asked for
+`sign_event:1311` too), only in a stream whose Host is that npub, copies deleted by NIP-09;
 TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
@@ -124,7 +128,7 @@ a person connects their Mastodon (any server: our app registered once a server i
 `profile write:statuses write:media`), Bluesky (atproto OAuth: handle → DID → PDS → sign-in server, PAR + PKCE, DPoP-bound
 tokens with a key of ours a sign-in, create/delete posts and image blobs only; client metadata at
 `/live-post/bluesky/client-metadata.json`) or Nostr (a NIP-46 `bunker://` address, `POST /api/v1/live-post/nostr`: we hold only
-our own client key, the person's signer signs; NIP-44 v2), at `/live-post/<mastodon|bluesky>/connect?next=`; each place is off
+our own client key, the person's signer signs; NIP-44 v2; `chat: true` with `OPENRE_LIVE_POST_NOSTR_CHAT` asks for `sign_event:1311` too), at `/live-post/<mastodon|bluesky>/connect?next=`; each place is off
 until `PUT /api/v1/live-post/:place { on, words, end_words, at_end }` (words up to 250 characters, else the title; left out, they stay). The
 coordinator posts each public stream with a Live page (the link) that went live after the switch, once a session and place
 (`live_posts`, row first; retries are the same post: Mastodon's Idempotency-Key, Bluesky's record key from the session,

@@ -72,7 +72,7 @@ const DESTINATIONS = [
     { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
     { id: 'peertube', name: 'PeerTube', server: '', channel: 'watch address of the live (https://…/w/…)', text: 'A PeerTube live: its RTMP address and key, and its watch address to bring its chat into the one chat.' },
     { id: 'goodgame', name: 'GoodGame', server: 'rtmp://msk.goodgame.ru:1940/live', channel: 'channel name (goodgame.ru/<name>)', text: 'The stream key from your GoodGame channel settings, and your channel name to bring its chat into the one chat.' },
-    { id: 'zap-stream', name: 'zap.stream', server: '', channel: 'stream address (naddr1… or zap.stream/naddr1…)', text: 'The server and stream key from your zap.stream dashboard, and the address of your stream to bring its Nostr chat into the one chat.' },
+    { id: 'zap-stream', name: 'zap.stream', server: '', channel: 'stream address (naddr1…) or your npub', text: 'The server and stream key from your zap.stream dashboard, and your stream\'s address, or your npub to follow each new stream, to bring its Nostr chat into the one chat.' },
     { id: 'twitcasting', name: 'TwitCasting', server: '', channel: 'user id (twitcasting.tv/<id>)', text: 'The RTMP address and stream key from your TwitCasting broadcast settings, and your user id to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
@@ -603,7 +603,8 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
             const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
             const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.'
                 : x.platform === 'owncast' ? (x.has_chat_token ? 'Lines from other chats go here, with the access token you pasted on this destination.' : 'Lines from other chats go here once you paste an access token from Owncast\'s admin on this destination.')
-                    : 'Lines from other chats go here, as your account.';
+                    : x.platform === 'zap-stream' ? 'Lines from other chats go here, signed by your own Nostr signer once you connect Nostr in Go live with chat allowed.'
+                        : 'Lines from other chats go here, as your account.';
             const readNote = x.platform === 'rumble' && !x.has_chat_url ? 'This chat\'s lines show on OpenVibe once you paste its Live Stream API address on this destination.' : 'This chat\'s lines show on OpenVibe.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
 ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
