@@ -16,6 +16,7 @@ const PREFIX = Object.freeze({
     raid: 'rad',          // one raid of a stream (server/raid)
     poll: 'pol',          // one question for a stream's every chat (server/polls.js)
     chatPlace: 'chp',     // a Discord channel or Telegram group the one chat writes in (server/chat/places.js)
+    door: 'dor',          // one stream through the RTMP door for Live's keys (server/rtmp-door.js), in memory only
 });
 
 const ULID = '[0-9A-HJKMNP-TV-Z]{26}';

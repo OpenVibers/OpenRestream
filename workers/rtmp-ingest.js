@@ -34,8 +34,12 @@ const { createThumbnailer } = require('./thumbnails');
 const { createMediaClient } = require('../server/media-client');
 const { createHoldRelay } = require('./hold-relay');
 const { holdOf } = require('../server/hold');
+const { createRtmpDoor } = require('../server/rtmp-door');
+const { createDoorPush } = require('./rtmp-door');
+const { newId } = require('../server/ids');
 
-const SESSION_PATH_RE = /^\/live\/(ses_[0-9A-HJKMNP-TV-Z]{26})$/;
+// A session's path, or a stream's through the RTMP door (dor_: Live's key, in memory only).
+const SESSION_PATH_RE = /^\/live\/((?:ses|dor)_[0-9A-HJKMNP-TV-Z]{26})$/;
 
 /** Bind the first free loopback port in [min, max] (skipping `skip`). */
 function listenInRange(server, min, max, skip = new Set()) {
@@ -70,6 +74,7 @@ function admissionChain(admission, onAdmitted, onFailed, log) {
 function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(code), fetchImpl, spawnImpl }) {
     const { store, config } = rt;
     const thumbnails = createThumbnailer({ config, log, media: createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) }), ...(spawnImpl ? { spawnImpl } : {}) });
+    const door = createRtmpDoor({ config, log, ...(fetchImpl ? { fetchImpl } : {}) });
     NmsLogger.setLogType(1); // errors only: the library's info lines would print stream paths
     const nmsConfig = {
         logType: 1,
@@ -100,7 +105,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             onDrainDeadline: async () => { await endAll('drain_deadline'); for (const id of [...held.keys()]) await endHeld(id, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
-            onHeartbeat: async () => await refreshMediaInfo(),
+            onHeartbeat: async () => { await refreshMediaInfo(); await countDoor(); },
             activeCount: () => publishers.size + pendingEnds + held.size,
             onExit: () => closeAll(),
         },
@@ -139,6 +144,11 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const parts = String(streamPath).split('/');
         if (parts.length !== 3 || parts[1] !== 'live') return { error: 'bad path' };
         const r = await store.definitions.resolveIngestKey(parts[2], 'rtmp');
+        if (r.error && door.enabled && (r.error === 'unknown_key' || r.error === 'malformed_key')) {
+            // Not ours: maybe Live's (the RTMP door). Its key goes to Live once a minute at most, never to a log.
+            const d = await door.ask(parts[2], s.ip);
+            return d.ok ? { door: d.answer, doorId: newId('door') } : { error: `door: ${d.error}` };
+        }
         if (r.error) return { error: r.error };
         const hold = holdOf(r.definition);
         if (config.hold.enabled) {
@@ -189,6 +199,12 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         admissions.delete(id);
         if (!adm) return reject('not admitted');
         if (adm.error) return reject(adm.error);
+        if (adm.door) {
+            s.publishStreamPath = `/live/${adm.doorId}`;
+            publishers.set(id, { door: adm.door, doorId: adm.doorId, sessionId: null, endReason: null, push: null });
+            log.log(`[rtmp] door stream ${adm.doorId} accepted for ${adm.door.stream_ref}`);
+            return undefined;
+        }
         // Rename before node-media-server registers the publisher (it reads publishStreamPath
         // right after this synchronous event): from here on the stream is /live/<session id>.
         s.publishStreamPath = `/live/${adm.sessionId}`;
@@ -199,6 +215,13 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     on('postPublish', async (id) => {
         const p = publishers.get(id);
         if (!p) return;
+        if (p.door) {
+            p.push = createDoorPush({ rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.doorId}.flv`, liveUrl: p.door.live_url, holdS: p.door.hold_s, config, log,
+                onGiveUp: () => { p.endReason = 'live_away'; stopNms(id); } });
+            p.push.start();
+            await countDoor();
+            return;
+        }
         const t = p.resumed ? await resumed(p) : await store.sessions.transition(p.sessionId, 'live', { reason: 'media_flowing', actor: `worker:${runtime.me.id}` });
         if (!t.ok) {
             // The coordinator failed it meanwhile (lease) — the transport must not outlive its record.
@@ -274,6 +297,15 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     on('donePublish', async (id) => {
         const p = publishers.get(id);
         if (!p) return;
+        if (p.door) {
+            // OBS left (or Live ended it): the push ends at once, as a real end looks to Live.
+            publishers.delete(id);
+            if (p.push) p.push.end();
+            log.log(`[rtmp] door stream ${p.doorId} ended (${p.endReason || 'publisher_disconnected'})`);
+            await countDoor();
+            if (runtime.draining) runtime.exitWhenIdle();
+            return;
+        }
         // A proper end (deleteStream/closeStream) ends at once; a dropped connection is held while the card shows.
         const proper = Boolean(nms(id) && nms(id).properEnd);
         if (p.thumbTimer) { clearInterval(p.thumbTimer); p.thumbTimer = null; }
@@ -310,7 +342,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     async function refreshMediaInfo() {
         for (const [id, p] of publishers) {
             const s = nms(id);
-            if (!s || !s.isPublishing) continue;
+            if (!s || !s.isPublishing || p.door) continue;
             const r = relays.get(p.sessionId);
             if (r) r.params = { width: s.videoWidth, height: s.videoHeight, fps: s.videoFps, sampleRate: s.audioSamplerate, channels: s.audioChannels };
             await store.sessions.setMediaInfo(p.sessionId, {
@@ -323,6 +355,23 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
                 bitrate_kbps: s.bitrate || null,
             });
         }
+    }
+
+    /** How many streams came through the door: in the worker row (endpoints.door_streams) for /api/health and metrics. */
+    async function countDoor() {
+        if (!door.enabled || !endpoints || !runtime.me) return;
+        const n = [...publishers.values()].filter(p => p.door).length;
+        if (endpoints.door_streams === n) return;
+        endpoints = { ...endpoints, door_streams: n };
+        await store.workers.setEndpoints(runtime.me.id, endpoints);
+    }
+
+    /** Live ends, kicks or bans (POST /internal/rtmp-door/:stream_ref/end on the API, then here): OBS's side closes. */
+    function endDoor(ref) {
+        door.forget(ref);
+        let n = 0;
+        for (const [id, p] of publishers) if (p.door && p.door.stream_ref === ref) { p.endReason = 'ended_by_live'; stopNms(id); n++; }
+        return n;
     }
 
     /** Live thumbnails from the loopback HTTP-FLV this worker serves (decision 4). Best effort. */
@@ -407,7 +456,14 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const rtmpPlayPort = await listenInRange(playServer, config.rtmp.internalPortMin, config.rtmp.internalPortMax);
         flvServer = http.createServer((req, res) => {
             const url = new URL(req.url, 'http://127.0.0.1');
-            const m = /^(\/raw)?\/live\/(ses_[0-9A-HJKMNP-TV-Z]{26})\.flv$/.exec(url.pathname);
+            const end = /^\/door\/([^/]{1,240})\/end$/.exec(url.pathname);
+            if (req.method === 'POST' && end && door.enabled) {
+                let ref = '';
+                try { ref = decodeURIComponent(end[1]); } catch { /* not a ref */ }
+                res.setHeader('Content-Type', 'application/json');
+                return res.end(JSON.stringify({ ended: endDoor(ref) }));
+            }
+            const m = /^(\/raw)?\/live\/((?:ses|dor)_[0-9A-HJKMNP-TV-Z]{26})\.flv$/.exec(url.pathname);
             if (req.method !== 'GET' || !m) { res.statusCode = 404; return res.end(); }
             const relay = !m[1] && relays.get(m[2]);
             if (!relay && !context.publishers.has(`/live/${m[2]}`)) { res.statusCode = 404; return res.end(); }
@@ -421,7 +477,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             return undefined;
         });
         const flvPort = await listenInRange(flvServer, config.rtmp.internalPortMin, config.rtmp.internalPortMax, new Set([rtmpPlayPort]));
-        endpoints = { publicPort: config.rtmp.port, publicPorts: [...publicPorts], rtmpPlayPort, flvPort };
+        endpoints = { publicPort: config.rtmp.port, publicPorts: [...publicPorts], rtmpPlayPort, flvPort, ...(door.enabled ? { door_streams: 0 } : {}) };
         await runtime.register(endpoints);
 
         for (const port of publicPorts) {
@@ -443,6 +499,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         runtime,
         endpoints: () => endpoints,
         publishers: () => [...publishers.values()],
+        doorStreams: () => [...publishers.values()].filter(p => p.door).map(p => ({ door_id: p.doorId, stream_ref: p.door.stream_ref, ...(p.push ? p.push.stats() : {}) })),
         holdState: (sessionId) => (relays.has(sessionId) ? relays.get(sessionId).relay.state() : null),
         drain: async (reason) => await runtime.drainNow(reason),
         close: closeAll,
