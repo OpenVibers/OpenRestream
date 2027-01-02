@@ -236,4 +236,66 @@ t('one chat everywhere writes zap.stream as the owner\'s Nostr with chat allowed
     await relay.close();
 });
 
+/** One chat everywhere over the owner's Nostr with chat allowed, and live-post's own kind 30311 events (d = the session). */
+async function goLive() {
+    const relay = await fakeRelay();
+    const signer = await fakeSigner(relay);
+    const n = nostr.createNostr({ tls: false, isAllowed: () => true, answerMs: 3000 });
+    const conn = await n.connect(signer.bunker, { chat: true });
+    const store = { definitions: { row: async () => ({ owner_subject: 'usr_x' }) }, livePost: { account: async () => ({ state: 'connected', secret: conn }) } };
+    const writer = createZapStreamWriter({ nostr: n, publishers: [pub(SERVICE)], opts: { tls: false, isAllowed: () => true } });
+    const out = createRelayOut({ writers: { 'zap-stream': writer }, accounts: ownTokens(null, null, null, nostrAccounts(store)), log: silent });
+    const post = (c) => ({ session_id: `ses_${U(c)}`, title: 'Demo', text: 'Live now', end_text: 'Thanks', link: 'https://live.example.org/s/demo', live_at: Date.now() - 1000 });
+    const at = (room, c, dst = '3') => ({ ...target(room), session_id: `ses_${U(c)}`, destination_id: `dst_${U(dst)}`, chat_write: 1 });
+    const say = (text) => out.say({ stream_id: `std_${U('2')}`, text, as: 'streamer' });
+    const tagOf = (r) => (r.sent ? relay.events.find((e) => e.id === r.id).tags[0][1] : null);
+    const close = async () => { signer.close(); await relay.close(); };
+    return { relay, n, conn, out, post, at, say, tagOf, close };
+}
+
+t('restart-within-minute: following an npub, a new session on the same destination writes in its own live stream, never the ended one', async () => {
+    const z = await goLive();
+    const [p1, p2] = [z.post('a'), z.post('b')];
+    const room = encodeProfile({ pubkey: z.conn.pubkey, relays: [z.relay.url] });
+    await z.n.live(z.conn, p1);
+    z.out.sync([z.at(room, 'a')]);
+    const one = `30311:${z.conn.pubkey}:${p1.session_id}`;
+    assert.deepStrictEqual((await z.say('first')).map(z.tagOf), [one]);
+    assert.deepStrictEqual((await z.say('again')).map(z.tagOf), [one], 'an unchanged session keeps its stream');
+    await z.n.ended(z.conn, { ...p1, ended_at: Date.now() });
+    z.out.sync([]);
+    await z.n.live(z.conn, p2);
+    z.out.sync([z.at(room, 'b')]);
+    const got = await z.say('second');
+    assert.deepStrictEqual(got.map((r) => [r.sent, z.tagOf(r)]), [[true, `30311:${z.conn.pubkey}:${p2.session_id}`]], 'session 2 only, within the minute');
+    assert.strictEqual(z.relay.events.filter((e) => e.kind === 1311 && e.tags[0][1] === one).length, 2, 'nothing more in the ended stream');
+    await z.close();
+});
+
+t('a fixed naddr is written only while its newest event says live: after its end, nothing, even on a cold lookup; a live one is written', async () => {
+    const z = await goLive();
+    const [p1, p2] = [z.post('a'), z.post('b')];
+    const naddr = (p) => encodeNaddr({ author: z.conn.pubkey, d: p.session_id, relays: [z.relay.url] });
+    await z.n.live(z.conn, p1);
+    z.out.sync([z.at(naddr(p1), 'a')]);
+    assert.deepStrictEqual((await z.say('while live')).map((r) => r.sent), [true]);
+    await z.n.ended(z.conn, { ...p1, ended_at: Date.now() });
+    await z.n.live(z.conn, p2);
+    const lines = () => z.relay.events.filter((e) => e.kind === 1311).length;
+    const before = lines();
+    // The same destination in session 2 (its naddr still names session 1), and another naming session 2.
+    z.out.sync([z.at(naddr(p1), 'b'), z.at(naddr(p2), 'b', '4')]);
+    const got = await z.say('during 2');
+    assert.deepStrictEqual(got.map((r) => [r.destination_id, r.sent, r.why || null]), [
+        [`dst_${U('3')}`, false, 'Your zap.stream stream is not live on Nostr now, so nothing is written there. We look again shortly.'],
+        [`dst_${U('4')}`, true, null]]);
+    assert.strictEqual(z.tagOf(got[1]), `30311:${z.conn.pubkey}:${p2.session_id}`);
+    assert.strictEqual(lines(), before + 1, 'nothing in the ended stream');
+    // A writer that never looked before (a restart): the ended stream is still not written to.
+    const cold = createZapStreamWriter({ nostr: z.n, opts: { tls: false, isAllowed: () => true } });
+    await assert.rejects(cold.write(z.at(naddr(p1), 'b'), 'cold', { nostr: z.conn, user_id: z.conn.pubkey }), (e) => e.rateLimited === true && /not live on Nostr now/.test(e.message));
+    assert.strictEqual(lines(), before + 1);
+    await z.close();
+});
+
 t.run();

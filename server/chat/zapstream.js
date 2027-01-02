@@ -35,7 +35,9 @@
  * Writing (createZapStreamWriter, OPENRE_LIVE_POST_NOSTR_CHAT): a kind 1311 line signed by the streamer's own NIP-46
  * signer (live-post's Nostr connection, made again with the right sign_event:1311), sent to the room's relays; our copy
  * is taken away with a NIP-09 deletion (sign_event:5, already asked for). Only where the connected npub is the stream's:
- * the room's npub, or a Host (else the author) of the naddr's live event, looked up at most once a minute a room.
+ * the room's npub, or a Host (else the author) of the naddr's live event, and only while that stream's newest event says
+ * live (an ended one is never written to); looked up at most once a minute a live session and room, again as soon as
+ * the session changes, and every try while it is not live.
  * NIP-53 sets no chat limit: 10 lines in 30 s, as the other chats without one.
  */
 const crypto = require('crypto');
@@ -385,7 +387,24 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
 }
 
 const WRITE_LOOK_MS = 60_000;
-const NOT_LIVE = 'Your zap.stream stream is not live on Nostr yet, so nothing is written there. We look again shortly.';
+const isLive = (e) => tagged(e, 'status', 'live');
+/**
+ * Of kind 30311 events, the one each address holds now (NIP-01: a replaceable event's newest replaces the rest; a relay
+ * may still send the older ones). At the same second, a stream that is not live wins: live-post's ended is never
+ * followed by live again at one address (nostr.js liveEvent, d = the session), so an end is never read as live.
+ */
+function latest(events) {
+    const best = new Map();
+    for (const e of events) {
+        const d = e.kind === 30311 && (e.tags.find((t) => t[0] === 'd') || [])[1];
+        if (typeof d !== 'string') continue;
+        const k = `${e.pubkey}:${d}`;
+        const had = best.get(k);
+        if (!had || e.created_at > had.created_at || (e.created_at === had.created_at && isLive(had) && !isLive(e))) best.set(k, e);
+    }
+    return [...best.values()];
+}
+const NOT_LIVE = 'Your zap.stream stream is not live on Nostr now, so nothing is written there. We look again shortly.';
 const NOT_YOURS = 'The Nostr account connected in Go live is not a host of this zap.stream stream, so nothing is written there.';
 
 /**
@@ -393,30 +412,36 @@ const NOT_YOURS = 'The Nostr account connected in Go live is not a host of this 
  * user_id: its pubkey }. `nostr`: server/live-post/nostr.js createNostr (its chat, unchat and query).
  */
 function createZapStreamWriter({ nostr, publishers = [], clock = { now: () => Date.now() }, opts = {} }) {
-    const streams = new Map(); // room -> { at, addr, relays, hosts }
-    async function streamOf(room) {
+    const streams = new Map(); // session + room -> { at, addr, relays, hosts }
+    async function streamOf(target) {
+        const { room } = target;
         const s = parseRoom(room, opts);
         if (!s || !s.relays.length) throw new Error('This is not a zap.stream address with its relays, so nothing is written there.');
-        const had = streams.get(room);
+        // A new live session on the same destination (same room) is a new stream: what was looked up for the last
+        // one (its address, now ended) is never written to again.
+        const key = `${target.session_id || ''}\n${room}`;
+        const had = streams.get(key);
         if (had && clock.now() - had.at < WRITE_LOOK_MS) return had;
-        streams.delete(room);
+        streams.delete(key);
         while (streams.size >= 500) streams.delete(streams.keys().next().value);
         let got;
         if (s.follow) {
-            const live = (await nostr.query(s.relays, liveFilters(s.pubkey))).filter((e) => e.kind === 30311 && followed(e, s.pubkey, publishers))
+            const live = latest(await nostr.query(s.relays, liveFilters(s.pubkey))).filter((e) => followed(e, s.pubkey, publishers))
                 .sort((a, b) => b.created_at - a.created_at)[0];
-            got = live ? { addr: followed(live, s.pubkey, publishers), hosts: new Set([s.pubkey]) } : { addr: null, hosts: new Set() };
+            got = live ? { addr: followed(live, s.pubkey, publishers), hosts: new Set([s.pubkey]) } : null;
         } else {
-            const e = (await nostr.query(s.relays, [{ kinds: [30311], authors: [s.author], '#d': [s.d] }]))
-                .filter((x) => x.kind === 30311 && x.pubkey === s.author && tagged(x, 'd', s.d)).sort((a, b) => b.created_at - a.created_at)[0];
-            got = { addr: `30311:${s.author}:${s.d}`, hosts: e ? hostsOf(e) : new Set([s.author]) };
+            const e = latest((await nostr.query(s.relays, [{ kinds: [30311], authors: [s.author], '#d': [s.d] }]))
+                .filter((x) => x.pubkey === s.author && tagged(x, 'd', s.d)))[0];
+            got = e && isLive(e) ? { addr: `30311:${s.author}:${s.d}`, hosts: hostsOf(e) } : null;
         }
+        // Not live (yet, or any more): nothing is kept, so the next try looks again.
+        if (!got) return { addr: null, hosts: new Set(), relays: s.relays };
         const out = { ...got, relays: s.relays, at: clock.now() };
-        streams.set(room, out);
+        streams.set(key, out);
         return out;
     }
     async function mine(target, a) {
-        const st = await streamOf(target.room);
+        const st = await streamOf(target);
         // Not live yet: not written, and tried again after a window (the relay keeps the lines).
         if (!st.addr) throw Object.assign(new Error(NOT_LIVE), { rateLimited: true });
         if (!a || !a.nostr || !st.hosts.has(a.nostr.pubkey)) throw new Error(NOT_YOURS);

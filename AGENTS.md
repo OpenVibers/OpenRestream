@@ -75,7 +75,7 @@ as several `openre.chat.deleted` of at most 100) by the line's own author; or th
 on `OPENRE_CHAT_ZAPSTREAM_RELAYS`), following their newest live kind 30311: their own, one naming them Host with its NIP-53 proof, or
 from a publisher in `OPENRE_CHAT_ZAPSTREAM_PUBLISHERS` (zap.stream's key; never a stranger's); written (`createZapStreamWriter`, with
 `OPENRE_LIVE_POST_NOSTR_CHAT`) as kind 1311 by the owner's live-post Nostr connected with `chat: true` (the signer asked for
-`sign_event:1311` too), only in a stream whose Host is that npub, copies deleted by NIP-09;
+`sign_event:1311` too), only in a stream whose Host is that npub and whose newest kind 30311 says live (an ended one never; looked up again when the live session changes), copies deleted by NIP-09;
 TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
