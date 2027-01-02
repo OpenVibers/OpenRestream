@@ -8,9 +8,9 @@
  * (a literal checked here, a name when it is saved and again by the socket's own lookup, which connects to the address
  * it checked), never a redirect, one connection of its own each time. A login in the address (user:pass@) and its query
  * are sealed with the whole address (the destination-key box) and are never in an answer, a log, an error or ffmpeg's
- * command line: answers carry `url` without them and `has_login`. Kinds today: http_flv and rtsp (rtsp:// and rtsps://,
- * workers/rtsp-relay.js). SRT, RTMP and HLS come next, each with its own guard; a camera inside a home network is
- * never reached from here (OpenVibe.Link, step 2).
+ * command line: answers carry `url` without them and `has_login`. Kinds today: http_flv, rtsp (rtsp:// and rtsps://,
+ * workers/rtsp-relay.js), srt (caller) and rtmp (rtmp:// and rtmps://, workers/pull-relay.js). HLS comes next; a camera
+ * inside a home network is never reached from here (OpenVibe.Link, step 2).
  *
  *   address(kind, raw, { isAllowed, isOwn }) -> { url, shown, login } | { error }
  *   createSources({ db, box, clock, config })   the store: list, get, row, add, change, remove, want, ran, failed, wanted, urlOf
@@ -24,9 +24,12 @@ const { isPublicAddress, isInternalName, createSafeLookup, embeddedV4, expandV6 
 const { StoreError, cleanText } = require('./store/definitions');
 const { newId } = require('./ids');
 
-const KINDS = Object.freeze(['http_flv', 'rtsp']);
+const KINDS = Object.freeze(['http_flv', 'rtsp', 'srt', 'rtmp']);
 const AUTO = Object.freeze(['manual', 'when_nobody_is_live']);
-const PROTOCOLS = { http_flv: ['http:', 'https:'], rtsp: ['rtsp:', 'rtsps:'] };
+const PROTOCOLS = { http_flv: ['http:', 'https:'], rtsp: ['rtsp:', 'rtsps:'], srt: ['srt:'], rtmp: ['rtmp:', 'rtmps:'] };
+const NAMES = { http_flv: 'An HTTP-FLV', rtsp: 'A camera\'s (RTSP)', srt: 'An SRT', rtmp: 'An RTMP' };
+const SRT_KEYS = ['streamid', 'passphrase', 'pbkeylen', 'mode'];
+const CONTROL = /[\u0000-\u001f\u007f]/;
 const INSIDE = 'That address is not on the public internet. OpenRestream does not reach into a home or company network; a camera there will go through OpenVibe.Link on your own machine.';
 const OWN = 'That address is this OpenRestream server itself. A source has to come from somewhere else.';
 
@@ -37,14 +40,44 @@ function address(kind, raw, { isAllowed = isPublicAddress, isOwn = () => false }
     if (!value || value.length > 2048 || /[\s\u0000-\u001f\u007f]/.test(value)) return { error: 'url is a full address of at most 2048 characters, with no spaces' };
     let u;
     try { u = new URL(value); } catch { return { error: 'url is a full address, like https://example.com/live/stream.flv' }; }
-    if (!PROTOCOLS[kind].includes(u.protocol)) return { error: `A ${kind} address starts with ${PROTOCOLS[kind].map((p) => `${p}//`).join(' or ')}` };
+    if (!PROTOCOLS[kind].includes(u.protocol)) return { error: `${NAMES[kind]} address starts with ${PROTOCOLS[kind].map((p) => `${p}//`).join(' or ')}` };
     const host = u.hostname.replace(/^\[|\]$/g, '');
     if (net.isIP(host) && isOwn(host)) return { error: OWN };
     if (!host || (net.isIP(host) ? !isAllowed(host) : isInternalName(host))) return { error: INSIDE };
     // The relay writes the login into RTSP's own headers: nothing in it may end a header or a quoted value.
     if (kind === 'rtsp' && /[\u0000-\u001f\u007f"\\]/.test(safeDecode(u.username) + safeDecode(u.password))) return { error: 'The login may not hold quotes, backslashes or control characters' };
-    const shown = `${u.protocol}//${u.host}${u.pathname}${u.search ? '?…' : ''}`;
-    return { url: u, shown, login: Boolean(u.username || u.password) };
+    const more = kind === 'srt' ? srtError(u) : kind === 'rtmp' ? rtmpError(u) : null;
+    if (more) return { error: more };
+    const secret = kind === 'srt' ? u.searchParams.has('passphrase') || u.searchParams.has('streamid') : kind === 'rtmp' || Boolean(u.username || u.password);
+    return { url: u, shown: shownOf(kind, u), login: secret };
+}
+
+/** SRT as a caller: a port, and of the query only streamid, passphrase (10 to 79 characters, as SRT asks) and pbkeylen. */
+function srtError(u) {
+    if (!u.port) return 'An SRT address names its port, like srt://example.com:9000';
+    if (u.username || u.password || u.pathname.replace(/^\/$/, '')) return 'An SRT address is srt://server:port, with streamid or passphrase after a ?';
+    const q = u.searchParams;
+    const other = [...q.keys()].find((k) => !SRT_KEYS.includes(k));
+    if (other) return `An SRT address takes only ${SRT_KEYS.slice(0, 3).join(', ')} after the ?`;
+    if (q.has('mode') && q.get('mode') !== 'caller') return 'OpenRestream calls the SRT server: it has to be a listener (mode=caller here)';
+    const pass = q.get('passphrase');
+    if (pass !== null && (pass.length < 10 || pass.length > 79)) return 'An SRT passphrase has 10 to 79 characters';
+    if (q.has('pbkeylen') && !['16', '24', '32'].includes(q.get('pbkeylen'))) return 'pbkeylen is 16, 24 or 32';
+    if (CONTROL.test((q.get('streamid') || '') + (pass || '')) || (q.get('streamid') || '').length > 512) return 'The streamid or passphrase holds characters that cannot be sent';
+    return null;
+}
+
+/** RTMP pull: rtmp://server/app/stream (the stream name is the key), never a login. */
+function rtmpError(u) {
+    if (u.username || u.password) return 'An RTMP address has no login: the key is the stream name, rtmp://server/app/key';
+    if (!/^\/[^/]+\/./.test(u.pathname)) return 'An RTMP address names its app and stream, like rtmp://example.com/live/key';
+    return null;
+}
+
+/** What a person sees of an address: never a login, a query or (RTMP) the stream name, which is its key. */
+function shownOf(kind, u) {
+    if (kind === 'rtmp') return `${u.protocol}//${u.host}/${u.pathname.split('/')[1]}/…`;
+    return `${u.protocol}//${u.host}${kind === 'srt' ? '' : u.pathname}${u.search ? '?…' : ''}`;
 }
 
 function safeDecode(s) { try { return decodeURIComponent(s); } catch { return '\u0000'; } }
