@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { createRerunPlayer, pick, notPlayable, rerunArgs, markOf } = require('../workers/rerun');
+const { copies, shapeOf } = require('../server/always-on');
 const { flvParser, flvTag } = require('../workers/hold-relay');
 const { createMediaClient } = require('../server/media-client');
 const { load } = require('../server/config');
@@ -20,7 +21,7 @@ const t = suite('rerun');
 const procs = [];
 process.on('exit', () => { for (const p of procs) { try { p.kill('SIGKILL'); } catch { /* gone */ } } });
 
-const READY = { visibility: 'public', status: 'ready', is_recording: false, clips_only: false, audio_only: false, meta: {} };
+const READY = { visibility: 'public', status: 'ready', is_recording: false, clips_only: false, audio_only: false, meta: {}, storage_provider: 'local' };
 const rec = (id, vod, day) => ({ id, media_app: 'live', media_vod_id: vod, live_at: Date.parse(`${day}T19:00:00Z`) });
 
 /** A fake Media: vods by id (missing → 404), the URLs it signs, and what was asked. */
@@ -52,7 +53,86 @@ t('what Media says decides: only public, ready, whole recordings with a picture 
         [{ ...READY, audio_only: true }, 'It has no picture.'],
         [{ ...READY, audio_muted: true }, 'Its sound was muted or struck.'],
         [{ ...READY, meta: { struck: 'copyright' } }, 'Its sound was muted or struck.'],
+        [{ ...READY, storage_provider: 'b2' }, 'It is kept only in cold storage (Backblaze), which reruns never read.'],
+        [{ ...READY, storage_provider: undefined }, 'Media does not say where it is kept, so it is not read for reruns.'],
+        [{ ...READY, storage_provider: 'glacier' }, 'Media does not say where it is kept, so it is not read for reruns.'],
     ]) assert.strictEqual(notPlayable(vod), why, JSON.stringify(vod));
+    assert.strictEqual(notPlayable({ ...READY, storage_provider: 'r2' }), null, 'the R2 cache is read');
+});
+
+t('cold-storage: a recording Media keeps only in Backblaze is never signed or read; the next one plays', async () => {
+    const { client, asked } = fakeMedia({ 1: { ...READY, storage_provider: 'b2' }, 2: READY });
+    const p = await pick({ media: client, recordings: [rec('rec_cold', '1', '2026-12-20'), rec('rec_warm', '2', '2026-12-21')] });
+    assert.strictEqual(p.recording.id, 'rec_warm');
+    assert.ok(!asked.includes('sign 1 21600'), 'no URL of the cold one is ever asked for');
+    const none = await pick({ media: client, recordings: [rec('rec_cold', '1', '2026-12-20')] });
+    assert.match(none.why, /rec_cold: It is kept only in cold storage \(Backblaze\)/);
+});
+
+t('copy: a recording that fits every place as it was streamed is passed on as it is, with no mark and no encoder', () => {
+    const hd = shapeOf({ video_codec: 'H264', audio_codec: 'AAC', width: 1920, height: 1080, fps: 30, bitrate_kbps: 4500, viewers: 3 });
+    const youtube = { bitrate_kbps: 51000, resolution: '3840x2160', fps: 60, codecs: ['h264', 'aac'] };
+    const small = { bitrate_kbps: 3000, resolution: '1280x720', fps: 30, codecs: ['h264', 'aac'] };
+    assert.strictEqual(copies(hd, []), true, 'OpenVibe.Live alone: it fits');
+    assert.strictEqual(copies(hd, [youtube, null]), true);
+    assert.strictEqual(copies(shapeOf({ ...hd, width: 1080, height: 1920 }), [youtube]), true, 'portrait: long side against long side');
+    assert.strictEqual(copies(hd, [youtube, small]), false, 'too big or too fast for one place: encoded');
+    assert.strictEqual(copies(shapeOf({ ...hd, fps: 60 }), [{ ...youtube, fps: 30 }]), false);
+    assert.strictEqual(copies(shapeOf({ ...hd, bitrate_kbps: null }), [youtube]), false, 'a bitrate not known against a limit: encoded');
+    assert.strictEqual(copies(shapeOf({ ...hd, video_codec: 'VP8' }), []), false, 'not H.264: encoded');
+    assert.strictEqual(copies(shapeOf({ ...hd, audio_codec: 'MP3' }), []), false);
+    assert.strictEqual(copies(shapeOf(null), []), false, 'a session that said nothing: encoded');
+
+    const url = 'https://media.example/v/1?exp=1&sig=x';
+    const args = rerunArgs({ url, recordedAt: Date.parse('2026-12-20T19:00:00Z'), copy: true });
+    assert.strictEqual(args[args.indexOf('-i') + 1], url);
+    assert.strictEqual(args[args.indexOf('-c') + 1], 'copy');
+    assert.ok(!args.includes('-vf') && !args.includes('libx264') && !args.includes('aac'), 'no decode, no encode');
+    assert.ok(args.includes('-re'), 'at the recording\'s own pace');
+});
+
+t('copy is asked for each recording as it plays: one copied, the next encoded', async () => {
+    const { client } = fakeMedia({ 1: READY, 2: READY });
+    const { spawned, spawnImpl } = fakeSpawn();
+    const player = createRerunPlayer({
+        sessionId: 'ses_COPY', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, config: load({}), log: silent,
+        recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], copyOf: (r) => r.id === 'rec_a',
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        assert.strictEqual(player.copying(), true);
+        assert.ok(spawned[0].args.includes('copy') && !spawned[0].args.includes('-vf'));
+        spawned[0].emit('close', 0);
+        await waitFor(() => player.playing() === 'rec_b', { what: 'the next one' });
+        assert.strictEqual(player.copying(), false);
+        assert.ok(spawned[1].args.includes('libx264') && spawned[1].args.join(' ').includes("drawtext=text='Recorded 21 December 2026'"), 'encoded, with the mark');
+    } finally { player.stop(); }
+});
+
+t('hand-over: once the streamer takes the session, no recording is asked for, started or ended by Media again', async () => {
+    const vods = { 1: READY, 2: READY };
+    const { client, asked } = fakeMedia(vods);
+    const { spawned, spawnImpl } = fakeSpawn();
+    const ended = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_TAKEN', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, recheckMs: 10, config: load({}), log: silent,
+        recordings: [rec('rec_a', '1', '2026-12-20'), rec('rec_b', '2', '2026-12-21')], onEnd: (why) => ended.push(why),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        assert.strictEqual(player.handOver({ card: false }), true);
+        assert.strictEqual(player.handOver({}), false, 'once');
+        const before = asked.length;
+        vods[1] = { ...READY, visibility: 'private' };
+        await sleep(50); // five checks' time
+        assert.strictEqual(asked.length, before, 'what plays is not asked of Media again');
+        assert.strictEqual(spawned[0].killed, false, 'it plays on until the streamer\'s first keyframe');
+        spawned[0].emit('close', 0); // the file is over before that keyframe
+        await sleep(20);
+        assert.strictEqual(spawned.length, 1, 'no next recording: the readers wait for the streamer');
+        assert.strictEqual(player.playing(), null);
+        assert.deepStrictEqual(ended, [], 'the session is the streamer\'s now: nothing ends it from here');
+    } finally { player.stop(); }
 });
 
 t('the plan\'s order, round again after the last; deleted and private ones are passed over; Media down plays nothing', async () => {
@@ -501,6 +581,34 @@ if (!hasFfmpeg()) {
             await waitFor(() => readerEnded, { what: 'the reader ends with the session', timeoutMs: 3000 });
         } finally {
             for (const s of servers) { s.closeAllConnections?.(); s.close(); }
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    t('copy-real: a copied recording reaches the reader as the file\'s own H.264, with no encoder running', async () => {
+        const dir = tmpDir();
+        recording(path.join(dir, '1.mp4'), 'green', 3);
+        const files = await listen((req, res) => { res.setHeader('Content-Type', 'video/mp4'); fs.createReadStream(path.join(dir, '1.mp4')).pipe(res); });
+        const { client } = fakeMedia({ 1: READY }, () => `http://127.0.0.1:${files.address().port}/v/1`);
+        const spawned = [];
+        const spawnImpl = (cmd, args, opts) => { const p = spawn(cmd, args, opts); procs.push(p); spawned.push(args); return p; };
+        const player = createRerunPlayer({ sessionId: 'ses_COPYREAL', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl,
+            recordings: [rec('rec_a', '1', '2026-12-20')], config: load({}), log: silent, copyOf: () => true });
+        const readers = await listen((req, res) => player.relay.subscribe(res));
+        try {
+            let pictures = 0;
+            let avc = false;
+            http.get(`http://127.0.0.1:${readers.address().port}/`, (res) => res.on('data', flvParser((tag) => {
+                if (tag.type !== 9) return;
+                if (tag.data[1] === 0) avc = (tag.data[0] & 0x0f) === 7; else pictures++;
+            })));
+            assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+            await waitFor(() => pictures > 10, { what: 'the copied pictures', timeoutMs: 10000 });
+            assert.ok(avc, 'H.264 as the file has it');
+            assert.ok(spawned[0].includes('copy') && !spawned[0].includes('libx264'), 'no encoder');
+        } finally {
+            player.stop();
+            for (const srv of [files, readers]) { srv.closeAllConnections?.(); srv.close(); }
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });

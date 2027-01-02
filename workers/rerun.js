@@ -7,32 +7,21 @@
  * that gets the ordinary hold card, never a recording again by itself.
  *
  * Rules first. Each recording is asked of Media right before it plays, so one made private, deleted or cut down to clips
- * since the plan was saved never plays: only public, ready, whole recordings with a picture, and none that Media marks
- * as muted or struck. While one plays it is asked again every 30 s: made private, deleted or struck meanwhile, it stops
- * and the next is asked for; Media that cannot be asked then stops it too. Every picture carries a small "Recorded <day>"
- * mark. The mark is drawn on the picture, so the picture is encoded: once for the session (every place reads the same
- * relay), at the lowest priority (nice 19).
+ * since the plan was saved never plays: only public, ready, whole recordings with a picture, none that Media marks as
+ * muted or struck, and none Media keeps only in cold storage (Backblaze is never read for a rerun: it has a daily limit;
+ * server/always-on.js notPlayable). While one plays it is asked again every 30 s: made private, deleted or struck
+ * meanwhile, it stops and the next is asked for; Media that cannot be asked then stops it too.
+ * Cost: a recording that fits every place of the rerun as it was streamed (H.264 + AAC within each place's catalogue
+ * limits, server/always-on.js copies) is passed on as it is, never encoded; its day is then in the rerun's name only
+ * (OpenVibe.Live and the stream page). One that does not fit is encoded once for the session (every place reads the
+ * same relay) at the lowest priority (nice 19), with a small "Recorded <day>" mark on the picture.
  */
 const { createHoldRelay, cardArgs } = require('./hold-relay');
-const { recordedDay } = require('../server/always-on');
+const { recordedDay, notPlayable } = require('../server/always-on');
 
 const URL_TTL_S = 6 * 3600; // Media's longest; a URL is asked for again at each play
 const RECHECK_MS = 30 * 1000; // how often what plays is asked of Media again
 const KBPS = 2500;
-// What Media would say of a recording whose sound was muted or struck (its answer, or its meta). Media says none of
-// these today; any of them, once it does, keeps the recording from playing.
-const MUTED = ['audio_muted', 'sound_muted', 'muted', 'struck', 'strike'];
-
-/** Why Media's answer for a recording keeps it from playing, in plain words; null when it may play. */
-function notPlayable(vod) {
-    if (!vod) return 'Media no longer has it.';
-    if (vod.visibility !== 'public') return 'It is not public.';
-    if (vod.status !== 'ready' || vod.is_recording) return 'It is not ready.';
-    if (vod.clips_only) return 'Only clips of it are kept.';
-    if (vod.audio_only) return 'It has no picture.';
-    if (MUTED.some((k) => vod[k] || (vod.meta && vod.meta[k]))) return 'Its sound was muted or struck.';
-    return null;
-}
 
 /**
  * The next recording to play of `recordings` (the plan's, in its order: { id, media_app, media_vod_id, live_at }), after
@@ -62,10 +51,12 @@ async function pick({ media, recordings, after = null }) {
 const markOf = (recordedAt, timeZone) => `Recorded ${recordedDay(recordedAt, timeZone)}`.replace(/[^0-9A-Za-z ]/g, '');
 
 /**
- * The player's arguments: the recording from Media's URL at its own pace, size and rate, the mark in the top left corner,
- * as H.264 + AAC FLV with a keyframe every 2 s (where the live picture can take over) for the relay.
+ * The player's arguments: the recording from Media's URL at its own pace. copy: its H.264 + AAC as they are, into FLV
+ * for the relay (no decode, no encode). Otherwise its size and rate, the mark in the top left corner, as H.264 + AAC FLV
+ * with a keyframe every 2 s. The live picture takes over at its own first keyframe either way.
  */
-function rerunArgs({ url, recordedAt, timeZone = 'UTC' }) {
+function rerunArgs({ url, recordedAt, timeZone = 'UTC', copy = false }) {
+    if (copy) return ['-hide_banner', '-loglevel', 'error', '-re', '-i', url, '-map', '0:v:0', '-map', '0:a:0', '-sn', '-dn', '-c', 'copy', '-f', 'flv', 'pipe:1'];
     const vf = 'scale=trunc(iw/2)*2:trunc(ih/2)*2,'
         + `drawtext=text='${markOf(recordedAt, timeZone)}':fontcolor=white:fontsize=h/24:box=1:boxcolor=black@0.6:boxborderw=6:x=w/40:y=h/40`;
     return ['-hide_banner', '-loglevel', 'error', '-re', '-i', url, '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn', '-vf', vf,
@@ -75,29 +66,37 @@ function rerunArgs({ url, recordedAt, timeZone = 'UTC' }) {
 }
 
 /**
- * createRerunPlayer({ sessionId, rawUrl, recordings, timeZone, media, config, log, spawnImpl, params, onEnd })
- *   → { start, relay, playing, stop }
+ * createRerunPlayer({ sessionId, rawUrl, recordings, timeZone, media, config, log, spawnImpl, params, onEnd, copyOf })
+ *   → { start, relay, playing, copying, handOver, stop }
  * One session's reruns. start() plays the first recording that may play (→ { playing: recording id } or { why }); each
  * one that ends is followed by the next, asked of Media again; onEnd(why) once none may play any more, none could be
- * played, or Media could not be asked. relay is the session's hold relay: subscribe() its readers, attach() the
- * streamer's source when they go live (the hand-over), and params() the card's look after that.
+ * played, or Media could not be asked. copyOf(recording): whether it is passed on as it is (asked each time one plays,
+ * so a place added meanwhile counts). relay is the session's hold relay: subscribe() its readers.
+ * handOver({ params, card, onLost, onBack }): the streamer goes live in this same session. What plays goes on until the
+ * streamer's first keyframe, then stops; no recording is asked for or started again, and after that the relay is the
+ * caller's (a lost source: the ordinary card with params(), or none when card is false).
  */
 function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', media, config, log = console, spawnImpl, params = () => ({}), onEnd = () => {},
-    recheckMs = RECHECK_MS }) {
+    recheckMs = RECHECK_MS, copyOf = () => false }) {
     let now = null; // { recording, url, withdrawn }: what plays now; null between two, once the live picture took over, or at the end
     let cursor = null; // the recording id played last: the next is asked for after it
     let ended = false;
     let live = false; // the streamer's picture took over: no recording plays in this session again
+    let taken = null; // handOver(): the streamer is going live in this session; its hooks
     let failed = 0;
     let timer = null; // the next time what plays is asked of Media again
     const relay = createHoldRelay({
-        sessionId, rawUrl, config, log, params, ...(spawnImpl ? { spawnImpl } : {}),
+        sessionId, rawUrl, config, log, ...(spawnImpl ? { spawnImpl } : {}),
         cardNice: 19,
         // After the live picture took over, a lost source gets the ordinary card; before, only a recording: none while
         // the next is asked of Media (a source lost then never brings back the one that just ended).
-        cardArgsOf: (p) => (live ? cardArgs(p) : now ? rerunArgs({ url: now.url, recordedAt: now.recording.live_at, timeZone }) : null),
+        cardArgsOf: (p) => (live ? (taken && !taken.card ? null : cardArgs(taken ? taken.params() : p))
+            : now && !taken ? rerunArgs({ url: now.url, recordedAt: now.recording.live_at, timeZone, copy: now.copy }) : null),
+        params,
+        onLost: () => { if (live && taken) taken.onLost(); },
         onCardEnd: (code) => {
             const p = now;
+            if (taken) { now = null; return; } // the file ended before the streamer's first keyframe: the readers wait for it
             if (!p || ended || live) return;
             now = null; // it is over: a late answer about it changes nothing
             clearTimeout(timer);
@@ -112,11 +111,12 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
             now = null;
             live = true;
             clearTimeout(timer);
+            if (taken) taken.onBack();
         },
     });
 
     function end(why) {
-        if (ended || live) return;
+        if (ended || live || taken) return;
         ended = true;
         now = null;
         clearTimeout(timer);
@@ -129,15 +129,16 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         try {
             p = await pick({ media, recordings, after: cursor });
         } catch (err) {
-            if (ended || live) return { why: ended ? 'ended' : 'The streamer is live.' }; // a late error: the session moved on
+            if (ended || live || taken) return { why: ended ? 'ended' : 'The streamer is live.' }; // a late error: the session moved on
             throw err;
         }
-        if (ended || live) return { why: ended ? 'ended' : 'The streamer is live.' };
+        if (ended || live || taken) return { why: ended ? 'ended' : 'The streamer is live.' };
         if (!p.url) { end(p.why); return { why: p.why }; }
+        p.copy = Boolean(copyOf(p.recording));
         now = p;
         cursor = p.recording.id;
         relay.play();
-        log.log(`[rerun] ${sessionId}: plays ${p.recording.id}`);
+        log.log(`[rerun] ${sessionId}: plays ${p.recording.id} (${p.copy ? 'copied' : 'encoded'})`);
         watch(p);
         return { playing: p.recording.id };
     }
@@ -146,11 +147,11 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
     function watch(p) {
         clearTimeout(timer);
         timer = setTimeout(async () => {
-            if (now !== p || ended || live) return;
+            if (now !== p || ended || live || taken) return;
             let vod = null;
             let failure = null;
             try { vod = await media.forApp(p.recording.media_app).getVod(p.recording.media_vod_id); } catch (err) { if (err.status !== 404) failure = err; }
-            if (now !== p || ended || live) return; // a late answer: it ended, or the next one or the streamer took over
+            if (now !== p || ended || live || taken) return; // a late answer: it ended, or the next one or the streamer took over
             if (failure) { end(`Media could not be asked: ${failure.message}`); return void relay.endCard(); }
             const no = notPlayable(vod);
             if (!no) return watch(p);
@@ -165,6 +166,13 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         start: next,
         relay,
         playing: () => (now ? now.recording.id : null),
+        copying: () => Boolean(now && now.copy),
+        handOver({ params: look = () => ({}), card = true, onLost = () => {}, onBack = () => {} } = {}) {
+            if (ended || taken) return false;
+            taken = { params: look, card, onLost, onBack };
+            clearTimeout(timer);
+            return true;
+        },
         stop() { ended = true; now = null; clearTimeout(timer); relay.close(); },
     };
 }

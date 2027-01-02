@@ -188,7 +188,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, 
     const apiJson = express.json({ limit: '256kb', type: ['application/json', 'application/*+json'] });
     // OpenVibe Live on by default: a person's new stream also shows on their Live channel (server/live-link.js).
     const liveLink = require('./live-link').createLiveLink({ store, config, fetchImpl, log });
-    const v1 = createV1Router({ rt, auth, liveLink });
+    const v1 = createV1Router({ rt, auth, liveLink, fetchImpl });
     // Per-actor limits on a signed-in person's writes (server/api/actor-limits.js; roadmap WS-R task 4).
     const actorLimits = require('./api/actor-limits').createOpenReActorLimits({ registry: metrics.registry, valkey });
     app.use('/api/v1', apiJson, auth.middleware({ services: true }), actorLimits);
