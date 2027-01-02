@@ -99,7 +99,10 @@ the catalogue, so it writes; Telegram as the catalogue's `chat_write` says, true
 places, in the coordinator only while it holds the lease; only the place's chat (id or @name), messages and channel posts,
 text or a caption, `reply_to`; line ids `<chat id>:<message id>`; what Telegram kept from before the poller started is
 dropped; privacy mode on, a 409 (another program polls the bot, or a webhook is set) and a refused token are said in plain
-words as the place's `read` in `GET …/chat-places` (from `chat_status`); a webhook or
+words as the place's `read` in `GET …/chat-places` (from `chat_status`) and under "Chat places" in the stream page's Chat
+card (each place, Connected/Off/Connect again, its secret's last 4 and that line); a new bot token pasted on a place being
+read is read with at the coordinator's next tick, not its next reconnect (targets carry `secret_tag`, a hash of the
+sealed secret, and the relay starts a bridge again when it changes); a webhook or
 token the platform refuses (401/404) marks the place `connect_again` (`place_gone`, not in `chat_connect`) until a new one
 is pasted or its test works. Discord and Telegram calls go only through `server/own-server.js` `ownRequest`
 (`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast, Discord and Telegram places are written to.

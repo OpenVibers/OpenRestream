@@ -160,12 +160,17 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         setState(b, 'stopped');
     }
 
-    /** Read exactly these targets ({ session_id, stream_id, destination_id, platform, room }, oldest session first). */
+    /**
+     * Read exactly these targets ({ session_id, stream_id, destination_id, platform, room, secret_tag? }, oldest session
+     * first). A target whose room or secret_tag (a chat place's secret, server/chat/places.js) changed starts again now.
+     */
     function sync(targets) {
         const byDest = new Map();
         for (const t of targets) if (drivers[t.platform] && catalogue.can(t.platform, 'chat_read') && t.room) byDest.set(t.destination_id, t);
         const want = new Map([...byDest.values()].map((t) => [`${t.session_id}:${t.destination_id}`, t]));
-        for (const [key, b] of bridges) if (!want.has(key) || want.get(key).room !== b.target.room) stop(key);
+        // Another room, or another secret pasted on a chat place (a new bot token): read again at once, with the new one.
+        const moved = (t, b) => t.room !== b.target.room || (t.secret_tag || null) !== (b.target.secret_tag || null);
+        for (const [key, b] of bridges) if (!want.has(key) || moved(want.get(key), b)) stop(key);
         for (const [key, target] of want) {
             if (bridges.has(key)) continue;
             const b = { target, state: null, error: null, lastError: null, delay: reconnectBaseMs, window: { start: now(), n: 0 },

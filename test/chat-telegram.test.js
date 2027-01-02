@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const Ajv = require('ajv/dist/2020');
 const addFormats = require('ajv-formats');
-const { bootApi, request, userToken, suite, silent, waitFor, OWNER, ROOT } = require('./helpers');
+const { bootApi, request, userToken, suite, silent, waitFor, sleep, OWNER, ROOT } = require('./helpers');
 const { load } = require('../server/config');
 const { createChatRelay } = require('../server/chat/relay');
 const { createChat, WRITES } = require('../server/chat');
@@ -25,6 +25,7 @@ for (const f of fs.readdirSync(path.join(ROOT, 'docs', 'capabilities-proposal', 
     schemaOf[f.replace(/\.v1\.json$/, '')] = ajv.compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'capabilities-proposal', 'events', f), 'utf8')));
 }
 const BOT = '1234567:AAHfakeFAKEfakeFAKEfakeFAKEfake_tok9';
+const BOT2 = '7654321:AAHnewNEWnewNEWnewNEWnewNEWnew_tokZ';
 const U = (c) => c.repeat(26);
 const ON = { OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_RELAY_OUT: 'on' };
 
@@ -33,13 +34,13 @@ const ON = { OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_RELAY_OUT: 'on' };
  * (the fake's own long poll); counts how many are out at once.
  */
 function fakeBotApi() {
-    const f = { got: [], updates: [], waiting: [], privacy: false, conflict: null, gone: false, n: 0, out: 0, mostOut: 0 };
+    const f = { got: [], updates: [], waiting: [], privacy: false, conflict: null, gone: false, n: 0, out: 0, mostOut: 0, tokens: new Set([BOT]) };
     const ok = (result) => ({ status: 200, json: { ok: true, result } });
     f.push = (...u) => { f.updates.push(...u); for (const w of f.waiting.splice(0)) w(); };
     f.request = async (url, { body }) => {
         f.got.push({ url, body });
         const [, token, method] = /\/bot([^/]+)\/(\w+)$/.exec(url);
-        if (f.gone || token !== BOT) return { status: 401, json: { ok: false, description: 'Unauthorized' } };
+        if (f.gone || !f.tokens.has(token)) return { status: 401, json: { ok: false, description: 'Unauthorized' } };
         if (method === 'getMe') return ok({ username: 'alex_bot', can_read_all_group_messages: !f.privacy });
         if (method === 'sendMessage') return ok({ message_id: ++f.n });
         if (method !== 'getUpdates') return { status: 404, json: { ok: false } };
@@ -152,6 +153,67 @@ t('the coordinator with the lease reads a Telegram place of a live stream; the c
     const list = await request(api.base, 'GET', `/api/v1/streams/${definition.id}/chat-places`, { token: userToken() });
     assert.deepStrictEqual(list.body.places[0].read, { state: 'reconnecting', error: OTHER_POLLER });
     assert.ok(!list.text.includes(BOT));
+    chat.stopAll();
+    chat.out.stopAll();
+    await chat.flush();
+    await api.close();
+});
+
+t('a new bot token pasted on a place being read is read with at once; the stream page shows each place and its read line', async () => {
+    const fake = fakeBotApi();
+    fake.tokens.add(BOT2);
+    // A reconnect would come only after a minute: the new token must not wait for one.
+    const api = await bootApi({ env: { ...ON, OPENRE_CHAT_RECONNECT_BASE_MS: '60000' }, chatPlaceRequest: fake.request });
+    const { rt } = api;
+    const chat = createChat({ rt, request: fake.request, log: silent });
+    const coordinator = createCoordinator({ rt, media: null, chat, log: silent });
+    const { definition, key } = await rt.store.definitions.create({ owner_subject: OWNER });
+    const place = await rt.store.chatPlaces.add(definition.id, { platform: 'telegram', name: 'Group', secret: BOT, room: '-1001', on: true });
+    const hook = await rt.store.chatPlaces.add(definition.id, { platform: 'discord', name: 'Lounge', secret: 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_wxyz' });
+    const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
+    await rt.store.workers.ready(w.id);
+    const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
+    await rt.store.sessions.transition(a.session.id, 'live');
+    await coordinator.tick();
+    await waitFor(() => chat.status()[0] && chat.status()[0].state === 'connected', { what: 'read as the first bot' });
+    const asked = (token, method) => fake.got.filter((g) => g.url === `https://api.telegram.org/bot${token}/${method}`).length;
+    assert.strictEqual(asked(BOT2, 'getMe'), 0);
+
+    // The streamer pastes another bot (its privacy mode on): the next tick reads with it, not the next reconnect.
+    fake.privacy = true;
+    await rt.store.chatPlaces.change(place.id, { secret: BOT2 });
+    await coordinator.tick();
+    await waitFor(() => chat.status()[0] && chat.status()[0].state === 'connected' && chat.status()[0].error === PRIVACY_ON, { what: 'read as the new bot' });
+    assert.strictEqual(asked(BOT2, 'getMe'), 1);
+    fake.push({ update_id: 1, message: msg(9, { id: -1001, type: 'supergroup' }, { text: 'hi to the new bot' }) });
+    await waitFor(() => chat.status()[0].lines_this_minute === 1, { what: 'the new bot\'s line' });
+    // The first bot's poller ends once the answer it waited for comes (the fake's long poll is at most 100 ms).
+    const before = asked(BOT, 'getUpdates');
+    await sleep(300);
+    assert.strictEqual(asked(BOT, 'getUpdates'), before, 'the first bot is no longer polled');
+    assert.ok(!JSON.stringify(chat.status()).includes(BOT2.split(':')[1]), 'the token is in no status');
+
+    // The stream page: each place with its read line, never the token.
+    await coordinator.tick();
+    const page = await request(api.base, 'GET', `/streams/${definition.id}`, { cookie: `ov_token=${userToken()}` });
+    const card = /<div class="card ore-chat">[\s\S]*?<h3>Chat places<\/h3>([\s\S]*)/.exec(page.text);
+    assert.ok(card, 'the places in the Chat card');
+    const part = card[1].split('<div class="card">')[0];
+    const [tg, dc] = part.split('<div class="ore-chat-one">').slice(1);
+    assert.match(tg, /<strong>Group<\/strong> <span class="muted">Telegram<\/span> <span class="pill ok">Connected<\/span> <span class="muted">1 lines a minute<\/span>/);
+    assert.match(tg, /Bot token …tokZ · chat -1001\./);
+    assert.ok(tg.includes(`<p role="status">${PRIVACY_ON.replace(/'/g, '&#39;')}</p>`), 'the read line: privacy mode and what to press in BotFather');
+    assert.match(dc, /<strong>Lounge<\/strong> <span class="muted">Discord<\/span> <span class="pill pending">Off<\/span>/);
+    assert.match(dc, /Webhook …wxyz\./);
+    assert.ok(!page.text.includes(BOT2) && !page.text.includes(BOT2.split(':')[1]) && !page.text.includes('abcdefghijklmnop'), 'no secret on the page');
+    assert.doesNotMatch(part, /style=|#[0-9a-f]{3}\b/i, 'theme tokens only');
+
+    // 409 on the new bot: its read line says another program reads it.
+    fake.conflict = 'Conflict: terminated by other getUpdates request; make sure that only one bot instance is running';
+    await waitFor(() => chat.status()[0].error === OTHER_POLLER, { what: 'the conflict' });
+    await coordinator.tick();
+    const again = await request(api.base, 'GET', `/streams/${definition.id}`, { cookie: `ov_token=${userToken()}` });
+    assert.match(again.text, /<span class="pill error">Reconnecting<\/span>[\s\S]*<p role="status">Another program is reading this bot/);
     chat.stopAll();
     chat.out.stopAll();
     await chat.flush();
