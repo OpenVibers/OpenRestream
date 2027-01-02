@@ -40,6 +40,8 @@ function describe(p, outputs) {
         channel_format: channel ? (({ url, ...f }) => f)(channel) : null,
         transports: [...p.protocols].sort((a, b) => TRANSPORT_ORDER.indexOf(a) - TRANSPORT_ORDER.indexOf(b)),
         controls: p.keeps || [],
+        // The picture the platform likes: 'same' (as it is), 'upright' or 'square'.
+        shape: p.shape || 'same',
     };
 }
 

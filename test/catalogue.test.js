@@ -60,6 +60,7 @@ t('every entry is complete', () => {
             assert.ok(['allowed', 'forbidden', 'unstated'].includes(p.reruns.rule), `${at} reruns rule`);
             assert.ok(p.reruns.note.length > 20 && p.reruns.note.includes(p.name), `${at} reruns says why, naming the place`);
         }
+        assert.ok(p.shape === undefined || ['upright', 'square'].includes(p.shape), `${at} shape it likes`);
         assert.ok(p.languages.length && p.languages.every((x) => /^([a-z]{2}|any)$/.test(x)), `${at} languages`);
         assert.strictEqual(typeof p.adult, 'boolean', `${at} adult`);
         assert.strictEqual(p.adult, p.group === 'adult', `${at} an 18+ place is in the 18+ group, and only there`);

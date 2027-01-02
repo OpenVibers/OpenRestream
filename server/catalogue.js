@@ -20,7 +20,9 @@
  * `simulcast` says whether the platform lets you stream elsewhere at the same time: allowed, forbidden, contract (a
  * partner or signed-streamer contract may forbid it) or unstated (its documents say nothing). An entry may say
  * `reruns { rule, note }`: whether a recording may play there as a rerun while nobody is live (allowed, forbidden or
- * unstated); without it, or unstated, reruns stay off there (server/always-on.js). test/catalogue.test.js
+ * unstated); without it, or unstated, reruns stay off there (server/always-on.js). `shape` (upright or square) is the
+ * picture the platform likes (TikTok, Instagram: upright); the destination form proposes it and never switches it
+ * itself (OPENRE_SHAPES); without it, the picture as it is. test/catalogue.test.js
  * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
  */
 const fs = require('fs');

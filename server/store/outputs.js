@@ -25,7 +25,9 @@ const PLATFORMS = Object.freeze(['youtube', 'twitch', 'kick', 'owncast', 'peertu
 const OWN_REF = { owncast: ownAddress, peertube: watchAddress };
 const QUALITY_PRESETS = Object.freeze(['auto', 'low', 'medium', 'high', 'ultra', 'source']);
 const ENCODER_PRESETS = Object.freeze(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
-const { SHAPES } = require('../../workers/restream/ffmpeg-args');
+const { SHAPES, FITS } = require('../../workers/restream/ffmpeg-args');
+// The API's words for a shape (OPENRE_SHAPES): 'same' is what the columns call 'as_is'.
+const KINDS = Object.freeze(['same', 'upright', 'square']);
 const OPEN = "('pending', 'starting', 'live', 'error')";
 const KEY_PLATFORMS = "('twitch', 'kick', 'youtube')";
 // An output row's stream's where ('server' or 'own'), read with the row so it can say where it runs now.
@@ -184,7 +186,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             custom_audio_bitrate: d.custom_audio_bitrate,
             custom_fps: d.custom_fps,
             custom_encoder_preset: d.custom_encoder_preset,
-            shape: d.shape || 'as_is',
+            shape: config.outputs.shapes ? shapeObject(d) : d.shape || 'as_is',
             crop_x: d.crop_x == null ? null : Number(d.crop_x),
             hold_reason: d.hold_reason,
             consecutive_failures: d.consecutive_failures,
@@ -195,6 +197,37 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             created_at: new Date(d.created_at).toISOString(),
             updated_at: new Date(d.updated_at).toISOString(),
         };
+    }
+
+    /** A destination's shape as the API answers it with OPENRE_SHAPES: x and y from 0 to 1, the middle when never placed. */
+    function shapeObject(d) {
+        const at = (v) => (v == null ? 0.5 : Number(v) / 100);
+        return { kind: d.shape === 'upright' || d.shape === 'square' ? d.shape : 'same', fit: FITS.includes(d.shape_fit) ? d.shape_fit : 'crop', x: at(d.crop_x), y: at(d.crop_y) };
+    }
+
+    /**
+     * The `shape` object to columns, each key on its own: a key left out keeps what is saved (the middle and 'crop' on a
+     * new place). x and y are numbers from 0 (left, top) to 1 (right, bottom), kept to a hundredth; null is the middle.
+     */
+    function shapeColumns(s) {
+        const bad = (msg) => new StoreError(400, 'openre.invalid_field', msg);
+        const extra = Object.keys(s).filter((k) => !['kind', 'fit', 'x', 'y'].includes(k));
+        if (extra.length) throw bad(`shape has kind, fit, x and y, not ${extra.join(', ')}`);
+        const f = {};
+        if (s.kind !== undefined) {
+            if (!KINDS.includes(s.kind)) throw bad(`shape.kind must be one of ${KINDS.join(', ')}`);
+            f.shape = s.kind === 'same' ? 'as_is' : s.kind;
+        }
+        if (s.fit !== undefined) {
+            if (!FITS.includes(s.fit)) throw bad(`shape.fit must be one of ${FITS.join(', ')}`);
+            f.shape_fit = s.fit;
+        }
+        for (const [k, col] of [['x', 'crop_x'], ['y', 'crop_y']]) {
+            if (s[k] === undefined) continue;
+            if (s[k] !== null && !(typeof s[k] === 'number' && s[k] >= 0 && s[k] <= 1)) throw bad(`shape.${k} is a number from 0 to 1, or null for the middle`);
+            f[col] = s[k] === null ? null : Math.round(s[k] * 100);
+        }
+        return f;
     }
 
     function cooldownMs(d) {
@@ -297,11 +330,13 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         if (input.custom_audio_bitrate !== undefined) f.custom_audio_bitrate = intIn(input.custom_audio_bitrate, 32, 512);
         if (input.custom_fps !== undefined) f.custom_fps = intIn(input.custom_fps, 15, 120);
         if (input.custom_encoder_preset !== undefined) f.custom_encoder_preset = ENCODER_PRESETS.includes(input.custom_encoder_preset) ? input.custom_encoder_preset : null;
-        if (input.shape !== undefined) {
+        if (input.shape !== undefined && config.outputs.shapes && input.shape && typeof input.shape === 'object' && !Array.isArray(input.shape)) {
+            Object.assign(f, shapeColumns(input.shape));
+        } else if (input.shape !== undefined) {
             if (!SHAPES.includes(input.shape)) throw new StoreError(400, 'openre.invalid_field', `shape must be one of ${SHAPES.join(', ')}`);
             f.shape = input.shape;
         }
-        if (input.crop_x !== undefined) {
+        if (input.crop_x !== undefined && f.crop_x === undefined) {
             // A whole number as it stands: 100.5, -0.5 or "25px" is refused, never rounded to another place.
             const given = input.crop_x === null || input.crop_x === '' ? null : String(input.crop_x).trim();
             f.crop_x = given !== null && /^\d{1,3}$/.test(given) ? intIn(given, 0, 100) : null;

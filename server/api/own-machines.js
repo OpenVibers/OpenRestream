@@ -8,7 +8,7 @@
  *   POST /api/v1/own-machine/register                   { seal_key, name?, release? } → { machine, heartbeat_ms, lease_ms }
  *   POST /api/v1/own-machine/:id/heartbeat              { fits? } → { machine, outputs: [{ id, epoch, desired, destination, sealed, feed }] }
  *        fits = how many places it carries by its own upload test (0 to 1000, Link's restream.Fits); the last one is kept
- *        destination.shape = { picture, crop_x, width, height, fps, video_kbps, audio_kbps, encoder_preset, keyframe_frames }
+ *        destination.shape = { picture, fit, crop_x, crop_y, width, height, fps, video_kbps, audio_kbps, encoder_preset, keyframe_frames }
  *        (ffmpeg-args shapeOf: what our server encodes for that place); an empty server_url is the platform's usual one
  *   GET  /api/v1/own-machine/:id/sessions/:session/feed the one feed of a live session this machine carries (video/x-flv)
  *   POST /api/v1/own-machine/:id/outputs/:output/report { epoch, state?, last_error?, progress? } → { applied }
