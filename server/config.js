@@ -390,6 +390,20 @@ function load(env = process.env) {
             room: Math.max(0, int(env.OPENRE_ALWAYS_ON_ROOM, 8)),
         },
 
+        // ── Anything in: addresses OpenRestream pulls a stream's picture from (server/sources.js) ──
+        sources: {
+            // Off by default: the API answers openre.sources_off and no worker pulls anything.
+            enabled: bool(env.OPENRE_SOURCES, false),
+            // A person's sources, all their streams together.
+            max: Math.max(0, int(env.OPENRE_SOURCES_MAX, 5)),
+            // From the first byte asked for to knowing the picture: a slower address is let go (wall clock).
+            connectMs: Math.max(1000, int(env.OPENRE_SOURCES_CONNECT_MS, 10000)),
+            // Sources that must be encoded (not H.264) at once on one ingest worker; copies take no room.
+            room: Math.max(0, int(env.OPENRE_SOURCES_ROOM, 2)),
+            // Tests only ({ lookup, isAllowed }, set on the loaded config to reach local fakes); never from the environment.
+            egress: {},
+        },
+
         // ── Live compatibility (links on the UI only; never a data dependency) ──
         liveUrl: trim(env.OV_LIVE_URL || 'https://openvibe.live'),
         // Where a record-only stream's recordings are watched and edited (links on the UI only).

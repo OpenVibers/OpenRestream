@@ -16,6 +16,7 @@ const PREFIX = Object.freeze({
     raid: 'rad',          // one raid of a stream (server/raid)
     poll: 'pol',          // one question for a stream's every chat (server/polls.js)
     chatPlace: 'chp',     // a Discord channel or Telegram group the one chat writes in (server/chat/places.js)
+    source: 'src',        // an address OpenRestream pulls a stream's picture from (server/sources.js)
     door: 'dor',          // one stream through the RTMP door for Live's keys (server/rtmp-door.js), in memory only
 });
 

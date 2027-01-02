@@ -54,6 +54,7 @@ const COVERAGE = Object.freeze({
     ingest_keys: { under: 'stream_definitions', owner: ['created_by'] },
     destinations: { under: 'stream_definitions' },
     chat_places: { under: 'stream_definitions' },
+    stream_sources: { under: 'stream_definitions' },
     always_on_plans: { under: 'stream_definitions' },
     migration_map: { under: 'stream_definitions' },
     ingest_sessions: { under: 'stream_definitions', owner: ['end_requested_by'] },
@@ -99,6 +100,8 @@ const FILES = [
         FROM destinations WHERE definition_id = ANY($2) ORDER BY created_at DESC`],
     ['chat_places.json', `SELECT id, definition_id, platform, name, enabled, room, secret_hint, gone_at, created_at, updated_at,
         secret_enc IS NOT NULL AS has_secret FROM chat_places WHERE definition_id = ANY($2) ORDER BY created_at DESC`],
+    ['stream_sources.json', `SELECT id, definition_id, kind, name, url_shown, has_login, auto, wanted, session_id, last_error, created_at, updated_at
+        FROM stream_sources WHERE definition_id = ANY($2) ORDER BY created_at DESC`],
     ['always_on.json', 'SELECT * FROM always_on_plans WHERE definition_id = ANY($2) ORDER BY updated_at DESC'],
     ['from_live.json', 'SELECT * FROM migration_map WHERE target_id = ANY($2) ORDER BY imported_at DESC'],
     ['sessions.json', 'SELECT * FROM ingest_sessions WHERE id = ANY($3) ORDER BY created_at DESC'],
@@ -230,8 +233,8 @@ async function eraseRows(t, subjects, { erased, retained, add }, { writerKey = n
     await kept('tombstones', `UPDATE session_transitions SET actor = NULL WHERE ${NAMES_THEM('actor')}`, [subj]);
     await kept('tombstones', `UPDATE ingest_sessions SET end_requested_by = NULL WHERE ${NAMES_THEM('end_requested_by')}`, [subj]);
     await gone('from_live', 'DELETE FROM migration_map WHERE target_id = ANY($1)', [streams]);
-    // Keys, destinations, chat places, links, lineage and the rerun plan go with their stream (ON DELETE CASCADE).
-    for (const [kind, table] of [['stream_keys', 'ingest_keys'], ['destinations', 'destinations'], ['chat_places', 'chat_places']]) {
+    // Keys, destinations, chat places, sources, links, lineage and the rerun plan go with their stream (ON DELETE CASCADE).
+    for (const [kind, table] of [['stream_keys', 'ingest_keys'], ['destinations', 'destinations'], ['chat_places', 'chat_places'], ['stream_sources', 'stream_sources']]) {
         add(erased, kind, Number(await t.value(`SELECT count(*)::int FROM ${table} WHERE definition_id = ANY($1)`, [streams])));
     }
     await gone('streams', 'DELETE FROM stream_definitions WHERE id = ANY($1)', [streams]);

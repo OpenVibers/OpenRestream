@@ -209,6 +209,7 @@ function createApp({ rt, auth, keys, log = console, fetchImpl, livePostDrivers, 
     if (livePost) app.use('/api/v1', require('./api/live-post').createLivePostRouter({ rt, auth, drivers: livePost }));
     // Chat places (server/chat/places.js): a Discord channel or a Telegram group the one chat writes in too; off with it.
     app.use('/api/v1', require('./api/chat-places').createChatPlacesRouter({ rt, auth, request: chatPlaceRequest }));
+    app.use('/api/v1', require('./api/sources').createSourcesRouter({ rt, auth }));
     // Everybody plays (server/polls.js): off until OPENRE_POLLS is on.
     app.use('/api/v1', require('./api/polls').createPollsRouter({ rt, auth }));
     app.use('/api/v1', v1.router);
