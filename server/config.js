@@ -192,6 +192,11 @@ function load(env = process.env) {
             heartbeatMs: int(env.OPENRE_WORKER_HEARTBEAT_MS, 2000),
             // A worker (and every session it owns) is lost when it has not heartbeated this long.
             leaseMs: int(env.OPENRE_WORKER_LEASE_MS, 15000),
+            // A person's own machine silent for two beats is not given a new place, and does not make a place wait for
+            // it, whatever its lease says. Its lease stays leaseMs: OpenVibe.Link stops its senders itself at lease − 2
+            // beats (11 s) after its last answered heartbeat, so a shorter lease would let a 10 s hiccup at home end its
+            // places, and we may give them to another sender only after that.
+            ownFreshMs: 2 * int(env.OPENRE_WORKER_HEARTBEAT_MS, 2000),
             // A draining worker keeps its sessions at most this long, then ends them (the encoder
             // reconnects and lands on the newest generation). Plan §15.10 "explicit maximum-lifetime".
             drainMaxMs: int(env.OPENRE_DRAIN_MAX_MS, 24 * 60 * 60 * 1000),
