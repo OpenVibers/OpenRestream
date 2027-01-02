@@ -4,7 +4,7 @@
  * (server/catalogue), each entry with what OpenVibe may do there.
  *
  *   GET /api/v1/platforms[?can=video,chat_read] → { abilities, platforms: [{ id, name, aka, kind, group, colour, can,
- *       channel, offered, usual_server, channel_format, transports, controls }] }
+ *       channel, offered, usual_server, channel_format, transports, controls, shape, captions }] }
  *
  * Public metadata only, like /api/v1/streaming/capabilities: no key or per-person data. `can` holds every ability of
  * catalogue.ABILITIES as true or false; `?can=` keeps the entries that have all the named ones. `channel` is the
@@ -42,6 +42,8 @@ function describe(p, outputs) {
         controls: p.keeps || [],
         // The picture the platform likes: 'same' (as it is), 'upright' or 'square'.
         shape: p.shape || 'same',
+        // How it takes live captions: 'embedded' (CEA-608 in the video), 'http' (a POST a line); [] for none.
+        captions: catalogue.captionsOf(p.id).ways,
     };
 }
 

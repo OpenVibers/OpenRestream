@@ -118,6 +118,13 @@
     "rule": "unstated",
     "note": "Twitch's guidelines we read do not say how a rerun has to be marked, so reruns stay off there until they do."
    },
+   "captions": {
+    "ways": [
+     "embedded"
+    ],
+    "note": "Twitch shows CEA-608 captions carried in the video (H.264 SEI) in its player's CC menu: one track, Latin letters only.",
+    "docs": "https://help.twitch.tv/s/article/guide-to-closed-captions"
+   },
    "languages": [
     "en",
     "es",
@@ -192,6 +199,14 @@
    "reruns": {
     "rule": "allowed",
     "note": "YouTube takes recorded video in a live stream, as many round-the-clock channels do; OpenVibe names it a rerun with the day it was recorded."
+   },
+   "captions": {
+    "ways": [
+     "embedded",
+     "http"
+    ],
+    "note": "YouTube takes CEA-608/708 in the video, or one line at a time by HTTP POST to the broadcast's captions ingestion URL; one track, set in Studio before the stream starts.",
+    "docs": "https://support.google.com/youtube/answer/3068031"
    },
    "languages": [
     "en",
@@ -416,6 +431,11 @@
    "reruns": {
     "rule": "unstated",
     "note": "Kick's rules we read say nothing about reruns, so they stay off there until they do."
+   },
+   "captions": {
+    "ways": [],
+    "note": "Kick makes its own captions for selected channels and says there is nothing a streamer can send or set up, so OpenRestream sends none there.",
+    "docs": "https://help.kick.com/en/articles/18708498-captions-on-kick-how-to-watch-streams-in-your-language"
    },
    "languages": [
     "en",

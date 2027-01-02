@@ -22,7 +22,8 @@
  * `reruns { rule, note }`: whether a recording may play there as a rerun while nobody is live (allowed, forbidden or
  * unstated); without it, or unstated, reruns stay off there (server/always-on.js). `shape` (upright or square) is the
  * picture the platform likes (TikTok, Instagram: upright); the destination form proposes it and never switches it
- * itself (OPENRE_SHAPES); without it, the picture as it is. test/catalogue.test.js
+ * itself (OPENRE_SHAPES); without it, the picture as it is. `captions { ways, note, docs }` is how it takes live
+ * captions (captionsOf; none without it). test/catalogue.test.js
  * holds every entry complete and every address public; scripts/check-ingest.js looks whether the servers answer.
  */
 const fs = require('fs');
@@ -102,6 +103,19 @@ function rerunsOf(d) {
     return { allowed: r.rule === 'allowed', why: r.note };
 }
 
+const CAPTION_WAYS = Object.freeze(['embedded', 'http']);
+/**
+ * How a platform takes live captions (docs/captions.md): `ways` holds 'embedded' (CEA-608 in the video) and 'http'
+ * (one POST a line), empty where it takes none; `why` says so in a sentence. An entry the catalogue says nothing of takes
+ * none: we do not guess what a player shows. Takes an entry's id or a saved destination.
+ */
+function captionsOf(idOrDestination) {
+    const p = typeof idOrDestination === 'string' ? entry(idOrDestination) : entryOfDestination(idOrDestination);
+    if (!p) return { ways: [], why: 'OpenRestream does not know this server, so it sends no captions there.' };
+    if (!p.captions) return { ways: [], why: `We found no way ${p.name} takes captions sent with a live stream, so OpenRestream sends none there.` };
+    return { ways: [...p.captions.ways], why: p.captions.note };
+}
+
 /**
  * The entries the form offers: an entry with a `setting` only while that setting is
  * on in config.outputs. A saved destination of one still shows as itself (entry, entryOfDestination).
@@ -118,4 +132,4 @@ function can(id, ability) {
     return Boolean(p && p.can[ability] === true);
 }
 
-module.exports = { CATALOGUE, GROUPS, ABILITIES, entry, search, fold, nearestServer, entryOfDestination, limitsText, rerunsOf, placeCount, offered, can };
+module.exports = { CATALOGUE, GROUPS, ABILITIES, entry, search, fold, nearestServer, entryOfDestination, limitsText, rerunsOf, captionsOf, CAPTION_WAYS, placeCount, offered, can };

@@ -60,6 +60,11 @@ t('every entry is complete', () => {
             assert.ok(['allowed', 'forbidden', 'unstated'].includes(p.reruns.rule), `${at} reruns rule`);
             assert.ok(p.reruns.note.length > 20 && p.reruns.note.includes(p.name), `${at} reruns says why, naming the place`);
         }
+        if (p.captions !== undefined) {
+            assert.deepStrictEqual(Object.keys(p.captions).sort(), ['docs', 'note', 'ways'], `${at} captions`);
+            assert.ok(p.captions.ways.every((w) => catalogue.CAPTION_WAYS.includes(w)), `${at} captions ways`);
+            assert.ok(https(p.captions.docs) && p.captions.note.includes(p.name), `${at} captions say why, naming the place, with a link`);
+        }
         assert.ok(p.shape === undefined || ['upright', 'square'].includes(p.shape), `${at} shape it likes`);
         assert.ok(p.languages.length && p.languages.every((x) => /^([a-z]{2}|any)$/.test(x)), `${at} languages`);
         assert.strictEqual(typeof p.adult, 'boolean', `${at} adult`);
@@ -117,6 +122,12 @@ t('search finds other spellings; the nearest server is chosen; a saved custom se
     assert.deepStrictEqual([reruns('twitch', 'rtmps://live.twitch.tv/app').allowed, reruns('kick', '').allowed], [false, false]);
     assert.match(reruns('custom', 'rtmp://ny.castr.io/static').why, /^Castr's rules we read say nothing about reruns/);
     assert.match(reruns('custom', 'rtmp://stream.my-own-server.net/live').why, /does not know this server's rules/);
+    // Captions only where the catalogue read how the place takes them; none elsewhere, with why.
+    assert.deepStrictEqual(catalogue.captionsOf('youtube').ways, ['embedded', 'http']);
+    assert.deepStrictEqual(catalogue.captionsOf({ platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app' }).ways, ['embedded']);
+    assert.deepStrictEqual(catalogue.captionsOf('kick').ways, [], 'Kick makes its own');
+    assert.match(catalogue.captionsOf('tiktok').why, /^We found no way TikTok takes captions/);
+    assert.match(catalogue.captionsOf({ platform: 'custom', server_url: 'rtmp://stream.my-own-server.net/live' }).why, /does not know this server/);
 });
 
 t('one list decides what each place may do', () => {
