@@ -29,7 +29,7 @@ picture from anything, with the safety first.
    `OPENRE_SOURCES_ROOM`. The streamer going live always wins and takes the session over. Only public addresses, only
    through the egress rule, a login sealed and never shown. Kinds one at a time, each with its own guard:
    - **HTTP-FLV** (built): we fetch, ffmpeg reads stdin with `-protocol_whitelist pipe`.
-   - **HLS**: playlists and segments fetched by us under the same rule (a playlist names other hosts), piped as MPEG-TS.
+   - **HLS** (built): playlists and segments fetched by us under the same rule (a playlist names other hosts), piped as MPEG-TS.
    - **RTSP(S)** (a public IP camera, built): ffmpeg talks to a loopback relay of ours that connects only to the checked
      address, over TCP (`-rtsp_transport tcp`, no UDP to addresses an SDP names), drops any 3xx answer, does TLS for
      RTSPS, and adds the login itself, so ffmpeg's command line holds neither address nor login.
@@ -56,7 +56,7 @@ picture from anything, with the safety first.
   tried again after 30 s while it is wanted.
 - Refused, when saved and again when the socket connects: loopback, private, link-local (cloud metadata), CGNAT,
   multicast, documentation and IPv6 forms of them, `localhost` and internal names, a name that resolves to any of
-  them, and every redirect. This server's own addresses are refused too, for every kind: each address of each network
+  them, and every redirect (HLS alone follows at most 3, each checked as a new address). This server's own addresses are refused too, for every kind: each address of each network
   interface and the public one the config names (`MEDIASOUP_ANNOUNCED_IP`), so nobody reaches our own ports from the
   inside or pulls a stream into itself. A test reaches its local fakes only through `config.sources.egress`, never from
   the environment, and never this server's own addresses.
@@ -87,8 +87,20 @@ picture from anything, with the safety first.
   soon), the last thing the address did wrong in plain words, Start or Stop, the "When nobody is live" box, and Remove;
   then Add a source by kind, name and address. Its forms post to `/streams/:id/sources…` through the same store rules
   as the API; a refused address comes back in its words, and a login, key or passphrase is never on the page.
+- **HLS** (`workers/hls-pull.js`): an `http(s)://…m3u8` address; ffmpeg fetches nothing, we do. Every address is
+  checked under the same rule before it is reached: the one typed, the media playlist a master playlist names (the best
+  at most 8 Mb/s, and never a further list), each segment, and each redirect (at most 3, each checked again); only http
+  and https. A login in the typed address goes only to that same origin, never to another host a playlist names. Only
+  MPEG-TS segments: encrypted (`EXT-X-KEY`) or MP4 (`EXT-X-MAP`) playlists are said in words. Bounded: a playlist at
+  most 256 KB and 2000 entries, a segment at most 16 MB, each request within the connect limit (a segment within two
+  target durations if longer), and at most two segments waiting for ffmpeg: the next is fetched only once ffmpeg has
+  taken the one before. A live playlist starts three segments from its live edge, is read again each target duration,
+  skips ahead past ten waiting segments, and ends the pull when it gains nothing for three target durations; a finished
+  one plays to its end. The segments go to ffmpeg's stdin as one MPEG-TS, paced by `-re`; the TS's table gives the
+  codecs as for SRT and RTMP.
 
 ## Left for later
 
-- **HLS** (playlists and segments fetched by us under the same rule, piped as MPEG-TS).
+- **HLS with fMP4 or encrypted segments**, and separate sound renditions (`EXT-X-MEDIA`): today a variant's own sound
+  or silence added.
 - **A camera at home through OpenVibe.Link** (step 2): never from our server.

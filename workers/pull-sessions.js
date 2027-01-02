@@ -10,7 +10,8 @@
  * header, never in an address a process shows. Its bytes go to ffmpeg's stdin (-protocol_whitelist pipe: ffmpeg opens
  * nothing itself). RTSP and RTSPS go through a loopback relay of ours (workers/rtsp-relay.js) that alone reaches the
  * checked address and adds the login; SRT (caller) and RTMP(S) through the same kind of relay (workers/pull-relay.js),
- * the key or passphrase given on a reader ffmpeg's stdin, its MPEG-TS read here as FLV is. Either way ffmpeg's command line holds no address and no login, and within
+ * the key or passphrase given on a reader ffmpeg's stdin, its MPEG-TS read here as FLV is. HLS: we fetch the playlists
+ * and segments ourselves (workers/hls-pull.js), each address checked under the rule, and pipe the segments as MPEG-TS. Either way ffmpeg's command line holds no address and no login, and within
  * config.sources.connectMs (wall clock) the address must answer and show its picture, or it is let go.
  * Starts run beside the beat, at most STARTS at once, one at a time a source: a slow address holds nobody else back,
  * and ends never wait for a start. ffmpeg's FLV is the card of the session's hold relay (workers/hold-relay.js), as a
@@ -31,6 +32,7 @@ const { createHoldRelay, flvParser, cardArgs } = require('./hold-relay');
 const { ruleOf, words } = require('../server/sources');
 const { openRtsp } = require('./rtsp-relay');
 const { openRelayed } = require('./pull-relay');
+const { openHls } = require('./hls-pull');
 const { UA } = require('../server/own-server');
 
 const OPEN = ['starting', 'live'];
@@ -101,10 +103,11 @@ function pullFlv(url, { refusal, lookup, timeoutMs }) {
  * feed(proc) or null, close() }.
  */
 async function openSource(kind, url, rule, timeoutMs, readerSpawn = spawn) {
-    if (kind === 'srt' || kind === 'rtmp') {
-        const r = await openRelayed(kind, url, { rule, timeoutMs, spawnImpl: readerSpawn });
-        return { video: r.video, audio: r.audio, input: ['-protocol_whitelist', 'pipe', '-f', 'mpegts', '-i', 'pipe:0'], close: r.close, done: r.done,
-            feed: (proc) => { for (const c of r.first) proc.stdin.write(c); r.out.pipe(proc.stdin); r.out.resume(); } };
+    if (kind === 'srt' || kind === 'rtmp' || kind === 'hls') {
+        // HLS hands over whole segments as fast as ffmpeg takes them (a finished playlist at once): -re paces them.
+        const r = kind === 'hls' ? await openHls(url, { rule, timeoutMs }) : await openRelayed(kind, url, { rule, timeoutMs, spawnImpl: readerSpawn });
+        return { video: r.video, audio: r.audio, input: [...(kind === 'hls' ? ['-re'] : []), '-protocol_whitelist', 'pipe', '-f', 'mpegts', '-i', 'pipe:0'],
+            close: r.close, done: r.done, feed: (proc) => { for (const c of r.first) proc.stdin.write(c); r.out.pipe(proc.stdin); r.out.resume(); } };
     }
     if (kind === 'rtsp') {
         const r = await openRtsp(url, { rule, timeoutMs });

@@ -6,11 +6,12 @@
  *
  * Every address is somebody's choice, so it is reached only under openvibe-shared/egress's rule: public addresses only
  * (a literal checked here, a name when it is saved and again by the socket's own lookup, which connects to the address
- * it checked), never a redirect, one connection of its own each time. A login in the address (user:pass@) and its query
+ * it checked), never a redirect (HLS alone follows at most 3, each checked again), one connection of its own each time. A login in the address (user:pass@) and its query
  * are sealed with the whole address (the destination-key box) and are never in an answer, a log, an error or ffmpeg's
- * command line: answers carry `url` without them and `has_login`. Kinds today: http_flv, rtsp (rtsp:// and rtsps://,
- * workers/rtsp-relay.js), srt (caller) and rtmp (rtmp:// and rtmps://, workers/pull-relay.js). HLS comes next; a camera
- * inside a home network is never reached from here (OpenVibe.Link, step 2).
+ * command line: answers carry `url` without them and `has_login`. Kinds today: http_flv, hls (workers/hls-pull.js: every
+ * address a playlist names is checked under the same rule), rtsp (rtsp:// and rtsps://, workers/rtsp-relay.js), srt
+ * (caller) and rtmp (rtmp:// and rtmps://, workers/pull-relay.js). A camera inside a home network is never reached from
+ * here (OpenVibe.Link, step 2).
  *
  *   address(kind, raw, { isAllowed, isOwn }) -> { url, shown, login } | { error }
  *   createSources({ db, box, clock, config })   the store: list, get, row, add, change, remove, want, ran, failed, wanted, urlOf
@@ -24,10 +25,10 @@ const { isPublicAddress, isInternalName, createSafeLookup, embeddedV4, expandV6 
 const { StoreError, cleanText } = require('./store/definitions');
 const { newId } = require('./ids');
 
-const KINDS = Object.freeze(['http_flv', 'rtsp', 'srt', 'rtmp']);
+const KINDS = Object.freeze(['http_flv', 'hls', 'rtsp', 'srt', 'rtmp']);
 const AUTO = Object.freeze(['manual', 'when_nobody_is_live']);
-const PROTOCOLS = { http_flv: ['http:', 'https:'], rtsp: ['rtsp:', 'rtsps:'], srt: ['srt:'], rtmp: ['rtmp:', 'rtmps:'] };
-const NAMES = { http_flv: 'An HTTP-FLV', rtsp: 'A camera\'s (RTSP)', srt: 'An SRT', rtmp: 'An RTMP' };
+const PROTOCOLS = { http_flv: ['http:', 'https:'], hls: ['http:', 'https:'], rtsp: ['rtsp:', 'rtsps:'], srt: ['srt:'], rtmp: ['rtmp:', 'rtmps:'] };
+const NAMES = { http_flv: 'An HTTP-FLV', hls: 'An HLS', rtsp: 'A camera\'s (RTSP)', srt: 'An SRT', rtmp: 'An RTMP' };
 const SRT_KEYS = ['streamid', 'passphrase', 'pbkeylen', 'mode'];
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const INSIDE = 'That address is not on the public internet. OpenRestream does not reach into a home or company network; a camera there will go through OpenVibe.Link on your own machine.';
