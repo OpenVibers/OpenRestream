@@ -11,7 +11,8 @@
  * no ingest key hash, no destination key, SRT passphrase or chat token, no chat place webhook or bot token, no sign-in
  * of a connected account or a live post place, no machine's seal key. Each says only that there is one (has_key, …).
  * Chat lines: only the person's own (as the streamer in their own chat, or as their connected account elsewhere);
- * other people's lines are never in it.
+ * other people's lines are never in it. Who came from where (server/audience.js): their sessions' counts a minute, and
+ * how many "wrote before" hashes their streams keep, never the hashes (each is somebody else's).
  *
  * The deletion, in this order:
  *   1. their streams are switched off and their ingest keys revoked, so nobody can go live on them again;
@@ -22,7 +23,8 @@
  *      back at the platform, best effort (Nostr has no way: the signer keeps the connection; Discord webhooks and
  *      Telegram bots are the person's own and stay theirs);
  *   5. every row is erased in one transaction (erase()); other people's rows that only name them (a key they made on
- *      someone else's stream, a poll they started there, an end they asked for) keep the row without their name.
+ *      someone else's stream, a poll they started there, an end they asked for) keep the row without their name. Their
+ *      "wrote before" hash in other people's streams goes too, made again from their connected accounts.
  * Events already sent stay at OpenVibe.Events, which erases its own copy; our sent copies of them go here, and the few not
  * sent yet are counted as kept until the relay sends them (at most seven days, then the outbox prune).
  *
@@ -34,6 +36,7 @@ const { createAccountData, createNetworkSender } = require('openvibe-sdk/account
 const { parseDelivery } = require('openvibe-sdk/events');
 const { http: problems } = require('openvibe-contracts');
 const { createProviders } = require('./accounts/providers');
+const { writerKeys } = require('./audience');
 
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const OPEN = "('starting', 'live', 'ending')";
@@ -69,6 +72,8 @@ const COVERAGE = Object.freeze({
     live_posts: { owner: ['owner_subject'] },
     openre_control_log: { owner: ['owner_subject'] },
     telemetry_samples: { owner: ['subject'] },
+    audience_minutes: { under: 'ingest_sessions' },
+    audience_writers: { under: 'stream_definitions', owner: ['writer_key'] },
     leases: { none: 'which process holds the coordinator lease; never a person' },
     live_post_apps: { none: 'our own app at a Mastodon server, one a server, shared by everybody there' },
     account_data_events: { none: 'the ledger of export and deletion requests themselves (openvibe-sdk/account-data)' },
@@ -99,6 +104,9 @@ const FILES = [
     ['output_receipts.json', 'SELECT * FROM output_delivery_receipts WHERE session_id = ANY($3) OR destination_id = ANY($4) ORDER BY output_id DESC'],
     ['output_logs.json', 'SELECT * FROM output_logs WHERE destination_id = ANY($4) ORDER BY id DESC'],
     ['recordings.json', 'SELECT * FROM recordings WHERE session_id = ANY($3) ORDER BY created_at DESC'],
+    ['audience.json', 'SELECT * FROM audience_minutes WHERE session_id = ANY($3) ORDER BY minute DESC, place'],
+    ['audience_wrote_before.json', `SELECT stream_id, count(*)::int AS people_kept, max(seen_at) AS newest FROM audience_writers
+        WHERE stream_id = ANY($2) GROUP BY stream_id ORDER BY stream_id`],
     ['polls.json', 'SELECT * FROM polls WHERE stream_id = ANY($2) OR created_by = ANY($1) ORDER BY created_at DESC'],
     // Only their own votes: who voted in their polls is other people's (and is gone at each poll's end).
     ['votes.json', 'SELECT poll_id, choice, platform, at FROM poll_votes WHERE voter = ANY($1) OR voter = ANY($5) ORDER BY at DESC'],
@@ -174,7 +182,7 @@ const NAMES_THEM = (col) => `EXISTS (SELECT 1 FROM unnest($1::text[]) AS u(s) WH
  * Inside the erase transaction, children first: most links to a stream or a session do not cascade. A session still
  * open here (it began ending but has not ended) throws, so nothing is erased and Events delivers the deletion again.
  */
-async function eraseRows(t, subjects, { erased, retained, add }) {
+async function eraseRows(t, subjects, { erased, retained, add }, { writerKey = null } = {}) {
     const s = await scopeOf(t, subjects);
     const args = argsOf(s);
     const [subj, streams, sessions, dests] = args;
@@ -197,6 +205,16 @@ async function eraseRows(t, subjects, { erased, retained, add }) {
     await gone('output_logs', 'DELETE FROM output_logs WHERE destination_id = ANY($1)', [dests]);
     await gone('outputs', 'DELETE FROM outputs WHERE session_id = ANY($1) OR destination_id = ANY($2)', [sessions, dests]);
     await gone('recordings', 'DELETE FROM recordings WHERE session_id = ANY($1)', [sessions]);
+    await gone('audience', 'DELETE FROM audience_minutes WHERE session_id = ANY($1)', [sessions]);
+    await gone('audience_wrote_before', 'DELETE FROM audience_writers WHERE stream_id = ANY($1)', [streams]);
+    // Their own "wrote before" in other streams: the keyed hash of each stream and connected account (platform:id).
+    if (writerKey && args[4].length) {
+        const mine = [];
+        for (const { stream_id: st } of await t.many('SELECT DISTINCT stream_id FROM audience_writers')) {
+            for (const a of args[4]) { const i = a.indexOf(':'); mine.push(writerKey(st, a.slice(0, i), a.slice(i + 1))); }
+        }
+        await gone('audience_wrote_before', 'DELETE FROM audience_writers WHERE writer_key = ANY($1)', [mine]);
+    }
     await gone('live_posts', 'DELETE FROM live_posts WHERE owner_subject = ANY($1) OR session_id = ANY($2)', [subj, sessions]);
     await gone('session_changes', 'DELETE FROM session_transitions WHERE session_id = ANY($1)', [sessions]);
     await gone('sessions', 'DELETE FROM ingest_sessions WHERE id = ANY($1)', [sessions]);
@@ -255,8 +273,9 @@ function createStopFirst({ rt, livePostDrivers = null, log = console }) {
 }
 
 /** The account data of OpenRestream: the SDK's export, ledger and confirmation, with OpenRestream's files and erase. */
-function createOpenReAccountData({ db, log = console }) {
-    return createAccountData({ db, service: 'openre', tables: [], extraExport: exportFiles, extraErase: eraseRows, log, requireColumns: true });
+function createOpenReAccountData({ db, config = null, log = console }) {
+    const writerKey = writerKeys(config && config.secretsKey);
+    return createAccountData({ db, service: 'openre', tables: [], extraExport: exportFiles, extraErase: (t, s, acc) => eraseRows(t, s, acc, { writerKey }), log, requireColumns: true });
 }
 
 /**
@@ -264,7 +283,7 @@ function createOpenReAccountData({ db, log = console }) {
  * still open it answers 503 and Events delivers it again. Everything else is the SDK's consumer: the signature, the
  * loopback check, the ledger (a redelivery erases nothing twice) and the confirmation to Network.
  */
-function createAccountDataRoute({ rt, secrets, send, accountData = createOpenReAccountData({ db: rt.db }), livePostDrivers, log = console }) {
+function createAccountDataRoute({ rt, secrets, send, accountData = createOpenReAccountData({ db: rt.db, config: rt.config }), livePostDrivers, log = console }) {
     const consumer = accountData.consumer({ secrets, send: send || (async () => { throw new Error('OV_OAUTH_CLIENT_SECRET is not set: nothing can be sent to Network'); }) });
     const stopFirst = createStopFirst({ rt, livePostDrivers, log });
     const keys = secrets.filter((k) => typeof k === 'string' && k.length >= 32);

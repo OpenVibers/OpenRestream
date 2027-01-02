@@ -57,6 +57,7 @@ function cleanLine(l, at) {
 }
 
 function createChatRelay({ config, events, drivers = {}, out = null, votes = null, clock = { now: () => Date.now() }, log = console }) {
+    let audience = null;   // who came from where (server/audience.js): counts of the lines read, set by the coordinator
     const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
@@ -99,6 +100,7 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
         // A vote in a running poll (server/polls.js) counts from every chat; our own copies never do.
         if (votes && !echo && holding()) votes.line(b.target, line);
+        if (audience && !echo && holding()) audience.line(b.target, line);
     }
 
     function onDeleted(b, d) {
@@ -181,6 +183,8 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         sync,
         /** The caller's lease ends at `until` (ms, the relay's clock): nothing is written from then on until it is renewed. */
         hold: (until) => { holdUntil = until; },
+        /** Lines read (not our echoes) are counted there too: { line(target, line) }. */
+        count: (a) => { audience = a; },
         stopAll: () => { for (const key of [...bridges.keys()]) stop(key); },
         /** Every event asked for so far is written (tests, shutdown). */
         flush: async () => { while (writing.size) await Promise.all([...writing]); },
