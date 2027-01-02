@@ -34,6 +34,7 @@ const { createThumbnailer } = require('./thumbnails');
 const { createMediaClient } = require('../server/media-client');
 const { createHoldRelay } = require('./hold-relay');
 const { createRerunSessions } = require('./rerun-sessions');
+const { createPullSessions } = require('./pull-sessions');
 const { holdOf } = require('../server/hold');
 const { createRtmpDoor, definitionFor } = require('../server/rtmp-door');
 const { createDoorPush } = require('./rtmp-door');
@@ -103,22 +104,24 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
     let endpoints = null;
     const handlers = [];
     let reruns = null; // always on (workers/rerun-sessions.js), once the runtime is there
+    let pulls = null; // anything in (workers/pull-sessions.js): the sources this worker pulls
 
     const runtime = createWorkerRuntime({
         rt, kind: 'rtmp-ingest', log, exit,
         hooks: {
-            onDrain: async () => { closePublic(); await reruns.endAll('drain'); },
+            onDrain: async () => { closePublic(); await reruns.endAll('drain'); await pulls.endAll('drain'); },
             onDrainDeadline: async () => { await endAll('drain_deadline'); for (const id of [...held.keys()]) await endHeld(id, 'drain_deadline'); },
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
-            onHeartbeat: async () => { await refreshMediaInfo(); for (const [id, p] of publishers) if (p.door && p.push) await doorPlaces(id, p); await countDoor(); await reruns.tick(); },
+            onHeartbeat: async () => { await refreshMediaInfo(); for (const [id, p] of publishers) if (p.door && p.push) await doorPlaces(id, p); await countDoor(); await reruns.tick(); await pulls.tick(); },
             // Reruns too: a drain ends them without waiting (onDrain beside the beat), so the worker stays until each is ended.
-            activeCount: () => publishers.size + pendingEnds + held.size + reruns.active(),
+            activeCount: () => publishers.size + pendingEnds + held.size + reruns.active() + pulls.active(),
             onExit: () => closeAll(),
         },
     });
     reruns = createRerunSessions({ rt, runtime, media: given || media, log, ...(spawnImpl ? { spawnImpl } : {}), ...(createPlayer ? { createPlayer } : {}),
         rawUrlOf: (id) => `http://127.0.0.1:${endpoints.flvPort}/raw/live/${id}.flv` });
+    pulls = createPullSessions({ rt, runtime, log, ...(spawnImpl ? { spawnImpl } : {}), rawUrlOf: (id) => `http://127.0.0.1:${endpoints.flvPort}/raw/live/${id}.flv` });
 
     // node-media-server's own session registry (in memory), not the store.
     function nms(id) { return context.sessions.get(id); }
@@ -166,6 +169,11 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             const over = await reruns.handOver(r.definition, r.key);
             if (over) return takeRerun(over, r, hold);
         }
+        // A source of this stream is pulled here (anything in): the streamer takes that session over the same way.
+        if (config.sources.enabled) {
+            const over = await pulls.handOver(r.definition, r.key);
+            if (over) return takeRerun(over, r, hold);
+        }
         if (config.hold.enabled) {
             // Back (same slot, another network, another app): a publisher of this worker that still hangs on the
             // session leaves as a lost source, and the new one goes on in the same session.
@@ -182,7 +190,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         if (a.error) return { error: a.error };
         return { sessionId: a.session.id, definitionId: r.definition.id, hint: r.key.hint, hold };
     }
-    /** The rerun's relay is this session's from now on: it serves the readers, and reads the streamer once they publish. */
+    /** The rerun's (or pulled source's) relay is this session's from now on: it serves the readers, and reads the streamer once they publish. */
     function takeRerun({ sessionId, player }, r, hold) {
         const mine = { relay: player.relay, params: {}, lostAt: null, timer: null, rerun: true };
         const withCard = config.hold.enabled && hold.minutes > 0;
@@ -502,6 +510,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
 
     async function endSession(sessionId, reason) {
         if (reruns.has(sessionId)) return await reruns.end(sessionId, reason);
+        if (pulls.has(sessionId)) return await pulls.end(sessionId, reason);
         if (held.has(sessionId)) return await endHeld(sessionId, reason);
         // A door stream's places end; OBS's push to Live goes on (ending that is Live's: /internal/rtmp-door/…/end).
         const dp = doorSessions.get(sessionId);
@@ -533,6 +542,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         held.clear();
         for (const id of [...relays.keys()]) closeRelay(id);
         reruns.close();
+        pulls.close();
         const closing = [];
         for (const srv of [playServer, flvServer]) {
             if (!srv) continue;
@@ -584,7 +594,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             const m = /^(\/raw)?\/live\/((?:ses|dor)_[0-9A-HJKMNP-TV-Z]{26})\.flv$/.exec(url.pathname);
             if (req.method !== 'GET' || !m) { res.statusCode = 404; return res.end(); }
             const relay = !m[1] && relays.get(m[2]);
-            const rerun = !m[1] && reruns.relay(m[2]);
+            const rerun = !m[1] && (reruns.relay(m[2]) || pulls.relay(m[2])); // a rerun, or a pulled source
             // A door stream's session: its places (or the relay of a rerun it took over, raw) read the door's own feed.
             const name = doorSessions.has(m[2]) ? doorSessions.get(m[2]).doorId : m[2];
             if (!relay && !rerun && !context.publishers.has(`/live/${name}`)) { res.statusCode = 404; return res.end(); }
@@ -624,6 +634,7 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         doorStreams: () => [...publishers.values()].filter(p => p.door).map(p => ({ door_id: p.doorId, stream_ref: p.door.stream_ref, session_id: p.sessionId || null, ...(p.push ? p.push.stats() : {}) })),
         holdState: (sessionId) => (relays.has(sessionId) ? relays.get(sessionId).relay.state() : null),
         reruns: () => reruns,
+        pulls: () => pulls,
         drain: async (reason) => await runtime.drainNow(reason),
         close: closeAll,
     };

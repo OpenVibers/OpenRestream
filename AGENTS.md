@@ -50,6 +50,21 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   (`handOver`, `store.sessions.takeOver`: no longer a rerun, live from now, `openre.session.started` again with
   `rerun: false`, `took_over: 'rerun'`; the rerun's relay is the session's, so every output keeps its connection);
   `store.sessions.admit` of any other publisher ends an open rerun (`streamer_live`).
+- **Anything in** (`OPENRE_SOURCES`, off by default; the plan is `docs/anything-in.md`): `server/sources.js` (rules + store,
+  table `stream_sources`, migration 0036) and `server/api/sources.js` (`GET/POST /api/v1/streams/:id/sources`,
+  `PATCH/DELETE …/:source`, `POST …/:source/start|stop`): an address OpenRestream pulls a stream's picture from; step 1
+  is HTTP-FLV and RTSP(S). `ruleOf` also refuses this server's own addresses (every address of `os.networkInterfaces()`
+  and `MEDIASOUP_ANNOUNCED_IP`, by numbers and by every answer of a name), whatever a test allowance says; test fakes
+  listen on 127.0.0.2. RTSP(S): `workers/rtsp-relay.js`, a loopback relay with a random token: it looks the camera up
+  once, asks DESCRIBE itself (the codecs, the login), then relays ffmpeg's one connection to those same numbers, TCP
+  only (461 for UDP), no 3xx, TLS for RTSPS, Basic or Digest added by the relay, every rtsp:// in answers rewritten to
+  the relay. Starts run beside the beat, at most 8 at once, one at a time a source (`settled()` in tests). `workers/pull-sessions.js` in the RTMP ingest worker pulls what each stream should take (started by
+  hand first, else `auto: when_nobody_is_live`) as a session with `media_info.source` `pull`: one GET through
+  openvibe-shared/egress (public only, the socket on the checked address, no redirect, `OPENRE_SOURCES_CONNECT_MS`
+  wall clock to the first picture), the login as a header; the bytes to ffmpeg's stdin (`-protocol_whitelist pipe`, no
+  address on its command line) as the hold relay's card. H.264 + AAC copied, silence added to H.264 alone, else encoded
+  within `OPENRE_SOURCES_ROOM`. The streamer takes it over as a rerun (`handOver`, `takeOver` `took_over: 'pull'`);
+  `store.sessions.admit` of any other source ends it. No private-address switch exists; tests use `config.sources.egress`.
 - **Who came from where:** `server/audience.js` (`OPENRE_AUDIENCE`, off by default, needs `OPENRE_SECRETS_KEY`): the
   coordinator writes each live session's places once a minute to `audience_minutes` (viewers or null with why, lines,
   people, came_back, paid; counts only) and "wrote before" to `audience_writers` (an HMAC of stream + platform + writer

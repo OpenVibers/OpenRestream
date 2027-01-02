@@ -18,6 +18,7 @@ const { createProviders } = require('../accounts/providers');
 const { createPolls } = require('../polls');
 const { createLivePostStore } = require('../live-post/store');
 const { createChatPlaces } = require('../chat/places');
+const { createSources } = require('../sources');
 
 /**
  * The handle every store gets: its transactions are SERIALIZABLE. Several OpenRestream processes change the same rows (a
@@ -53,7 +54,9 @@ function createStore({ db, config, events, clock, box, log = console, fetchImpl 
     const livePost = createLivePostStore({ db, box, clock });
     // Chat places (server/chat/places.js): the Discord channels and Telegram groups a stream's one chat writes in too.
     const chatPlaces = createChatPlaces({ db, box, clock });
-    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls, livePost, chatPlaces };
+    // Anything in (server/sources.js): the addresses OpenRestream pulls a stream's picture from.
+    const sources = createSources({ db, box, clock, config });
+    return { definitions, workers, sessions, outputs, recordings, accounts, alwaysOn, polls, livePost, chatPlaces, sources };
 }
 
 async function openRuntime({ config, clock = { now: () => Date.now() }, fetchImpl = globalThis.fetch, log = console, db } = {}) {

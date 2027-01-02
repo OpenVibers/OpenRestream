@@ -22,6 +22,7 @@ const ulid = () => crypto.randomBytes(16).toString('hex').slice(0, 26).toUpperCa
 // Columns whose name reads like a person but which are a value of a row the person already owns (by its owner column),
 // or no person at all.
 const NOT_AN_OWNER = {
+    'stream_sources.has_login': 'yes or no: whether the address came with a login (the login itself is sealed in the row)',
     'connected_accounts.account_id': 'the platform account of the row\'s owner_subject',
     'connected_accounts.login': 'the platform login of the row\'s owner_subject',
     'live_post_places.account_id': 'the account at the place, of the row\'s owner_subject',

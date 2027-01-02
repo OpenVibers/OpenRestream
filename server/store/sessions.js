@@ -59,6 +59,9 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
         return { ...s, media_info, rerun: Boolean(media_info && media_info.source === 'rerun'), viewers: (media_info && Number(media_info.viewers)) || 0, thumbnail_url: (media_info && media_info.thumbnail_url) || null };
     }
 
+    /** Anything in: the session's picture is pulled from an address (server/sources.js). */
+    const pulled = (row) => { const m = typeof row.media_info === 'string' ? parseJson(row.media_info, null) : row.media_info; return Boolean(m && m.source === 'pull'); };
+
     async function get(id) {
         return isId('session', id) ? shape(await q.get.get(id)) : null;
     }
@@ -116,7 +119,9 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
                 const leaseOk = open.lease_expires_at && open.lease_expires_at > now();
                 // The streamer goes live on any protocol while a rerun plays: the rerun ends now, in this transaction, and
                 // its outputs stop; the worker that plays it lets it go at its next beat (workers/rerun-sessions.js).
-                if (leaseOk && source !== 'rerun' && shape(open).rerun) { await endIn(open, { reason: 'streamer_live', actor: `worker:${worker.id}` }); continue; }
+                // A pulled source (workers/pull-sessions.js) gives way the same to any stream but another pull.
+                const yields = shape(open).rerun || (source !== 'pull' && pulled(open));
+                if (leaseOk && source !== 'rerun' && yields) { await endIn(open, { reason: 'streamer_live', actor: `worker:${worker.id}` }); continue; }
                 if (leaseOk) return { error: 'duplicate_publisher', existing: open.id };
                 await applyTransition(open, 'failed', { reason: 'lease_expired', actor: `worker:${worker.id}` });
             }
@@ -173,7 +178,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
     }
 
     /**
-     * Always on: the streamer goes live over RTMP on the worker that plays their rerun, and takes that very session over
+     * Always on: the streamer goes live over RTMP on the worker that plays their rerun (or pulls their source), and takes that very session over
      * (workers/rerun-sessions.js handOver), so every place keeps its one connection. Only a live rerun of the key's stream
      * that this worker holds a lease on: it is no rerun from now on (media_info without source, their key, live from now),
      * and openre.session.started is told again with rerun: false and a newer revision, so Live takes it as going live.
@@ -181,7 +186,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
     async function takeOver(id, { key, worker, source = null }) {
         return await db.tx(async () => {
             const s = shape(await q.get.get(id));
-            if (!s || s.state !== 'live' || !s.rerun || s.worker_id !== worker.id || !(s.lease_expires_at > now())) return { ok: false, code: 'not_a_rerun' };
+            if (!s || s.state !== 'live' || !(s.rerun || pulled(s)) || s.worker_id !== worker.id || !(s.lease_expires_at > now())) return { ok: false, code: 'not_a_rerun' };
             if (key && key.definition_id && key.definition_id !== s.definition_id) return { ok: false, code: 'not_a_rerun' };
             const t = now();
             // source: 'door' for a stream through the RTMP door (never recorded here: Live records it).
@@ -190,7 +195,7 @@ function createSessions({ db, config, events, clock, definitions, workers }) {
             await q.transitionRow.run(id, 'live', 'live', 'streamer_took_over', `worker:${worker.id}`, t);
             const session = shape(await q.get.get(id));
             const definition = await definitions.row(session.definition_id);
-            await events.enqueue(await envelopeFor(TYPES.sessionStarted, session, definition, { thumbnail_url: null, playback: await playback(session), took_over: 'rerun' }));
+            await events.enqueue(await envelopeFor(TYPES.sessionStarted, session, definition, { thumbnail_url: null, playback: await playback(session), took_over: s.rerun ? 'rerun' : 'pull' }));
             return { ok: true, session };
         });
     }
