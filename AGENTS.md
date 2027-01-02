@@ -45,7 +45,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   captions-flv.js into its `-c copy` ffmpeg (`captionsCopyArgs`, `-i pipe:0`), or YouTube with its URL gets one POST a
   line; off while running stops within 5 s; encoded places get none yet.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
-  hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
+  and `live:vod:<id>` ones OpenVibe.Live made, `server/live-recordings.js`: only while Live's lineage answer says the
+  stream's one slot and its owner are the same Live account, and Media says each is that user's, of that slot, finished and
+  public; a typed `live:` ref alone proves nothing; Media's `media.object.read` grant is still missing, README; hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
   recordings play one after the other as the card of the session's hold relay (`cardArgsOf`, `play()`, `onCardEnd`), each
   asked of Media right before it plays (public, ready, whole, with a picture, sound not muted or struck, kept on `local` or

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Always on (the owner, 2027-01-01: "a channel that plays its best when nobody is live"). A stream's plan says whether it
- * is on, which of its own recordings play (in that order) and when; this module checks a plan and answers, for right
+ * is on, which of its recordings play (in that order: its own, and those OpenVibe.Live made of it) and when; this module checks a plan and answers, for right
  * now, whether a rerun would play and why not, and which places would carry it. Reruns go to OpenVibe.Live and to the
  * places whose catalogue entry allows them (catalogue.rerunsOf); on the others they are off, with the reason.
  * A rerun plays only while nobody is live on the stream and the server has room: real streams first.
@@ -23,7 +23,8 @@ function validZone(tz) {
 
 /**
  * The plan as stored, from a request body: { on, recordings: [rec_…], hours: [{ days: [1…7, Monday 1], from, to }],
- * time_zone }. Only the stream's own finished recordings may be chosen. No hours: any time nobody is live.
+ * time_zone }. Only the stream's own finished recordings may be chosen (`own`: the ids checked so, ours as rec_…, Live's
+ * as live:vod:…). No hours: any time nobody is live.
  */
 function checkPlan(b, own) {
     if (typeof b.on !== 'boolean') throw bad('on must be true or false');
@@ -68,8 +69,9 @@ function inHours(plan, ms) {
 /** The day a recording was made, as the title and the picture's mark say it: "20 December 2026". */
 const recordedDay = (ms, tz) => new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(ms));
 
-/** What a rerun is called everywhere it plays: never taken for live, with the day it was recorded. */
+/** What a rerun is called everywhere it plays: never taken for live, with the day it was recorded (once known). */
 function label(title, recording, tz) {
+    if (recording.live_at == null) return `Rerun · ${title}`.slice(0, 140);
     return `Rerun · recorded ${recordedDay(recording.live_at, tz)} · ${title}`.slice(0, 140);
 }
 
@@ -92,9 +94,26 @@ const MUTED = ['audio_muted', 'sound_muted', 'muted', 'struck', 'strike'];
 // one whose answer does not say where it is kept.
 const READABLE = ['local', 'r2'];
 
-/** Why Media's answer for a recording keeps it from playing, in plain words; null when it may play. */
-function notPlayable(vod) {
+// The Media app OpenVibe.Live records into; a recording Live made is played only from there (server/live-recordings.js).
+const LIVE_APP = 'live';
+
+/**
+ * Why Media's answer is not a recording `owner` ({ user_id, slot }: the Live user and slot OpenVibe.Live confirmed for
+ * the stream) made of this stream, in app 'live'; null when it is theirs. Media says whose it is, never a ref typed here.
+ */
+function notTheirs(vod, owner) {
     if (!vod) return 'Media no longer has it.';
+    if ((vod.app_id != null && vod.app_id !== LIVE_APP) || String(vod.user_id) !== owner.user_id || String(vod.managed_stream_id) !== owner.slot) return 'It is not a recording of this stream by you.';
+    return null;
+}
+
+/**
+ * Why Media's answer for a recording keeps it from playing, in plain words; null when it may play. `owner`: a recording
+ * OpenVibe.Live made, which must still be that owner's own (notTheirs).
+ */
+function notPlayable(vod, owner = null) {
+    if (!vod) return 'Media no longer has it.';
+    if (owner && notTheirs(vod, owner)) return notTheirs(vod, owner);
     if (vod.visibility !== 'public') return 'It is not public.';
     if (vod.status !== 'ready' || vod.is_recording) return 'It is not ready.';
     if (vod.clips_only) return 'Only clips of it are kept.';
@@ -155,4 +174,4 @@ function decide({ plan, definition, recordings, places: where, open, busy, room,
     return { plays: true, why: `Up next: “${next.title}” on ${n === 1 ? 'one place' : `${n} places`}.`, next };
 }
 
-module.exports = { OFF, MAX_RECORDINGS, checkPlan, inHours, recordedDay, label, places, decide, notPlayable, shapeOf, rerunLimits, copies };
+module.exports = { OFF, MAX_RECORDINGS, LIVE_APP, notTheirs, checkPlan, inHours, recordedDay, label, places, decide, notPlayable, shapeOf, rerunLimits, copies };
