@@ -1399,6 +1399,13 @@
     "simulcast": "unstated",
     "note": ""
    },
+   "captions": {
+    "ways": [
+     "embedded"
+    ],
+    "note": "Mux turns CEA-608 captions in the H.264 video into WebVTT in its HLS, one language, once the live stream names them in embedded_subtitles.",
+    "docs": "https://www.mux.com/docs/guides/add-live-captions"
+   },
    "languages": [
     "en"
    ],
@@ -1440,6 +1447,13 @@
     ],
     "simulcast": "unstated",
     "note": "Each channel has its own ingest address, shown with its key."
+   },
+   "captions": {
+    "ways": [
+     "embedded"
+    ],
+    "note": "Amazon IVS passes CEA-608 captions carried in the video (SEI user data) to its players: CC1 only, one language.",
+    "docs": "https://docs.aws.amazon.com/ivs/latest/LowLatencyUserGuide/streaming-config.html"
    },
    "languages": [
     "en"

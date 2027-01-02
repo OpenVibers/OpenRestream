@@ -31,6 +31,12 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   5 s, never in another shape; the stream page then offers OpenVibe.Link. The form shows the stream's newest still with
   the shape's frame (role slider: pointer, touch, arrow keys, Home, End; `crop_x`, `crop_y`), the result beside it by
   `object-position`, and one line on cost and where it is made. Not yet: Link's recipe block.
+- **Captions** (`docs/captions.md`): how each place takes live captions is the catalogue's `captions { ways, note, docs }`
+  (`catalogue.captionsOf`, `captions` in `GET /api/v1/platforms`; 'embedded', 'http', none without an entry, never
+  guessed). `server/captions/cea608.js` wraps a line to 32 characters by 2 rows (whole words) and makes the pop-on
+  pairs; `workers/restream/captions-flv.js` writes them into the copied H.264 of an FLV as SEI (no encode, pts order,
+  a fault passes the video on unchanged); `server/captions/youtube-post.js` is YouTube's POST a line. Not wired yet: the
+  route, the per-place switch and `OPENRE_CAPTIONS` are next.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen
