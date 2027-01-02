@@ -207,11 +207,13 @@ async function eraseRows(t, subjects, { erased, retained, add }, { writerKey = n
     await gone('recordings', 'DELETE FROM recordings WHERE session_id = ANY($1)', [sessions]);
     await gone('audience', 'DELETE FROM audience_minutes WHERE session_id = ANY($1)', [sessions]);
     await gone('audience_wrote_before', 'DELETE FROM audience_writers WHERE stream_id = ANY($1)', [streams]);
-    // Their own "wrote before" in other streams: the keyed hash of each stream and connected account (platform:id).
+    // Their own "wrote before" in other streams: the keyed hash of each stream and connected account (platform:id), under
+    // the current key and, while OPENRE_SECRETS_KEY_PREVIOUS is set, the previous one (rows written before a rotation).
     if (writerKey && args[4].length) {
         const mine = [];
+        const hashes = writerKey.all || ((...x) => [writerKey(...x)]);
         for (const { stream_id: st } of await t.many('SELECT DISTINCT stream_id FROM audience_writers')) {
-            for (const a of args[4]) { const i = a.indexOf(':'); mine.push(writerKey(st, a.slice(0, i), a.slice(i + 1))); }
+            for (const a of args[4]) { const i = a.indexOf(':'); mine.push(...hashes(st, a.slice(0, i), a.slice(i + 1))); }
         }
         await gone('audience_wrote_before', 'DELETE FROM audience_writers WHERE writer_key = ANY($1)', [mine]);
     }
@@ -274,7 +276,7 @@ function createStopFirst({ rt, livePostDrivers = null, log = console }) {
 
 /** The account data of OpenRestream: the SDK's export, ledger and confirmation, with OpenRestream's files and erase. */
 function createOpenReAccountData({ db, config = null, log = console }) {
-    const writerKey = writerKeys(config && config.secretsKey);
+    const writerKey = writerKeys(config && config.secretsKey, config && config.secretsKeyPrevious);
     return createAccountData({ db, service: 'openre', tables: [], extraExport: exportFiles, extraErase: (t, s, acc) => eraseRows(t, s, acc, { writerKey }), log, requireColumns: true });
 }
 

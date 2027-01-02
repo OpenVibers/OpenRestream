@@ -4,10 +4,11 @@
 // sample is a gap (null), a place that joins late starts late, a session over midnight is one line, a place that does
 // not say is null and named; "wrote before" keeps only a keyed hash for 30 days; export and deletion carry it.
 const assert = require('assert');
+const crypto = require('crypto');
 const { bootApi, request, userToken, manualClock, suite, silent, OWNER, OTHER, SECRETS_KEY } = require('./helpers');
 const { createCoordinator } = require('../server/coordinator');
 const { createChat } = require('../server/chat');
-const { createAudience, writerKeys, LIFE_MS } = require('../server/audience');
+const { createAudience, sessionAudience, writerKeys, liveViewers, LIFE_MS } = require('../server/audience');
 const { exportFiles, eraseRows } = require('../server/account-data');
 
 const t = suite('audience');
@@ -19,11 +20,20 @@ function fakeChat() {
     return { rooms, say: (line) => rooms[rooms.length - 1].on.line(line), connect(room, on) { rooms.push({ room, on }); on.open(); return { close() {} }; } };
 }
 
-// Live's viewers answer for OpenVibe's place; everything else is not reached.
-const live = { count: 4, asked: [] };
+// Live's channel answers for OpenVibe's place, as OpenVibe.Live server/streaming/routes.js GET /channel/:username does:
+// each live stream of the channel with its managed_stream_id and viewer_places. Slot 11 is another slot of the same
+// channel (its viewers are not ours); slot 12 is the stream's. Live has no other route for it; everything else 404s.
+const live = { count: 4, asked: [], streams: null };
+const liveStream = (slot, openvibe) => ({ id: 900 + slot, managed_stream_id: slot, viewer_count: openvibe, total_viewer_count: openvibe + 3,
+    viewer_places: { total: openvibe + 3, places: [{ key: 'openvibe', name: 'OpenVibe', count: openvibe, url: null }, { key: 'twitch', name: 'Twitch', count: 3, url: null }] } });
 async function fetchImpl(url) {
-    const u = String(url);
-    if (u.includes('/api/streams/channel/')) { live.asked.push(u); return new Response(JSON.stringify({ places: [{ key: 'openvibe', count: live.count }] }), { status: 200 }); }
+    const u = new URL(String(url));
+    const m = /^\/api\/streams\/channel\/([^/]+)$/.exec(u.pathname);
+    if (m) {
+        live.asked.push(String(url));
+        const streams = live.streams || [liveStream(11, 99), liveStream(12, live.count)];
+        return new Response(JSON.stringify({ channel: { username: m[1] }, stream: streams[0] || null, streams }), { status: 200 });
+    }
     return new Response('{}', { status: 404 });
 }
 
@@ -100,7 +110,7 @@ t('a session over midnight: a gap, a place that joins late, wrote before, no nam
         assert.deepStrictEqual(by.openvibe.viewers, [4, null, 4, 4]);
         assert.strictEqual(by.openvibe.chat, null);
         assert.deepStrictEqual(by.openvibe.not_given, [{ what: 'chat', why: 'counted_by_openvibe_chat' }]);
-        assert.match(live.asked[0], /\/api\/streams\/channel\/streamer\/viewers\?slot=12$/);
+        assert.match(live.asked[0], /\/api\/streams\/channel\/streamer\?pollOnly=1$/, "Live's channel route, the one there is");
 
         // Only counts and keyed hashes: no login, id or text of anybody, and 300's old row is gone (its life ended).
         const kept = JSON.stringify([...await rt.db.many('SELECT * FROM audience_minutes'), ...await rt.db.many('SELECT * FROM audience_writers')]);
@@ -137,6 +147,97 @@ t('a session over midnight: a gap, a place that joins late, wrote before, no nam
         assert.ok(c.erased.audience >= 6);
         assert.strictEqual(Number(await rt.db.value('SELECT count(*) FROM audience_minutes')) + Number(await rt.db.value('SELECT count(*) FROM audience_writers')), 0);
     } finally { await coordinator.stop(); await api.close(); }
+});
+
+t("OpenVibe's place: the channel's live stream of this slot, else not_live, else unavailable", async () => {
+    const d = { external_refs: [{ service: 'live', type: 'managed_stream', id: '12', label: 'https://openvibe.live/@streamer' }] };
+    const at = { base: 'http://live.test', fetchImpl };
+    try {
+        live.streams = [liveStream(11, 99), liveStream(12, 6)];
+        assert.deepStrictEqual(await liveViewers(d, at), { viewers: 6, why: null }, 'slot 12, not the channel\'s other slot');
+        live.streams = [liveStream(11, 99)];
+        assert.deepStrictEqual(await liveViewers(d, at), { viewers: null, why: 'not_live' }, 'this slot is not live on OpenVibe');
+        live.streams = [];
+        assert.deepStrictEqual(await liveViewers(d, at), { viewers: null, why: 'not_live' });
+        assert.deepStrictEqual(await liveViewers(d, { ...at, fetchImpl: async () => new Response('{}', { status: 404 }) }), { viewers: null, why: 'unavailable' });
+        assert.deepStrictEqual(await liveViewers({ external_refs: [] }, at), { viewers: null, why: 'no_channel' });
+    } finally { live.streams = null; }
+});
+
+// One live session of OWNER's stream with two Twitch destinations (the first reads chat), the coordinator and the audience.
+async function twoTwitch(env, viewersFor) {
+    const clock = manualClock(Date.UTC(2026, 11, 31, 12, 0, 5));
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on', OPENRE_CHAT_RELAY: 'on', OPENRE_CHAT_PLATFORMS: 'twitch', ...env }, clock, fetchImpl });
+    const { rt } = api;
+    const twitch = fakeChat();
+    const chat = createChat({ rt, drivers: { twitch }, log: silent });
+    const audience = createAudience({ rt, viewersFor, relayViewers: () => [], log: silent });
+    const coordinator = createCoordinator({ rt, media: null, chat, audience, log: silent });
+    const { definition, key } = await rt.store.definitions.create({ owner_subject: OWNER });
+    await rt.store.outputs.createDestination(definition.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_abc', channel_ref: 'some_one', chat_read: true });
+    await rt.store.outputs.createDestination(definition.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_def', channel_ref: 'other_one' });
+    const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
+    await rt.store.workers.ready(w.id);
+    const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
+    await rt.store.sessions.transition(a.session.id, 'live');
+    const tick = async () => { await rt.store.workers.heartbeat(w.id); await coordinator.tick(); await audience.idle(); };
+    const answer = async () => sessionAudience(rt.db, await rt.store.sessions.get(a.session.id), clock.now());
+    const close = async () => { await coordinator.stop(); await api.close(); };
+    return { api, rt, clock, twitch, definition, tick, answer, close };
+}
+
+t('a key rotation: who wrote before under the previous key is found, and written again under the current one', async () => {
+    const NEW_KEY = crypto.randomBytes(32).toString('hex');
+    const x = await twoTwitch({ OPENRE_SECRETS_KEY: NEW_KEY, OPENRE_SECRETS_KEY_PREVIOUS: SECRETS_KEY }, async () => ({ viewers: 10 }));
+    const before = writerKeys(SECRETS_KEY);                                 // rows written before the rotation
+    const now = writerKeys(NEW_KEY, SECRETS_KEY);
+    try {
+        const id = x.definition.id;
+        await x.rt.db.exec("INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) VALUES ($1, $2, 'ses_old', $3)", [id, before(id, 'twitch', '100'), x.clock.now() - 10 * DAY]);
+        await x.tick();
+        x.twitch.say({ id: 't1', text: 'back again', writer: { id: '100', login: 'ann' } });
+        x.clock.advance(MIN);
+        await x.tick();
+        const tw = (await x.answer()).places.find((p) => p.place === 'twitch');
+        assert.deepStrictEqual(tw.chat, { lines: 1, people: 1, wrote_before: 1 }, 'found under the previous key');
+        assert.deepStrictEqual((await x.rt.db.many('SELECT writer_key FROM audience_writers')).map((r) => r.writer_key), [now(id, 'twitch', '100')],
+            'written again under the current key, the old hash gone');
+        assert.deepStrictEqual(now.all(id, 'twitch', '100'), [now(id, 'twitch', '100'), before(id, 'twitch', '100')]);
+        assert.deepStrictEqual(writerKeys(NEW_KEY).all(id, 'twitch', '100'), [now(id, 'twitch', '100')], 'no previous key, one hash');
+    } finally { await x.close(); }
+});
+
+t("a key rotation: deletion takes the person's hashes under the previous key in other people's streams too", async () => {
+    const NEW_KEY = crypto.randomBytes(32).toString('hex');
+    const x = await twoTwitch({ OPENRE_SECRETS_KEY: NEW_KEY, OPENRE_SECRETS_KEY_PREVIOUS: SECRETS_KEY }, async () => ({ viewers: 10 }));
+    const before = writerKeys(SECRETS_KEY);
+    try {
+        const id = x.definition.id;
+        // OTHER (Twitch 200) wrote in OWNER's stream before the rotation and under the current key; 400 is somebody else.
+        const row = (k) => x.rt.db.exec("INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) VALUES ($1, $2, 'ses_old', $3)", [id, k, x.clock.now() - DAY]);
+        await row(before(id, 'twitch', '200'));
+        await row(before(id, 'twitch', '400'));
+        await x.rt.db.prepare("INSERT INTO connected_accounts (owner_subject, platform, account_id, created_at, updated_at) VALUES (?, 'twitch', '200', 1, 1)").run(OTHER);
+        const c = { erased: {}, retained: {}, add: (m, k, n) => { m[k] = (m[k] || 0) + Number(n || 0); } };
+        // As createOpenReAccountData makes it: both keys of the config.
+        await x.rt.db.tx((tx) => eraseRows(tx, [OTHER], c, { writerKey: writerKeys(x.rt.config.secretsKey, x.rt.config.secretsKeyPrevious) }));
+        assert.strictEqual(c.erased.audience_wrote_before, 1);
+        assert.deepStrictEqual((await x.rt.db.many('SELECT writer_key FROM audience_writers')).map((r) => r.writer_key), [before(id, 'twitch', '400')]);
+    } finally { await x.close(); }
+});
+
+t('two destinations on one platform, one silent: the sum of the one that said, named as a part', async () => {
+    const x = await twoTwitch({}, async (d) => (d.channel_ref === 'some_one' ? { viewers: 10 } : { viewers: null, reason: 'unavailable' }));
+    try {
+        await x.tick();
+        x.clock.advance(MIN);
+        await x.tick();
+        const tw = (await x.answer()).places.find((p) => p.place === 'twitch');
+        assert.deepStrictEqual(tw.viewers, [10], "the destination that said; the other one's viewers are not in it");
+        assert.deepStrictEqual(tw.not_given, [{ what: 'viewers_in_part', why: 'unavailable', minutes: 1 }], 'so it is named as a part');
+        const kept = await x.rt.db.many("SELECT viewers, why FROM audience_minutes WHERE place = 'twitch'");
+        assert.deepStrictEqual(kept.map((r) => [Number(r.viewers), r.why]), [[10, 'unavailable']]);
+    } finally { await x.close(); }
 });
 
 t('no data: a session nobody sampled answers no places, not zeros', async () => {

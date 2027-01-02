@@ -7,10 +7,15 @@
  *                     chat lines read there, the people whose first line of the session came that minute, how many of
  *                     them wrote in this stream's chat in the 30 days before, the paid lines. No name, no text.
  *   audience_writers  for "wrote before" only: HMAC(key, stream + platform + the writer's id there) with their last session
- *                     and when, deleted 30 days after that. The key comes from OPENRE_SECRETS_KEY and is never stored.
- * The places: OpenVibe (Live's own viewers of the stream's slot; its chat is OpenVibe.Chat's and not counted here, so its
+ *                     and when, deleted 30 days after that. The key comes from OPENRE_SECRETS_KEY and is never stored;
+ *                     while OPENRE_SECRETS_KEY_PREVIOUS is set, hashes of the previous key are found too (a writer's is
+ *                     written again under the current key and the old one goes), so a rotation loses nobody.
+ * The places: OpenVibe (Live's own viewers of the stream's slot, from its GET /api/streams/channel/<name>: the live stream
+ * whose managed_stream_id is the slot, its viewer_places' OpenVibe count; its chat is OpenVibe.Chat's and not counted here, so its
  * chat numbers are null and named) and each platform a live session sends to (the platform's viewers from
  * server/destination-viewers.js, else the chat relay's own count; chat lines from the relay, our own echoes left out).
+ * Destinations on the same platform add up; a minute where one of them did not say keeps the others' sum with that one's
+ * why, answered as a part in not_given (never a whole count it is not).
  * The coordinator calls tick() under its lease; a minute is written once, at its first tick of the next minute.
  */
 const crypto = require('crypto');
@@ -21,29 +26,50 @@ const LIFE_MS = 30 * 24 * 3600_000;
 const PAID = new Set(['rant']);   // Rumble's rants (server/chat/rumble.js); no other reader marks a paid line yet
 const KEYS_A_MINUTE = 5000;
 
-/** (stream, platform, writer id) → its keyed hash, or null without OPENRE_SECRETS_KEY. */
-function writerKeys(secret) {
-    if (!secret) return null;
+function hashOf(secret) {
     const key = Buffer.from(crypto.hkdfSync('sha256', String(secret), Buffer.alloc(0), 'openre audience writers', 32));
     return (stream, platform, id) => crypto.createHmac('sha256', key).update(`${stream}\0${platform}\0${id}`).digest('base64url');
 }
 
-/** OpenVibe's place: Live's count of its own viewers of the stream's slot ({ viewers, why }). */
+/**
+ * (stream, platform, writer id) → its keyed hash under OPENRE_SECRETS_KEY, or null without it. `.old(…)` is the same
+ * writer's hash under OPENRE_SECRETS_KEY_PREVIOUS ([] without one), `.all(…)` both: rows written before a rotation.
+ */
+function writerKeys(secret, previous = '') {
+    if (!secret) return null;
+    const now = hashOf(secret);
+    const before = previous && String(previous) !== String(secret) ? hashOf(previous) : null;
+    const keyOf = (stream, platform, id) => now(stream, platform, id);
+    keyOf.old = (stream, platform, id) => (before ? [before(stream, platform, id)] : []);
+    keyOf.all = (stream, platform, id) => [now(stream, platform, id), ...keyOf.old(stream, platform, id)];
+    return keyOf;
+}
+
+/**
+ * OpenVibe's place: Live's count of its own viewers of the stream's slot ({ viewers, why }). Live answers a channel's
+ * live streams at GET /api/streams/channel/<name> (?pollOnly=1: no VOD and clip lists), each with its managed_stream_id
+ * and viewer_places { total, places: [{ key: 'openvibe', count }, …] } (OpenVibe.Live server/streaming/routes.js).
+ * The channel answering without a live stream of this slot is not_live (Live has not got it yet, or lost it).
+ */
 async function liveViewers(d, { base, fetchImpl }) {
     const slot = (d.external_refs || []).find((r) => r.service === 'live' && r.type === 'managed_stream');
     const name = slot && /\/@([A-Za-z0-9_.-]{1,60})/.exec(slot.label || '');
     if (!name) return { viewers: null, why: 'no_channel' };
     try {
-        const r = await fetchImpl(`${base}/api/streams/channel/${encodeURIComponent(name[1])}/viewers?slot=${encodeURIComponent(slot.id)}`, { signal: AbortSignal.timeout(5000) });
+        const r = await fetchImpl(`${base}/api/streams/channel/${encodeURIComponent(name[1])}?pollOnly=1`, { signal: AbortSignal.timeout(5000) });
         const j = r.ok ? await r.json() : null;
-        const n = Number(((j && Array.isArray(j.places) ? j.places : []).find((p) => p && p.key === 'openvibe') || {}).count);
+        if (!j || !Array.isArray(j.streams)) return { viewers: null, why: 'unavailable' };
+        const ls = j.streams.find((x) => x && x.managed_stream_id != null && String(x.managed_stream_id) === String(slot.id));
+        if (!ls) return { viewers: null, why: 'not_live' };
+        const places = ls.viewer_places && Array.isArray(ls.viewer_places.places) ? ls.viewer_places.places : [];
+        const n = Number((places.find((p) => p && p.key === 'openvibe') || {}).count);
         return Number.isInteger(n) && n >= 0 ? { viewers: n, why: null } : { viewers: null, why: 'unavailable' };
     } catch { return { viewers: null, why: 'unavailable' }; }
 }
 
 function createAudience({ rt, viewersFor, relayViewers = () => [], env = process.env, log = console }) {
     const { db, store, config, clock } = rt;
-    const keyOf = writerKeys(config.secretsKey);
+    const keyOf = writerKeys(config.secretsKey, config.secretsKeyPrevious);
     const live = { base: String(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000').replace(/\/+$/, ''), fetchImpl: rt.fetchImpl || globalThis.fetch };
     const floor = (t) => Math.floor(t / MINUTE) * MINUTE;
     let minute = floor(clock.now());
@@ -54,11 +80,15 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
     function line(t, l) {
         if (!t || !t.session_id || !l) return;
         const k = `${t.session_id}\0${t.platform}`;
-        const p = pending.get(k) || pending.set(k, { session_id: t.session_id, stream_id: t.stream_id, place: t.platform, lines: 0, paid: 0, keys: new Set() }).get(k);
+        const p = pending.get(k) || pending.set(k, { session_id: t.session_id, stream_id: t.stream_id, place: t.platform, lines: 0, paid: 0, keys: new Map() }).get(k);
         p.lines++;
         if (l.writer && (l.writer.badges || []).some((b) => b && PAID.has(b.id))) p.paid++;
         const who = l.writer && (l.writer.id || l.writer.login);
-        if (who && keyOf && p.keys.size < KEYS_A_MINUTE) p.keys.add(keyOf(t.stream_id, t.platform, who));
+        // Each writer's hash now, with its hash under the previous key (rows written before a rotation).
+        if (who && keyOf && p.keys.size < KEYS_A_MINUTE) {
+            const now = keyOf(t.stream_id, t.platform, who);
+            if (!p.keys.has(now)) p.keys.set(now, keyOf.old(t.stream_id, t.platform, who));
+        }
     }
 
     async function write(at, lines) {
@@ -74,9 +104,11 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
                 const v = await viewersFor(dest, s.id);
                 const rv = relay.get(dest.id);
                 const n = v && v.viewers != null ? v.viewers : rv && at - Date.parse(rv.at) < 2 * MINUTE ? rv.count : null;
+                // Same-platform destinations add up; one that did not say keeps its why on the row, so a sum of the
+                // others is answered as a part of the place, never as all of it.
                 const r = row(s.id, dest.platform);
-                if (n != null) Object.assign(r, { viewers: (r.viewers || 0) + n, why: null });
-                else if (r.viewers == null) r.why = (v && v.reason) || 'unavailable';
+                if (n != null) r.viewers = (r.viewers || 0) + n;
+                else r.why = r.why || (v && v.reason) || 'unavailable';
             }
         }
         for (const p of lines.values()) {
@@ -84,23 +116,28 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
             r.lines += p.lines;
             r.paid += p.paid;
             if (!p.keys.size) continue;
-            const keys = [...p.keys];
-            const had = new Map((await db.many('SELECT writer_key, session_id, seen_at FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, keys])).map((h) => [h.writer_key, h]));
+            const keys = [...p.keys.keys()];
+            const old = [...p.keys.values()].flat();
+            const had = new Map((await db.many('SELECT writer_key, session_id, seen_at FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, [...keys, ...old]])).map((h) => [h.writer_key, h]));
             for (const k of keys) {
-                const h = had.get(k);
-                if (h && h.session_id === p.session_id) continue;
+                // Their row under the current key, else under the previous one (written before the rotation).
+                const rows = [k, ...p.keys.get(k)].map((x) => had.get(x)).filter(Boolean);
+                if (rows.some((h) => h.session_id === p.session_id)) continue;
+                const h = rows.sort((a, b) => Number(b.seen_at) - Number(a.seen_at))[0];
                 r.people++;
                 if (h && Number(h.seen_at) >= at - LIFE_MS) r.back++;
             }
             await db.exec(`INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) SELECT $1, k, $3, $4 FROM unnest($2::text[]) AS k
                 ON CONFLICT (stream_id, writer_key) DO UPDATE SET session_id = EXCLUDED.session_id, seen_at = EXCLUDED.seen_at`, [p.stream_id, keys, p.session_id, at]);
+            // Written again under the current key: their rows under the previous one go.
+            if (old.length) await db.exec('DELETE FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, old]);
         }
         for (const r of rows.values()) {
             await db.exec(`INSERT INTO audience_minutes (session_id, place, minute, viewers, why, lines, people, came_back, paid) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 ON CONFLICT (session_id, place, minute) DO UPDATE SET viewers = COALESCE(EXCLUDED.viewers, audience_minutes.viewers),
-                    why = CASE WHEN COALESCE(EXCLUDED.viewers, audience_minutes.viewers) IS NULL THEN EXCLUDED.why END, lines = audience_minutes.lines + EXCLUDED.lines,
+                    why = CASE WHEN EXCLUDED.viewers IS NOT NULL OR audience_minutes.viewers IS NULL THEN EXCLUDED.why ELSE audience_minutes.why END, lines = audience_minutes.lines + EXCLUDED.lines,
                     people = audience_minutes.people + EXCLUDED.people, came_back = audience_minutes.came_back + EXCLUDED.came_back, paid = audience_minutes.paid + EXCLUDED.paid`,
-            [r.s, r.place, at, r.viewers, r.viewers == null ? r.why : null, r.lines, r.people, r.back, r.paid]);
+            [r.s, r.place, at, r.viewers, r.why, r.lines, r.people, r.back, r.paid]);
         }
         await db.exec('DELETE FROM audience_writers WHERE seen_at < $1', [at - LIFE_MS]);
     }
@@ -128,6 +165,8 @@ const placeName = (p) => (p === 'openvibe' ? 'OpenVibe' : (catalogue.entry(p) ||
 /**
  * GET /api/v1/sessions/:id/audience: per place, the viewers of each minute from the first sampled one (null where there
  * is no sample, or the place did not say), average, peak, minutes watched (an estimate, and it says so), and the chat.
+ * Minutes whose count is only some of the place's destinations (one did not say) are named in not_given as
+ * { what: 'viewers_in_part', why, minutes }: their number is the ones that said, less than the place had.
  */
 async function sessionAudience(db, s, now) {
     const rows = await db.many('SELECT place, minute, viewers, why, lines, people, came_back, paid FROM audience_minutes WHERE session_id = $1 ORDER BY minute', [s.id]);
@@ -142,7 +181,10 @@ async function sessionAudience(db, s, now) {
         const seen = viewers.filter((v) => v != null);
         const sum = (k) => list.reduce((n, r) => n + Number(r[k]), 0);
         const why = list.filter((r) => r.viewers == null && r.why).map((r) => r.why).pop() || 'no_sample';
-        const notGiven = [...(seen.length ? [] : [{ what: 'viewers', why }]), ...(place === 'openvibe' ? [{ what: 'chat', why: 'counted_by_openvibe_chat' }] : [])];
+        const part = list.filter((r) => r.viewers != null && r.why);
+        const notGiven = [...(seen.length ? [] : [{ what: 'viewers', why }]),
+            ...(part.length ? [{ what: 'viewers_in_part', why: part[part.length - 1].why, minutes: part.length }] : []),
+            ...(place === 'openvibe' ? [{ what: 'chat', why: 'counted_by_openvibe_chat' }] : [])];
         return {
             place, name: placeName(place), viewers,
             average: seen.length ? Math.round(seen.reduce((a, b) => a + b, 0) / seen.length) : null,
