@@ -39,6 +39,14 @@ let next;
 let restream;
 let coordinator;
 let sessionId;
+let before;   // the session from before the hand-over
+const told = [];   // what Live is asked (PUT /internal/openre/feeds/:id), and the token for it
+const liveStandIn = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('/internal/openre/feeds/')) { told.push({ url: u, method: opts.method, body: JSON.parse(opts.body) }); return new Response('{"ok":true}', { status: 200 }); }
+    if (/oauth|token/.test(u)) return new Response(JSON.stringify({ access_token: 'fixture', token_type: 'Bearer', expires_in: 300 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return fetch(url, opts);
+};
 const flvUrl = () => `http://127.0.0.1:${nmsHttp}/live/${OBS_KEY}.flv`;
 const announce = (source, live = '9101') => request(api.base, 'POST', '/api/v1/live-feeds', { ...as, body: { live_slot_id: SLOT, live_stream_id: live, source } });
 const session = async (id) => (await request(api.base, 'GET', `/api/v1/sessions/${id}`, as)).body.session;
@@ -61,6 +69,7 @@ t('setup: Live\'s node-media-server with OBS publishing, the API, coordinator, a
     await waitFor(() => nmsContext.publishers.has(`/live/${OBS_KEY}`), { what: 'OBS publishing to Live', timeoutMs: 15000 });
     const egress = await freePort();
     api = await bootApi({ env: {
+        OV_LIVE_INTERNAL_URL: 'http://live.test', OV_OAUTH_CLIENT_SECRET: 'fixture-client-secret',
         OPENRE_LIVE_FEED: 'on', OPENRE_LIVE_FEED_SOURCES: `127.0.0.1:${nmsHttp}`, OPENRE_LIVE_LINK: 'off', OPENRE_RECORDING: 'off', OPENRE_THUMBNAILS: 'off',
         OPENRE_WEBRTC_PORT: String(await freePort()), OPENRE_WEBRTC_BIND: '127.0.0.1',
         OPENRE_WEBRTC_INTERNAL_PORT_MIN: String(egress), OPENRE_WEBRTC_INTERNAL_PORT_MAX: String(egress + 20),
@@ -129,7 +138,7 @@ t('OBS comes back to Live as a new stream: the same session goes on with it, and
 });
 
 t('an update does not cut a running feed: with a newer generation beside it, it stays and both outputs run on', async () => {
-    next = createWebrtc({ rt: api.rt, log: silent, exit: () => {}, sfuImpl: standInSfu() });
+    next = createWebrtc({ rt: api.rt, log: silent, exit: () => {}, sfuImpl: standInSfu(), fetchImpl: liveStandIn });
     await next.start();
     const runners = [...restream.runners().keys()];
     await api.rt.store.workers.drain(webrtc.runtime.me.id, Date.now() + 5000);   // as the coordinator, with a short deadline
@@ -147,11 +156,21 @@ t('at the drain\'s deadline the newer generation takes the running feed over; bo
     await waitFor(async () => (await session(taken.sessionId)).state === 'live', { what: 'the new session live', timeoutMs: 15000 });
     await bothLive(taken.sessionId);
     await waitFor(received, { what: 'both destinations receiving again', timeoutMs: 10000 });
+    // Live is told which session has its stream now (2027-01-01: it ended the old one, and the places got the card for five
+    // minutes after the stream was over).
+    const call = await waitFor(() => told.find((c) => c.method === 'PUT'), { what: 'Live told the new session', timeoutMs: 8000 });
+    assert.ok(call.url.endsWith('/internal/openre/feeds/9102'), call.url);
+    assert.deepStrictEqual([call.body.session_id, call.body.video, call.body.audio, call.body.source], [taken.sessionId, null, null, 'flv']);
+    before = sessionId;
     sessionId = taken.sessionId;
 });
 
 t('Live ends it like any session: the outputs stop and the destinations are let go', async () => {
-    const r = await request(api.base, 'POST', `/api/v1/sessions/${sessionId}/end`, as);
+    // A Live that missed the word still ends the stream by the session it knows; for any other reason that one is over and stays so.
+    const old = (body) => request(api.base, 'POST', `/api/v1/sessions/${before}/end`, { ...as, body });
+    assert.strictEqual((await old({ reason: 'source_changed' })).status, 409);
+    assert.strictEqual((await session(sessionId)).state, 'live', 'the one that goes on is not ended for that');
+    const r = await old({ reason: 'stream_ended' });
     assert.ok([200, 202].includes(r.status), JSON.stringify(r.body));
     await waitFor(async () => (await session(sessionId)).state === 'ended', { what: 'ended', timeoutMs: 10000 });
     await waitFor(() => !nmsContext.publishers.has('/dest/fixture-dest-one') && !nmsContext.publishers.has('/dest/fixture-dest-two'), { what: 'the destinations let go', timeoutMs: 15000 });

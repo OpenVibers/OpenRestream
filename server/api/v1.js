@@ -495,7 +495,14 @@ function createV1Router({ rt, auth, liveLink = null }) {
     router.post('/sessions/:id/end', guard('openre.session.end'), handle(async (req, res) => {
         const s = await loadSession(req, res, req.params.id);
         if (!s) return;
-        const requested = await store.sessions.requestEnd(s.id, auth.actorOf(req.caller));
+        let requested = await store.sessions.requestEnd(s.id, auth.actorOf(req.caller));
+        // The stream is over, said of the session from before a hand-over: the one that took the feed over is meant. Only
+        // for 'stream_ended': any other reason is about that one session (a comeback ends the one it replaced).
+        if (!requested && s.end_reason === 'feed_handover' && req.body && req.body.reason === 'stream_ended') {
+            for (const next of await store.sessions.openFor(s.definition_id)) {
+                if (await store.sessions.requestEnd(next.id, auth.actorOf(req.caller))) { requested = true; break; }
+            }
+        }
         res.status(requested ? 202 : 409).json({ requested, state: (await store.sessions.get(s.id)).state });
     }));
 

@@ -23,7 +23,8 @@
  *                An end asked for still ends at once; another codec or other kinds end the held session and start a new one.
  *   handOver()   this process must go (a stop signal, or its drain's deadline): each feed's session ends
  *                ('feed_handover') and the newest generation takes the same feed and asks Live to send it to its own
- *                ports (PUT <Live>/internal/openre/feeds/<stream id>). A newer generation alone hands nothing over: a
+ *                ports (PUT <Live>/internal/openre/feeds/<stream id>; for Live's own copy of an OBS stream it only
+ *                tells Live the new session). A newer generation alone hands nothing over: a
  *                feed stays where it runs until its stream ends, because a hand-over reconnects every place.
  *
  * A stream that came to Live by RTMP (OBS) or JSMPEG comes as { source: { kind: 'flv' | 'mpegts', url } } instead: Live's
@@ -122,7 +123,13 @@ function createLiveFeeds({ store, config, sfu, worker, log = console, fetchImpl 
         if (a.error) return { status: a.error === 'worker full' || a.error === 'generation not taking sessions' ? 503 : 409, body: { error: a.error } };
         const sess = a.sess;
         sess.feed = { definition_id: feed.definition_id, live_slot_id: feed.live_slot_id, live_stream_id: feed.live_stream_id, codecs: feed.codecs, ports: {} };
-        if (src) return takeSource(sess, src, definition);
+        if (src) {
+            const taken = takeSource(sess, src, definition);
+            // Live's copy needs no ports, but Live must know which session has its stream now: it ended the one from before
+            // the hand-over, and the "Back in a moment" card went on for five minutes after the stream was over (2027-01-01).
+            if (feed.handover) worker.safe(askLive(sess), 'tell Live the feed\'s new session');
+            return taken;
+        }
         try {
             for (const kind of kinds) {
                 const p = await sfu.createPlainProducer(sess.sessionId, kind, feed.codecs[kind]);
