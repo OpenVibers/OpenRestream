@@ -4,8 +4,9 @@
  * Rumble (at the Live Stream API address sealed on the destination, outputs.chatUrlOf), zap.stream (Nostr) and TwitCasting
  * read, each only when OPENRE_CHAT_PLATFORMS names it (TwitCasting also only with its client id and secret, NEEDS)
  * (Twitch alone by default: Live reads Kick and YouTube until it is switched off there);
- * Twitch, Kick, Discord, YouTube, Telegram and Owncast write (server/chat/writers.js); Owncast with the access token
- * pasted on the destination (ownTokens), the others as the owner's connected account. With OPENRE_ACCOUNTS on, YouTube is read
+ * Twitch, Kick, Discord, YouTube, Telegram, Owncast and zap.stream write (server/chat/writers.js); Owncast with the access
+ * token pasted on the destination (ownTokens), zap.stream as the owner's Nostr connected for the live post with chat
+ * allowed (OPENRE_LIVE_POST_NOSTR_CHAT, nostrAccounts), the others as the owner's connected account. With OPENRE_ACCOUNTS on, YouTube is read
  * with the official liveChat API as the owner's connected account (accounts.forReading), else from its public page.
  * A Telegram chat place is read too (server/chat/telegram.js, as the place's own bot) whenever one chat everywhere is on
  * (OPENRE_CHAT_RELAY_OUT): the place switched on is its switch, not OPENRE_CHAT_PLATFORMS.
@@ -20,7 +21,7 @@ const { createPeerTubeDriver } = require('./peertube');
 const { createGoodGameDriver } = require('./goodgame');
 const { createTelegramDriver } = require('./telegram');
 const { createRumbleDriver } = require('./rumble');
-const { createZapStreamDriver } = require('./zapstream');
+const { createZapStreamDriver, parseRoom } = require('./zapstream');
 const { createTwitCastingDriver } = require('./twitcasting');
 const { createWriters } = require('./writers');
 const { egressFetch } = require('./places');
@@ -36,7 +37,7 @@ const DRIVERS = { twitch: () => createTwitchDriver(), kick: (log) => createKickD
     youtube: (log, accounts) => createYouTubeDriver({ log, token: accounts && accounts.forReading ? (target) => accounts.forReading(target) : null }),
     owncast: () => createOwncastDriver(), peertube: () => createPeerTubeDriver(), goodgame: () => createGoodGameDriver(),
     rumble: (log, accounts, outputs) => createRumbleDriver({ urlOf: async (t) => (outputs ? outputs.chatUrlOf(t.destination_id) : null) }),
-    'zap-stream': () => createZapStreamDriver(),
+    'zap-stream': (log, accounts, outputs, config) => createZapStreamDriver({ publishers: (config && config.chat.zapStream && config.chat.zapStream.publishers) || [] }),
     twitcasting: (log, accounts, outputs, config) => createTwitCastingDriver(config.chat.twitcasting) };
 // What a platform's driver needs from this server's config before it can read at all; without it the Read switch is
 // not offered and no driver is made.
@@ -66,19 +67,43 @@ const readsFor = (config) => CHAT_PLATFORMS.filter((p) => DRIVERS[p] && config.c
  * The accounts the writers write as: a destination's own token where the platform has one, a chat place's own webhook
  * or bot (server/chat/places.js), else the connected account.
  */
-function ownTokens(accounts, outputs, places = null) {
+function ownTokens(accounts, outputs, places = null, nostr = null) {
     const base = accounts || { forDestination: async () => null };
     const mine = (t) => Boolean(t && TOKEN_PLATFORMS.has(t.platform));
     const place = (t) => Boolean(t && t.place === true);
+    const zap = (t) => Boolean(t && t.platform === 'zap-stream' && t.place !== true);
     return {
         ...base,
-        forDestination: async (t, purpose = 'chat') => (place(t) ? (purpose === 'chat' && places ? places.accountOf(t.destination_id) : null)
-            : !mine(t) ? base.forDestination(t, purpose)
-                : purpose === 'chat' && outputs ? outputs.chatTokenOf(t.destination_id) : null),
-        chatNeed: async (t) => (place(t) ? 'place_gone' : mine(t) ? 'no_token' : base.chatNeed ? base.chatNeed(t) : null),
+        forDestination: async (t, purpose = 'chat') => (zap(t) ? (purpose === 'chat' && nostr ? (await nostr.chatAccount(t)).account : null)
+            : place(t) ? (purpose === 'chat' && places ? places.accountOf(t.destination_id) : null)
+                : !mine(t) ? base.forDestination(t, purpose)
+                    : purpose === 'chat' && outputs ? outputs.chatTokenOf(t.destination_id) : null),
+        chatNeed: async (t) => (zap(t) ? (nostr ? (await nostr.chatAccount(t)).why || null : 'writes_off')
+            : place(t) ? 'place_gone' : mine(t) ? 'no_token' : base.chatNeed ? base.chatNeed(t) : null),
         // A token the server no longer takes is said on the destination; a place's webhook or bot says "connect again"
         // on the place, and nothing is written there until a new one is pasted.
         refused: async (a) => (a && a.place ? (places ? places.gone(a.place, true, a.sealed) : false) : a && a.own ? false : base.refused ? base.refused(a) : false),
+    };
+}
+
+/**
+ * zap.stream is written as the stream owner's Nostr (live-post's NIP-46 connection, server/live-post/nostr.js), only when
+ * it was made with the chat right and, where the destination names an npub, is that npub (the writer checks a stream's
+ * hosts itself). chatAccount(target) -> { account: { nostr, user_id, own } } or { why: not_connected | connect_again |
+ * no_right | other_channel }.
+ */
+function nostrAccounts({ definitions, livePost }) {
+    return {
+        async chatAccount(t) {
+            const d = await definitions.row(t.stream_id);
+            const r = d ? await livePost.account(d.owner_subject, 'nostr') : null;
+            if (!r) return { why: 'not_connected' };
+            if (r.state !== 'connected') return { why: 'connect_again' };
+            if (!r.secret || r.secret.chat !== true) return { why: 'no_right' };
+            const room = parseRoom(t.room);
+            if (room && room.follow && room.pubkey !== r.secret.pubkey) return { why: 'other_channel' };
+            return { account: { nostr: r.secret, user_id: r.secret.pubkey, own: true } };
+        },
     };
 }
 
@@ -90,9 +115,11 @@ const placeReader = (places, request, clock) => createTelegramDriver({ request, 
     refused: (a) => (a && a.place ? places.gone(a.place, true, a.sealed) : null) });
 
 function createChat({ rt, drivers = null, request = undefined,
-    writers = { ...createWriters({ clock: rt.clock, youtubeUnits: rt.config.chat.youtubeUnits }), ...placeWriters(request) },
+    writers = { ...createWriters({ clock: rt.clock, youtubeUnits: rt.config.chat.youtubeUnits, publishers: rt.config.chat.zapStream.publishers }), ...placeWriters(request) },
     accounts = rt.store && rt.store.accounts, log = console }) {
-    const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts: ownTokens(accounts, rt.store && rt.store.outputs, rt.store && rt.store.chatPlaces), clock: rt.clock, log }) : null;
+    const lp = rt.config.livePost || {};
+    const nostr = lp.enabled && lp.nostrChat && rt.store && rt.store.livePost ? nostrAccounts(rt.store) : null;
+    const out = rt.config.chat.relayOut ? createRelayOut({ writers, accounts: ownTokens(accounts, rt.store && rt.store.outputs, rt.store && rt.store.chatPlaces, nostr), clock: rt.clock, log }) : null;
     // Everybody plays (OPENRE_POLLS): votes in the chats count in the stream's running poll.
     const votes = rt.config.polls.enabled ? createPollCounter({ polls: rt.store.polls, log }) : null;
     const places = out && rt.store && rt.store.chatPlaces ? { telegram: placeReader(rt.store.chatPlaces, request, rt.clock) } : {};
@@ -103,4 +130,4 @@ function createChat({ rt, drivers = null, request = undefined,
     return relay;
 }
 
-module.exports = { createChat, driversFor, readsFor, ownTokens, placeWriters, CHAT_PLATFORMS, WRITES };
+module.exports = { createChat, driversFor, readsFor, ownTokens, nostrAccounts, placeWriters, CHAT_PLATFORMS, WRITES };

@@ -12,6 +12,7 @@
  *        (ffmpeg-args shapeOf: what our server encodes for that place); an empty server_url is the platform's usual one
  *   GET  /api/v1/own-machine/:id/sessions/:session/feed the one feed of a live session this machine carries (video/x-flv)
  *   POST /api/v1/own-machine/:id/outputs/:output/report { epoch, state?, last_error?, progress? } → { applied }
+ *        progress = { kbps, fps, frames, dropped, speed, out_ms, bytes }; fps and frames of 0 are left out (ffmpeg 6, -c copy)
  *   POST /api/v1/own-machine/:id/stop                   the machine says stop: its outputs go back (new epoch)
  *   GET  /api/v1/own-machines                           the person's machines (each with its Link's link_id, what it
  *                                                       carries and the fits it last said, null before one) and where each
@@ -31,7 +32,10 @@ const { shapeOf } = require('../../workers/restream/ffmpeg-args');
 const catalogue = require('../catalogue');
 
 const REPORT_STATES = Object.freeze(['starting', 'live', 'error', 'failed', 'stopped']);
-const PROGRESS_KEYS = Object.freeze(['fps', 'kbps', 'frames', 'dropped', 'speed']);
+const PROGRESS_KEYS = Object.freeze(['fps', 'kbps', 'frames', 'dropped', 'speed', 'out_ms', 'bytes']);
+// ffmpeg 6 with -c copy says frame=0 and fps=0 while the picture runs (an older Link passes them on): a count of none is
+// left out, never kept as 0; the time and bytes sent say that it sends.
+const COUNTED = new Set(['fps', 'frames']);
 const SESSION_ID = /^ses_[0-9A-HJKMNP-TV-Z]{26}$/;
 // The upload test (OpenVibe.Link docs/restream.md, "Measuring, and the panel"): Link sends at most 64 MB for 8 s.
 // Nobody signs in for it, so this process reads only a few at once and none for longer than UPLOAD_TEST_MS.
@@ -254,7 +258,8 @@ function createOwnMachinesRouter({ rt, auth }) {
         }
         if (b.last_error !== undefined) change.last_error = cleanText(b.last_error, 300, '') || null;
         if (b.progress && typeof b.progress === 'object') {
-            change.progress = Object.fromEntries(PROGRESS_KEYS.filter((k) => Number.isFinite(b.progress[k])).map((k) => [k, b.progress[k]]));
+            change.progress = Object.fromEntries(PROGRESS_KEYS.filter((k) => Number.isFinite(b.progress[k]) && b.progress[k] >= 0 && !(COUNTED.has(k) && b.progress[k] === 0))
+                .map((k) => [k, b.progress[k]]));
         }
         const after = await store.outputs.report(req.params.output, change, { workerId: w.id, outputEpoch: b.epoch });
         res.json({ applied: Boolean(after) });

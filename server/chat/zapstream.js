@@ -20,11 +20,31 @@
  * text and gets its place (code points, as Twitch); the picture's https address is its id. Nostr has no badges, colours
  * or logins: they stay empty; a writer without a profile yet is named by the start of their npub. The connection is in
  * once one relay said EOSE; it is gone when every relay is. No line is logged.
- * Writing stays out: live-post's NIP-46 connection asks the signer only for sign_event:30311,sign_event:5.
+ *
+ * Following the streamer (the room an nprofile): the destination names the streamer's npub (npub1…, nostr:npub1…,
+ * https://zap.stream/p/npub1…, or an nprofile1… with its relays; an npub alone is read on OPENRE_CHAT_ZAPSTREAM_RELAYS,
+ * and without them refused). It is saved as an nprofile (19.md) with the public wss relays that fit 200. A third REQ,
+ * "live", asks for the kind 30311 events the npub signed and those that name it (#p); the newest with status live
+ * whose streamer it is, is followed: its chat is asked for (CLOSE and REQ "chat" again) whenever a newer live stream
+ * takes its place, so a new naddr needs no new paste. Whose stream it is, as NIP-53 says ("Proof of Agreement to
+ * Participate", to keep a stranger from naming a streamer Host of their own chat): one the npub signed itself; one
+ * naming it Host with its proof (the npub's signature of the SHA-256 of the a tag); or one naming it Host from a
+ * publisher the operator lists (OPENRE_CHAT_ZAPSTREAM_PUBLISHERS: zap.stream signs its streams with its own key and
+ * names the streamer `["p", <pubkey>, "", "host"]` without a proof, v0l/zap-stream-core overseer.rs, read 2027-01-01).
+ *
+ * Writing (createZapStreamWriter, OPENRE_LIVE_POST_NOSTR_CHAT): a kind 1311 line signed by the streamer's own NIP-46
+ * signer (live-post's Nostr connection, made again with the right sign_event:1311), sent to the room's relays; our copy
+ * is taken away with a NIP-09 deletion (sign_event:5, already asked for). Only where the connected npub is the stream's:
+ * the room's npub, or a Host (else the author) of the naddr's live event, and only while that stream's newest event says
+ * live (an ended one is never written to); looked up at most once a minute a live session and room, again as soon as
+ * the session changes, and every try while it is not live.
+ * NIP-53 sets no chat limit: 10 lines in 30 s, as the other chats without one.
  */
+const crypto = require('crypto');
 const dns = require('dns');
 const WebSocket = require('ws');
 const { createSafeLookup, isPublicAddress } = require('openvibe-shared/egress');
+const { schnorr } = require('@noble/curves/secp256k1');
 const { relayAddress, valid } = require('../live-post/nostr');
 
 const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
@@ -109,15 +129,80 @@ function encodeNaddr({ kind = 30311, author, d, relays = [] }) {
     k.writeUInt32BE(kind);
     return bech32Encode('naddr', Buffer.concat([tlv(0, Buffer.from(d, 'utf8')), ...relays.map((r) => tlv(1, Buffer.from(r, 'utf8'))), tlv(2, Buffer.from(author, 'hex')), tlv(3, k)]));
 }
-/** What a zap.stream destination saves as its channel_ref: the naddr again, with the relays that fit; null without one. */
+/**
+ * npub1… / nprofile1… (also nostr:… and https://zap.stream/p/…) → { pubkey, relays } or null. An npub names no relays:
+ * it gets `opts.relays` (OPENRE_CHAT_ZAPSTREAM_RELAYS); an nprofile keeps its own.
+ */
+function parseProfile(raw, opts = {}) {
+    let s = String(raw || '').trim();
+    const page = /^https:\/\/zap\.stream\/(?:p\/)?((?:npub|nprofile)1[0-9a-z]+)\/?$/i.exec(s);
+    s = (page ? page[1] : s.replace(/^nostr:/i, '')).toLowerCase();
+    const b = /^(npub|nprofile)1/.test(s) ? bech32Decode(s) : null;
+    if (!b) return null;
+    let pubkey = null;
+    let relays = [];
+    if (b.hrp === 'npub' && b.bytes.length === 32) [pubkey, relays] = [b.bytes.toString('hex'), opts.relays || []];
+    else if (b.hrp === 'nprofile') {
+        for (let i = 0; i < b.bytes.length;) {
+            const [type, len] = [b.bytes[i], b.bytes[i + 1]];
+            const v = b.bytes.subarray(i + 2, i + 2 + len);
+            if (len === undefined || v.length !== len) return null;
+            if (type === 0 && len === 32 && !pubkey) pubkey = v.toString('hex');
+            else if (type === 1) relays.push(v.toString('utf8'));
+            i += 2 + len;
+        }
+    }
+    if (!pubkey) return null;
+    return { pubkey, relays: [...new Set(relays.map((r) => relayAddress(r, opts)).filter(Boolean))].slice(0, RELAYS_MAX) };
+}
+function encodeProfile({ pubkey, relays = [] }) {
+    const tlv = (type, v) => Buffer.concat([Buffer.from([type, v.length]), v]);
+    return bech32Encode('nprofile', Buffer.concat([tlv(0, Buffer.from(pubkey, 'hex')), ...relays.map((r) => tlv(1, Buffer.from(r, 'utf8')))]));
+}
+/** A saved room: one stream (an naddr: { author, d, relays }) or the streamer followed (an nprofile: { pubkey, relays, follow }). */
+function parseRoom(room, opts) {
+    const a = parseNaddr(room, opts);
+    if (a) return { ...a, follow: false };
+    const p = /^nprofile1/.test(String(room || '')) ? parseProfile(room, opts) : null;
+    return p && { ...p, follow: true };
+}
+
+/**
+ * What a zap.stream destination saves as its channel_ref: the naddr again, or the streamer's nprofile, with the relays
+ * that fit; null without one. `opts.relays`: where an npub alone is read.
+ */
 function zapRoom(raw, opts) {
     const f = parseNaddr(raw, opts);
-    for (let n = f ? f.relays.length : 0; n > 0; n--) {
-        const room = encodeNaddr({ ...f, relays: f.relays.slice(0, n) });
+    const p = f ? null : parseProfile(raw, opts);
+    for (let n = f ? f.relays.length : p ? p.relays.length : 0; n > 0; n--) {
+        const room = f ? encodeNaddr({ ...f, relays: f.relays.slice(0, n) }) : encodeProfile({ ...p, relays: p.relays.slice(0, n) });
         if (room.length <= ROOM_MAX) return room;
     }
     return null;
 }
+
+/** The hosts a live event names (its p tags marked Host), else its author. */
+function hostsOf(e) {
+    const named = e.tags.filter((t) => t[0] === 'p' && HEX64.test(t[1]) && /^host$/i.test(t[3] || '')).map((t) => t[1]);
+    return new Set(named.length ? named : [e.pubkey]);
+}
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+/**
+ * The address of a live kind 30311 event whose streamer `pk` is (the head comment says who may say so), or null.
+ * `publishers`: the keys trusted to name a Host without a proof.
+ */
+function followed(e, pk, publishers = []) {
+    const d = (e.tags.find((t) => t[0] === 'd') || [])[1];
+    if (typeof d !== 'string' || !e.tags.some((t) => t[0] === 'status' && t[1] === 'live')) return null;
+    const addr = `30311:${e.pubkey}:${d}`;
+    if (e.pubkey === pk) return addr;
+    const host = e.tags.find((t) => t[0] === 'p' && t[1] === pk && /^host$/i.test(t[3] || ''));
+    if (!host) return null;
+    if (publishers.includes(e.pubkey)) return addr;
+    try { return /^[0-9a-f]{128}$/.test(host[4] || '') && schnorr.verify(host[4], sha256(addr), pk) ? addr : null; } catch { return null; }
+}
+/** What asks for the streamer's live events: those they signed and those naming them. */
+const liveFilters = (pk) => [{ kinds: [30311], authors: [pk] }, { kinds: [30311], '#p': [pk] }];
 
 /** "hi :wave:" with ["emoji", "wave", "https://…/wave.png"] → { text: 'hi wave', emotes: [{ id: 'https://…', name: 'wave', start: 3, end: 6 }] }. */
 function emojify(content, tags) {
@@ -161,26 +246,30 @@ function lineOf(e, who, hosts) {
 
 /**
  * `tls: false` and `isAllowed` (tests only) speak ws:// to fakes on loopback. A relay that has not said EOSE within
- * answerMs, or goes quiet for quietMs and then does not answer a ping within answerMs, is given up.
+ * answerMs, or goes quiet for quietMs and then does not answer a ping within answerMs, is given up. `publishers`: the
+ * keys trusted to name a followed streamer Host without a proof (OPENRE_CHAT_ZAPSTREAM_PUBLISHERS).
  */
 function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddress, tls = true, WebSocketImpl = WebSocket,
-    clock = { now: () => Date.now() }, answerMs = 15000, quietMs = 120000, whoMs = 5000 } = {}) {
+    clock = { now: () => Date.now() }, answerMs = 15000, quietMs = 120000, whoMs = 5000, publishers = [] } = {}) {
     const safe = createSafeLookup({ lookup, isAllowed });
     const opts = { isAllowed, tls };
 
     function connect(room, on) {
-        const s = parseNaddr(room, opts);
+        const s = parseRoom(room, opts);
         if (!s || !s.relays.length) {
             setImmediate(() => (on.ended || on.closed)('This is not a zap.stream address with its relays, so its chat is not read.'));
             return { close() {} };
         }
-        const addr = `30311:${s.author}:${s.d}`;
+        // Following the streamer: no stream until their live event came (liveAt: its created_at).
+        let addr = s.follow ? null : `30311:${s.author}:${s.d}`;
+        let liveAt = -1;
+        const first = s.follow ? 'live' : 'chat'; // the REQ whose EOSE says the connection is in
         const since = Math.floor(clock.now() / 1000);
         const seen = new Map(); // line id -> its author ('' once taken away)
         // A deletion can come (from another relay) before its line: `${line id}:${author}` kept until that line comes.
         const early = new Set();
         const writers = new Map(); // pubkey -> { name, picture, at } or null before their profile came
-        let hosts = new Set([s.author]);
+        let hosts = new Set([s.follow ? s.pubkey : s.author]);
         let hostsAt = -1;
         let done = false;
         let opened = false;
@@ -194,6 +283,7 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
             writers.set(pk, null);
             if (!whoTimer) { whoTimer = setTimeout(askWho, whoMs); if (whoTimer.unref) whoTimer.unref(); }
         };
+        const chatReq = () => ['REQ', 'chat', { kinds: [1311], '#a': [addr], since }, ...(s.follow ? [] : [{ kinds: [30311], authors: [s.author], '#d': [s.d] }])];
         const stopAll = () => { done = true; clearTimeout(whoTimer); for (const x of sockets) x.stop(); };
 
         function event(e) {
@@ -228,10 +318,19 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
                 if (!p || typeof p !== 'object') return;
                 const name = (str(p.display_name, 100) || str(p.name, 100) || '').trim() || null;
                 writers.set(e.pubkey, { name, picture: /^https:\/\//.test(p.picture || '') ? str(p.picture, 500) : null, at: e.created_at });
+            } else if (e.kind === 30311 && s.follow) {
+                // The newest live stream that is theirs; another one newer takes its place, and its chat is asked for.
+                const next = followed(e, s.pubkey, publishers);
+                if (!next || e.created_at <= liveAt || !valid(e)) return;
+                liveAt = e.created_at;
+                hosts = new Set([s.pubkey, ...hostsOf(e)]);
+                if (next === addr) return;
+                addr = next;
+                // The same subscription id again: NIP-01 relays put the new filters in place of the old.
+                for (const x of sockets) x.send(chatReq());
             } else if (e.kind === 30311) {
                 if (e.pubkey !== s.author || !tagged(e, 'd', s.d) || e.created_at <= hostsAt || !valid(e)) return;
-                const named = e.tags.filter((t) => t[0] === 'p' && HEX64.test(t[1]) && /^host$/i.test(t[3] || '')).map((t) => t[1]);
-                hosts = new Set(named.length ? named : [s.author]);
+                hosts = hostsOf(e);
                 hostsAt = e.created_at;
             }
         }
@@ -253,7 +352,8 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
                 if (x.timer.unref) x.timer.unref();
             };
             ws.on('open', () => {
-                x.send(['REQ', 'chat', { kinds: [1311], '#a': [addr], since }, { kinds: [30311], authors: [s.author], '#d': [s.d] }]);
+                if (s.follow) x.send(['REQ', 'live', ...liveFilters(s.pubkey)]);
+                if (addr) x.send(chatReq());
                 const m = who();
                 if (m) x.send(m);
             });
@@ -263,8 +363,8 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
                 if (!Array.isArray(m) || done) return;
                 x.asked = false;
                 if (m[0] === 'EVENT') event(m[2]);
-                else if (m[0] === 'EOSE' && m[1] === 'chat' && !x.eose) { x.eose = true; if (!opened) { opened = true; on.open(); } }
-                else if (m[0] === 'CLOSED' && m[1] === 'chat') giveUp(`The Nostr relay would not send this chat${typeof m[2] === 'string' && m[2] ? ` (${m[2].slice(0, 200)})` : ''}.`);
+                else if (m[0] === 'EOSE' && m[1] === first && !x.eose) { x.eose = true; if (!opened) { opened = true; on.open(); } }
+                else if (m[0] === 'CLOSED' && (m[1] === 'chat' || m[1] === first)) giveUp(`The Nostr relay would not send this chat${typeof m[2] === 'string' && m[2] ? ` (${m[2].slice(0, 200)})` : ''}.`);
                 if (x.eose) watch();
             });
             ws.on('pong', () => { x.asked = false; if (x.eose) watch(); });
@@ -286,4 +386,83 @@ function createZapStreamDriver({ lookup = dns.lookup, isAllowed = isPublicAddres
     return { platform: 'zap-stream', connect };
 }
 
-module.exports = { createZapStreamDriver, parseNaddr, encodeNaddr, zapRoom, emojify, lineOf };
+const WRITE_LOOK_MS = 60_000;
+const isLive = (e) => tagged(e, 'status', 'live');
+/**
+ * Of kind 30311 events, the one each address holds now (NIP-01: a replaceable event's newest replaces the rest; a relay
+ * may still send the older ones). At the same second, a stream that is not live wins: live-post's ended is never
+ * followed by live again at one address (nostr.js liveEvent, d = the session), so an end is never read as live.
+ */
+function latest(events) {
+    const best = new Map();
+    for (const e of events) {
+        const d = e.kind === 30311 && (e.tags.find((t) => t[0] === 'd') || [])[1];
+        if (typeof d !== 'string') continue;
+        const k = `${e.pubkey}:${d}`;
+        const had = best.get(k);
+        if (!had || e.created_at > had.created_at || (e.created_at === had.created_at && isLive(had) && !isLive(e))) best.set(k, e);
+    }
+    return [...best.values()];
+}
+const NOT_LIVE = 'Your zap.stream stream is not live on Nostr now, so nothing is written there. We look again shortly.';
+const NOT_YOURS = 'The Nostr account connected in Go live is not a host of this zap.stream stream, so nothing is written there.';
+
+/**
+ * The writer server/chat/relay-out.js writes zap.stream chat with; an account is { nostr: live-post's connection,
+ * user_id: its pubkey }. `nostr`: server/live-post/nostr.js createNostr (its chat, unchat and query).
+ */
+function createZapStreamWriter({ nostr, publishers = [], clock = { now: () => Date.now() }, opts = {} }) {
+    const streams = new Map(); // session + room -> { at, addr, relays, hosts }
+    async function streamOf(target) {
+        const { room } = target;
+        const s = parseRoom(room, opts);
+        if (!s || !s.relays.length) throw new Error('This is not a zap.stream address with its relays, so nothing is written there.');
+        // A new live session on the same destination (same room) is a new stream: what was looked up for the last
+        // one (its address, now ended) is never written to again.
+        const key = `${target.session_id || ''}\n${room}`;
+        const had = streams.get(key);
+        if (had && clock.now() - had.at < WRITE_LOOK_MS) return had;
+        streams.delete(key);
+        while (streams.size >= 500) streams.delete(streams.keys().next().value);
+        let got;
+        if (s.follow) {
+            const live = latest(await nostr.query(s.relays, liveFilters(s.pubkey))).filter((e) => followed(e, s.pubkey, publishers))
+                .sort((a, b) => b.created_at - a.created_at)[0];
+            got = live ? { addr: followed(live, s.pubkey, publishers), hosts: new Set([s.pubkey]) } : null;
+        } else {
+            const e = latest((await nostr.query(s.relays, [{ kinds: [30311], authors: [s.author], '#d': [s.d] }]))
+                .filter((x) => x.pubkey === s.author && tagged(x, 'd', s.d)))[0];
+            got = e && isLive(e) ? { addr: `30311:${s.author}:${s.d}`, hosts: hostsOf(e) } : null;
+        }
+        // Not live (yet, or any more): nothing is kept, so the next try looks again.
+        if (!got) return { addr: null, hosts: new Set(), relays: s.relays };
+        const out = { ...got, relays: s.relays, at: clock.now() };
+        streams.set(key, out);
+        return out;
+    }
+    async function mine(target, a) {
+        const st = await streamOf(target);
+        // Not live yet: not written, and tried again after a window (the relay keeps the lines).
+        if (!st.addr) throw Object.assign(new Error(NOT_LIVE), { rateLimited: true });
+        if (!a || !a.nostr || !st.hosts.has(a.nostr.pubkey)) throw new Error(NOT_YOURS);
+        return st;
+    }
+    return {
+        max: 500,
+        links: true,
+        limits: () => ({ lines: 10, perMs: 30_000 }),
+        async write(target, text, a) {
+            const st = await mine(target, a);
+            return { id: await nostr.chat(a.nostr, st, text) };
+        },
+        // Our own line, by its id: a NIP-09 deletion counts only from its author, so the room's relays are all it needs.
+        async remove(target, id, a) {
+            const s = parseRoom(target.room, opts);
+            if (!HEX64.test(String(id)) || !s || !s.relays.length || !a || !a.nostr) return false;
+            await nostr.unchat(a.nostr, { relays: s.relays }, id);
+            return true;
+        },
+    };
+}
+
+module.exports = { createZapStreamDriver, createZapStreamWriter, parseNaddr, encodeNaddr, parseProfile, encodeProfile, parseRoom, zapRoom, followed, emojify, lineOf };

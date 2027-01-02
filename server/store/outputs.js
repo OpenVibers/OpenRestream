@@ -30,7 +30,8 @@ const OPEN = "('pending', 'starting', 'live', 'error')";
 const KEY_PLATFORMS = "('twitch', 'kick', 'youtube')";
 // An output row's stream's where ('server' or 'own'), read with the row so it can say where it runs now.
 const RUN_WHERE = `(SELECT sd.run_where FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id WHERE s.id = o.session_id)`;
-// None of the stream's owner's machines is ready (sd: the stream; @fresh: the oldest heartbeat still counted).
+// None of the stream's owner's machines is ready (sd: the stream; @fresh: the oldest heartbeat still counted, two beats ago:
+// a machine silent longer may still hold its lease, but it is not picked and it does not make a place wait).
 const NO_MACHINE = `NOT EXISTS (SELECT 1 FROM workers w WHERE w.kind = 'restream-own' AND w.owner_subject = sd.owner_subject AND w.state = 'ready' AND w.heartbeat_at >= @fresh)`;
 // A chat's room when the destination names no channel: the owner's connected account's own (YouTube: the channel id;
 // Kick: the channel's slug, its name with "-" for "_"; Twitch: the login). A channel_ref that is set always wins.
@@ -43,6 +44,7 @@ const { RETRY_MS: KEY_RETRY_MS } = require('../accounts/stream-keys');
 function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
     const now = () => clock.now();
     const delivery = createOutputDeliveries({ db, config, clock });
+    const zapOpts = { relays: (config.chat && config.chat.zapStream && config.chat.zapStream.relays) || [] };
     const q = {
         getDest: db.prepare('SELECT * FROM destinations WHERE id = ?'),
         chatTokenOf: db.prepare("SELECT chat_token_enc FROM destinations WHERE id = ? AND platform = 'owncast'"),
@@ -67,7 +69,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             ORDER BY o.created_at`),
         // Waiting places of where: own streams with own_fallback on, with no machine of their owner ready: each session's
         // in the order of its places.
-        waitingForTakeover: db.prepare(`SELECT o.id, o.session_id, o.updated_at FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
+        waitingForTakeover: db.prepare(`SELECT o.id, o.session_id, o.updated_at, o.ever_live FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
             JOIN destinations d ON d.id = o.destination_id
             WHERE o.desired = 'run' AND o.state = 'pending' AND o.worker_id IS NULL AND o.taken_at IS NULL AND s.state = 'live'
               AND sd.run_where = 'own' AND sd.own_fallback = 1 AND ${NO_MACHINE}
@@ -83,12 +85,26 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 SELECT 1 FROM workers w JOIN ingest_sessions s ON s.id = outputs.session_id JOIN stream_definitions sd ON sd.id = s.definition_id
                 WHERE w.id = @w AND w.kind = 'restream-own' AND w.state = 'ready' AND w.owner_subject = sd.owner_subject AND sd.run_where = 'own')
                 AND taken_at IS NULL`),
-        // To our server, when the machine went away: still no worker, waited long enough, still no machine of the owner
-        // ready and the stream still wants it, all in the one statement.
+        // To our server, when the machine went away: still no worker, waited long enough (a place that was live waits
+        // for nothing: it is empty now), still no machine of the owner ready and the stream still wants it, all in the
+        // one statement.
         takeOver: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, taken_at = @now, updated_at = @now
-            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND taken_at IS NULL AND updated_at <= @since AND EXISTS (
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND taken_at IS NULL AND (ever_live = 1 OR updated_at <= @since) AND EXISTS (
                 SELECT 1 FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id
                 WHERE s.id = outputs.session_id AND s.state = 'live' AND sd.run_where = 'own' AND sd.own_fallback = 1 AND ${NO_MACHINE})`),
+        // After one failed machine (its lease ran out while it was sending the place) the next try is our server, not
+        // another machine of the person: the same write, without the wait and without asking for the other machines.
+        takeOverFailed: db.prepare(`UPDATE outputs SET worker_id = @w, worker_generation = @g, taken_at = @now, updated_at = @now
+            WHERE id = @id AND worker_id IS NULL AND state = 'pending' AND desired = 'run' AND taken_at IS NULL AND EXISTS (
+                SELECT 1 FROM ingest_sessions s JOIN stream_definitions sd ON sd.id = s.definition_id
+                WHERE s.id = outputs.session_id AND s.state = 'live' AND sd.run_where = 'own' AND sd.own_fallback = 1)`),
+        // The places a machine was sending (it had started them), in the order of their session's places.
+        sending: db.prepare(`SELECT o.id, o.session_id FROM outputs o JOIN destinations d ON d.id = o.destination_id
+            WHERE o.worker_id = ? AND o.desired = 'run' AND o.state IN ('starting', 'live', 'error') ORDER BY o.session_id, d.created_at, d.id`),
+        // One session's places in their order (d.created_at, d.id, as placesOf): the failed rows of several machines
+        // are put back in this order before the cap is applied.
+        sessionOrder: db.prepare(`SELECT o.id FROM outputs o JOIN destinations d ON d.id = o.destination_id
+            WHERE o.session_id = ? ORDER BY d.created_at, d.id`),
         // What runs where for one person: the open places of their where: own streams' live sessions.
         placesOf: db.prepare(`SELECT o.*, s.definition_id AS stream_id, sd.run_where FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
             JOIN stream_definitions sd ON sd.id = s.definition_id JOIN destinations d ON d.id = o.destination_id
@@ -213,8 +229,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             else if (platform === 'kick' && /^[a-z0-9_-]{1,40}$/i.test(raw)) f.channel_ref = raw.toLowerCase();
             else if (platform === 'youtube' && /^UC[a-zA-Z0-9_-]{8,}$/.test(raw)) f.channel_ref = raw;
             else if (platform === 'goodgame' && channelKey(raw)) f.channel_ref = channelKey(raw);
-            // zap.stream: the stream's naddr, saved again with the public wss relays it names that fit 200 (server/chat/zapstream.js).
-            else if (platform === 'zap-stream' && zapRoom(raw)) f.channel_ref = zapRoom(raw);
+            // zap.stream: the stream's naddr, or the streamer's npub (followed to their live stream), saved again with the
+            // public wss relays that fit 200 (server/chat/zapstream.js); an npub alone takes OPENRE_CHAT_ZAPSTREAM_RELAYS.
+            else if (platform === 'zap-stream' && zapRoom(raw, zapOpts)) f.channel_ref = zapRoom(raw, zapOpts);
             else if (platform === 'twitcasting' && userRef(raw)) f.channel_ref = userRef(raw);
             else throw new StoreError(400, 'openre.invalid_channel_ref',
                 platform === 'youtube' ? 'channel_ref for youtube is the channel id (UC…), or empty'
@@ -223,7 +240,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 : platform === 'owncast' ? 'channel_ref for owncast is the web address of your Owncast server (https://, a public server), or empty'
                 : platform === 'peertube' ? 'channel_ref for peertube is the watch address of your live (https://your-server/w/…, a public server), or empty'
                 : platform === 'goodgame' ? 'channel_ref for goodgame is the channel name from its address (goodgame.ru/<name>), or empty'
-                : platform === 'zap-stream' ? 'channel_ref for zap-stream is the stream\'s address (naddr1… or https://zap.stream/naddr1…) naming a public wss relay, or empty'
+                : platform === 'zap-stream' ? `channel_ref for zap-stream is the stream's address (naddr1… or https://zap.stream/naddr1…) naming a public wss relay, or the streamer's ${zapOpts.relays.length ? 'npub1… or ' : ''}nprofile1… naming one, or empty`
                 : platform === 'twitcasting' ? 'channel_ref for twitcasting is your user id from its address (twitcasting.tv/<id>), or empty'
                 : 'channel_ref is not used for custom destinations');
         } else if (f.platform && basePlatform && f.platform !== basePlatform) {
@@ -529,20 +546,29 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
 
     /**
      * Coordinator: our server takes over (own_fallback on) the places of a where: own stream that waited takeoverMs with
-     * none of the owner's machines ready, the first maxPerStream of each session in the order of its places. Only a row
-     * with no worker is given (the same shape as every assignment), so one holder at a time stays true; a machine that
-     * comes back finds its old epoch gone. What our server took stays there until the session ends (assignPending gives
-     * it again if our worker lets it go); the rest, and new places, wait for the machine.
+     * none of the owner's machines ready (one that was live waits for nothing), the first maxPerStream of each session
+     * in the order of its places. Only a row with no worker is given (the same shape as every assignment), so one holder
+     * at a time stays true; a machine that comes back finds its old epoch gone. What our server took stays there until
+     * the session ends (assignPending gives it again if our worker lets it go); the rest, and new places, wait for the
+     * machine. With failed (releaseSending's rows of the machines that went away in one tick, all of them together),
+     * those are given at once, even while another machine of the person is ready, also the first maxPerStream of each
+     * session in the order of its places, whichever machine was sending them.
      */
-    async function takeOver(worker) {
+    async function takeOver(worker, { failed = null } = {}) {
         let n = 0;
-        const fresh = now() - config.workers.leaseMs;
+        const fresh = now() - config.workers.ownFreshMs;
         const since = now() - config.outputs.ownTakeoverMs;
         const sessions = new Map();
-        for (const o of await q.waitingForTakeover.all({ fresh })) {
-            if (Number(o.updated_at) > since) continue;
+        for (const o of failed || await q.waitingForTakeover.all({ fresh })) {
+            if (!failed && !Number(o.ever_live) && Number(o.updated_at) > since) continue;
             if (!sessions.has(o.session_id)) sessions.set(o.session_id, []);
             sessions.get(o.session_id).push(o);
+        }
+        if (failed) {
+            for (const [sessionId, rows] of sessions) {
+                const ids = new Set(rows.map((o) => o.id));
+                sessions.set(sessionId, (await q.sessionOrder.all(sessionId)).filter((o) => ids.has(o.id)));
+            }
         }
         for (const [sessionId, rows] of sessions) {
             // The count and the gifts in one SERIALIZABLE transaction: two coordinators cannot both fill the last place.
@@ -551,7 +577,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
                 let given = 0;
                 for (const o of rows) {
                     if (room <= 0) break;
-                    if (!(await q.takeOver.run({ w: worker.id, g: worker.generation, now: now(), since, fresh, id: o.id })).changes) continue;
+                    const took = failed ? await q.takeOverFailed.run({ w: worker.id, g: worker.generation, now: now(), id: o.id })
+                        : await q.takeOver.run({ w: worker.id, g: worker.generation, now: now(), since, fresh, id: o.id });
+                    if (!took.changes) continue;
                     room--;
                     given++;
                 }
@@ -655,6 +683,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         ownFor: async (workerId, owner) => await q.ownFor.all(workerId, owner),
         forWorker: async (workerId) => await q.forWorker.all(workerId),
         release: async (workerId) => (await q.release.run(now(), workerId)).changes,
+        /** release, in one transaction, and the places the worker was sending (for takeOver's failed). */
+        releaseSending: async (workerId) => await db.tx(async () => {
+            const sending = await q.sending.all(workerId);
+            await q.release.run(now(), workerId);
+            return sending;
+        }),
         unassign: async (outputId) => (await q.unassign.run(now(), outputId)).changes,
         /** A draining worker returns one open output it no longer runs, only while it still owns that exact epoch. */
         handBack: async (outputId, { workerId, outputEpoch }) => (await q.handBack.run(now(), outputId, workerId, outputEpoch)).changes,
