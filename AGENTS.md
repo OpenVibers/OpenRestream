@@ -134,7 +134,8 @@ switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `c
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; paid lines, gifts and subs fill the message's `paid`, `gift` and `member_months`
 (`server/chat/paid.js`, as openvibe-contracts PR #665 maps them: Twitch bits and USERNOTICE, YouTube API and page, Kick
-gifted subs and subscriptions, Rumble rants; only what the platform reports, never a guessed currency; a gift is one line,
+gifted subs and subscriptions, Rumble rants; only what the platform reports, never a guessed currency; `amount_minor` in
+ISO 4217's digits as openvibe-shared/ov-relay-lines `digitsOf` reads it for Chat, never Intl's; a gift is one line,
 never one for each who got it), and relay-out names `paid` in words where it writes ("gave 500 bits: …", "$5.00 rant: …");
 `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);

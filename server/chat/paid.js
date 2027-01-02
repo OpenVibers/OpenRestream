@@ -11,6 +11,8 @@
  * still goes out), and OpenVibe never takes, holds or passes on that money. The drivers build these; the relay keeps only
  * what is whole (marksOf); relay-out names `paid` in words in the chats it writes to, which have no field for it.
  */
+const { digitsOf, read } = require('openvibe-shared/ov-relay-lines');
+
 const CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
 const SAFE = Number.MAX_SAFE_INTEGER;
 const MONEY = new Set(['rant', 'super_chat', 'super_sticker', 'tip']);
@@ -18,10 +20,14 @@ const KIND_WORDS = { rant: 'rant', super_chat: 'Super Chat', super_sticker: 'Sup
 
 const int = (v, min, max) => (Number.isInteger(v) && v >= min && v <= max ? v : null);
 
-/** The currency's ISO 4217 minor-unit digits (USD 2, JPY 0, KWD 3); null for a code that is not a currency. */
+/**
+ * The currency's ISO 4217 minor-unit digits (USD 2, JPY 0, KWD 3, IDR 2, IQD 3) as openvibe-shared/ov-relay-lines
+ * digitsOf reads amount_minor for Chat and everyone else; null for a code that is not a currency. Never Intl's digits:
+ * they follow CLDR (IDR, HUF, PKR, COP shown without cents), 100 times off from how the amount is read.
+ */
 function minorDigits(currency) {
     if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || !CURRENCIES.has(currency)) return null;
-    return new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+    return digitsOf(currency);
 }
 
 /** Twitch's cheer tiers: 1, 100, 1000, 5000 and 10000 bits are 1 to 5. */
@@ -81,10 +87,11 @@ function marksOf(l) {
 function paidWords(paid) {
     if (!paid) return null;
     if (paid.kind === 'bits') return `gave ${paid.bits.toLocaleString('en-US')} bit${paid.bits === 1 ? '' : 's'}`;
-    const e = minorDigits(paid.currency);
-    if (e === null || !KIND_WORDS[paid.kind]) return null;
-    const amount = new Intl.NumberFormat('en-US', { style: 'currency', currency: paid.currency }).format(paid.amount_minor / 10 ** e).replace(/\s/g, ' ');
-    return `${amount} ${KIND_WORDS[paid.kind]}`;
+    if (minorDigits(paid.currency) === null || !KIND_WORDS[paid.kind]) return null;
+    // The amount as Chat shows it (openvibe-shared/ov-relay-lines read: ISO 4217 digits, exact): "IDR 50,000.00" is 5000000.
+    const shown = read({ paid });
+    if (!shown || !shown.chip) return null;
+    return `${shown.chip.replace(/\s/g, ' ')} ${KIND_WORDS[paid.kind]}`;
 }
 
 module.exports = { minorDigits, cheerTier, fromMicros, fromShown, marksOf, paidWords };

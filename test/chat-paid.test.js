@@ -19,6 +19,7 @@ const { createKickDriver } = require('../server/chat/kick');
 const { fromApi, fromPage } = require('../server/chat/youtube');
 const { linesOf } = require('../server/chat/rumble');
 const { minorDigits, fromMicros, fromShown, marksOf, paidWords } = require('../server/chat/paid');
+const { digitsOf, read: readLines } = require('openvibe-shared/ov-relay-lines');
 
 const t = suite('chat-paid');
 const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'chat-paid.json'), 'utf8'));
@@ -63,6 +64,33 @@ t('the money rules: minor units by ISO 4217, micros cut to them, a shown amount 
     assert.deepStrictEqual(fromShown('SEK\u00a050.00'), { amount_minor: 5000, currency: 'SEK' });
     assert.deepStrictEqual(['kr 50,00', '5.00', '₿1', '¥10.5', 'XYZ 5.00', '$0.00', ''].map(fromShown), [null, null, null, null, null, null, null],
         'a currency the page does not name, a fraction the currency has not, or nothing: no paid');
+});
+
+t('every currency by ISO 4217, as Chat reads amount_minor (openvibe-shared digitsOf), never by Intl: IDR, HUF, PKR, COP have cents', () => {
+    const codes = ['IDR', 'HUF', 'PKR', 'COP', 'IQD', 'KWD', 'JPY', 'USD'];
+    assert.deepStrictEqual(codes.map(minorDigits), [2, 2, 2, 2, 3, 3, 0, 2]);
+    assert.deepStrictEqual(codes.map(minorDigits), codes.map(digitsOf), 'the same digits Chat reads the amount with');
+    // YouTube's amountMicros: Rp50.000, Ft1.000, Rs 500, COL$20.000, IQD 25.000, KWD 1.500, ¥1,000, $5.00.
+    const superChat = (amountMicros, currency) => {
+        const y = F.youtubeApi.superChatJpy;
+        return fromApi({ ...y, snippet: { ...y.snippet, superChatDetails: { ...y.snippet.superChatDetails, amountMicros, currency } } }).line.paid.amount_minor;
+    };
+    assert.deepStrictEqual([['50000000000', 'IDR'], ['1000000000', 'HUF'], ['500000000', 'PKR'], ['20000000000', 'COP'], ['25000000000', 'IQD'],
+        ['1500000', 'KWD'], ['1000000000', 'JPY'], ['5000000', 'USD']].map(([m, c]) => superChat(m, c)),
+    [5000000, 100000, 50000, 2000000, 25000000, 1500, 1000, 500], 'IDR 50,000 is 5000000, not 50000');
+    assert.deepStrictEqual(fromMicros('1234567', 'IDR'), { amount_minor: 123, currency: 'IDR' }, 'a part of a cent is cut');
+    // An amount as the page shows it, with and without decimals.
+    assert.deepStrictEqual(['IDR 50,000', 'IDR\u00a050,000.50', 'HUF 1,000.00', 'PKR 500', 'KWD 1.500', '¥1,000', '$5'].map(fromShown), [
+        { amount_minor: 5000000, currency: 'IDR' }, { amount_minor: 5000050, currency: 'IDR' }, { amount_minor: 100000, currency: 'HUF' },
+        { amount_minor: 50000, currency: 'PKR' }, { amount_minor: 1500, currency: 'KWD' }, { amount_minor: 1000, currency: 'JPY' },
+        { amount_minor: 500, currency: 'USD' }]);
+    assert.deepStrictEqual(['Rp50,000', 'Rp 50,000.00', 'IDR 5.001', '¥1,000.5'].map(fromShown), [null, null, null, null],
+        '"Rp" names no single currency here, and no more digits than the currency has');
+    // Written in another platform's chat, the amount says what Chat shows for it.
+    assert.deepStrictEqual([{ kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' }, { kind: 'rant', amount_minor: 25000000, currency: 'IQD' },
+        { kind: 'tip', amount_minor: 123456, currency: 'HUF' }].map(paidWords),
+    ['IDR 50,000.00 Super Chat', 'IQD 25,000.000 rant', 'HUF 1,234.56 tip']);
+    assert.strictEqual(paidWords({ kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' }), `${readLines({ paid: { kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' } }).chip.replace(/\s/g, ' ')} Super Chat`);
 });
 
 t('Twitch: bits are paid in bits with the cheer tier, subs and resubs their months, a gift of many one line', async () => {
