@@ -55,8 +55,18 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   people, came_back, paid; counts only) and "wrote before" to `audience_writers` (an HMAC of stream + platform + writer
   id, 30 days; hashes under `OPENRE_SECRETS_KEY_PREVIOUS` are found, rewritten and deleted too); OpenVibe's viewers are
   Live's `GET /api/streams/channel/<name>` stream of the slot (`managed_stream_id`), its `viewer_places`; a platform with
-  one silent destination of several answers the others' sum and `viewers_in_part` in `not_given`; the chat relay counts lines through `relay.count(audience)`; `GET /api/v1/sessions/:id/audience`.
-  In the export and deletion (`server/account-data.js`). Not yet: the days view, the page, `openre.session.audience`.
+  one silent destination of several answers the others' sum and `viewers_in_part` in `not_given`; a paid line is one the
+  relay kept `paid` on (`server/chat/paid.js`); the chat relay counts lines through `relay.count(audience)`;
+  `GET /api/v1/sessions/:id/audience`.
+  Over the days (`server/audience-days.js`): `GET /api/v1/streams/:id/audience?days=1..30&tz=` (the time zone checked
+  with Intl, UTC when left out) per place (`viewers_in_part` too), a week × hour grid (Monday first, all places together,
+  null where never counted) and per title and category from 5 streams on (else `{ given: false, missing }`); a session's
+  title and category (`audience_sessions`, migration 0034) are the last sent with one title everywhere
+  (`audience_channel`, kept only while the switch is on), else the stream's title. The page `/streams/:id/audience`
+  (`server/ui/audience.js`): a band per place as our own SVG, a line per place, the picture as a table, "When people
+  come", "What brought most". `openre.session.audience` (each place's totals, once) goes out after a counted session
+  ended and its last minute is written (`audience.recap`, in the minute's write). All of it is in the export and
+  deletion (`server/account-data.js`).
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event
@@ -90,7 +100,7 @@ with immediate or grace revocation); ingest sessions (`starting → live → end
 worker, generation and lease); transport workers and generations; destinations (URL + key sealed with
 AES-256-GCM, never returned in full), outputs with health/progress/bounded logs and a per-destination
 circuit breaker (its pause starts over on a new key or address, or when turned on again); recording requests to Media and the Live-id migration map; the lifecycle events
-`openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`,
+`openre.session.started|ended|failed|audience`, `openre.output.healthy|failed`, `openre.recording.requested`,
 `openre.key.rotated`; the chat of outside platforms (`server/chat/`: one driver a platform, Twitch, Kick, YouTube, Owncast, PeerTube, GoodGame, Rumble, zap.stream and TwitCasting read, each only when
 `OPENRE_CHAT_PLATFORMS` names it (Owncast: `owncast.js`, the destination's `channel_ref` is its server's public https address,
 every connection through openvibe-shared/egress, one anonymous chat user "OpenVibe" a server; PeerTube: `peertube.js`, peertube-plugin-livechat's

@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openvibe.network/contracts/events/payloads/openre.session.audience.v1.json",
+  "title": "OpenreSessionAudiencePayload",
+  "description": "openre.session.audience v1 (OpenRestream server/audience.js, OPENRE_AUDIENCE). A counted session ended and its last minute was written: each place's totals, once, for Live's recap card. The same numbers as GET /api/v1/sessions/:id/audience without the minute-by-minute viewers. A number a place does not give is null and named in not_given, never guessed. Counts only: no name, no text. Envelope: subject { type: ingest_session, id }, visibility internal, priority low.",
+  "type": "object",
+  "required": [
+    "session_id",
+    "stream_id",
+    "owner",
+    "live_at",
+    "ended_at",
+    "minutes",
+    "places"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "pattern": "^ses_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^std_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "owner": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^usr_[0-9A-HJKMNP-TV-Z]{26}$"
+        }
+      }
+    },
+    "live_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "minutes": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Minutes from the first counted minute to the last."
+    },
+    "places": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "place",
+          "name",
+          "average",
+          "peak",
+          "minutes_watched",
+          "chat",
+          "not_given"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": "openvibe, or the platform a destination sends to (twitch, kick, …)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "average": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "peak": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "minutes_watched": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "value",
+                  "estimate",
+                  "sampled_minutes"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "estimate": {
+                    "const": true
+                  },
+                  "sampled_minutes": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            ],
+            "description": "The viewers of each counted minute added up: an estimate, and it says so."
+          },
+          "chat": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "lines",
+                  "people",
+                  "wrote_before"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "lines": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "people": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "wrote_before": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Of the people, those who wrote in this stream's chat in the 30 days before."
+                  },
+                  "paid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Lines the platform marked paid (an amount or bits, openre.chat.message paid); left out when there were none."
+                  }
+                }
+              }
+            ],
+            "description": "null for openvibe: OpenVibe.Chat counts its own chat."
+          },
+          "not_given": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "what",
+                "why"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "what": {
+                  "enum": [
+                    "viewers",
+                    "viewers_in_part",
+                    "chat"
+                  ],
+                  "description": "viewers_in_part: in those minutes only some of the place's destinations said, so the number is less than the place had."
+                },
+                "why": {
+                  "type": "string"
+                },
+                "minutes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "viewers_in_part only: how many minutes."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

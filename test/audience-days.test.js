@@ -1,0 +1,216 @@
+'use strict';
+// Who came from where over the days (server/audience-days.js, OPENRE_AUDIENCE): GET /api/v1/streams/:id/audience per
+// place, as a week by hour in a time zone the caller passes and we check (a session over midnight, a week boundary that
+// exists in one time zone only), per title and category from 5 streams on (else how many are missing); the title and
+// category come from one title everywhere (in the export and deletion); openre.session.audience goes out once when a
+// counted session ended; the page.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const Ajv = require('ajv/dist/2020');
+const addFormats = require('ajv-formats');
+const { bootApi, request, userToken, manualClock, suite, silent, outboxEnvelopes, OWNER, OTHER, ROOT } = require('./helpers');
+const { createAudience } = require('../server/audience');
+const { zoneOf, daysOf } = require('../server/audience-days');
+const { exportFiles, eraseRows } = require('../server/account-data');
+
+const t = suite('audience-days');
+const MIN = 60_000;
+const DAY = 24 * 3600_000;
+const NOW = Date.UTC(2027, 0, 4, 12, 0, 0);           // Monday 4 January 2027, 12:00 UTC
+const A = Date.UTC(2027, 0, 3, 23, 58);                // Sunday 23:58 UTC: over midnight, and into Monday
+const B = Date.UTC(2026, 11, 27, 22, 58);              // Sunday 22:58 UTC, in Berlin 23:58: Monday there only
+const schema = addFormats(new Ajv({ strict: false })).compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'docs', 'capabilities-proposal', 'events', 'openre.session.audience.v1.json'), 'utf8')));
+
+async function stream(rt, owner = OWNER) {
+    const { definition, key } = await rt.store.definitions.create({ owner_subject: owner, title: 'My stream' });
+    const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
+    await rt.store.workers.ready(w.id);
+    /** An ended session counted from `start`: places → viewers a minute (null: no number), with its title and category. */
+    const session = async (start, places, { title = 'My stream', category = null, rows = {} } = {}) => {
+        const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
+        const id = a.session.id;
+        const len = Math.max(...Object.values(places).map((v) => v.length));
+        await rt.db.exec("UPDATE ingest_sessions SET state = 'ended', live_at = $2, ended_at = $3 WHERE id = $1", [id, start, start + len * MIN]);
+        for (const [place, viewers] of Object.entries(places)) {
+            for (const [i, v] of viewers.entries()) {
+                const r = { why: v == null ? 'no_credentials' : null, lines: 0, people: 0, came_back: 0, paid: 0, ...(i === 0 ? rows[place] : {}) };
+                await rt.db.exec('INSERT INTO audience_minutes (session_id, place, minute, viewers, why, lines, people, came_back, paid) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+                    [id, place, start + i * MIN, v, r.why, r.lines, r.people, r.came_back, r.paid]);
+            }
+        }
+        await rt.db.exec('INSERT INTO audience_sessions (session_id, stream_id, title, category, told_at) VALUES ($1, $2, $3, $4, 1)', [id, definition.id, title, category]);
+        return id;
+    };
+    return { definition, session };
+}
+
+t('the days: per place, the week in a checked time zone, a session over midnight and a week boundary; 5 streams to compare', async () => {
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock: manualClock(NOW) });
+    try {
+        const { definition, session } = await stream(api.rt);
+        const get = (q = '', token = userToken()) => request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience${q}`, { token });
+        await session(A, { twitch: [10, null, 12, 12], openvibe: [4, 4, 4, 4], kick: [null] }, { title: 'Chess night', category: 'Chess', rows: { twitch: { lines: 3, people: 2, came_back: 1 }, kick: { lines: 1, people: 1 } } });
+        // B's first minute is only some of Twitch's destinations (one did not say): a part, named as such.
+        await session(B, { twitch: [5, 5, 5, 5] }, { title: 'Chess night', category: 'Chess', rows: { twitch: { why: 'unavailable' } } });
+
+        let r = await get();
+        assert.strictEqual(r.status, 200, r.text);
+        let au = r.body.audience;
+        assert.deepStrictEqual([au.days, au.time_zone, au.streams], [30, 'UTC', 2]);
+        const by = Object.fromEntries(au.places.map((p) => [p.place, p]));
+        assert.deepStrictEqual([by.twitch.streams, by.twitch.sampled_minutes, by.twitch.average, by.twitch.peak], [2, 7, 8, 12]);
+        assert.deepStrictEqual(by.twitch.minutes_watched, { value: 54, estimate: true, sampled_minutes: 7 });
+        assert.deepStrictEqual(by.twitch.chat, { lines: 3, people: 2, wrote_before: 1 });
+        assert.deepStrictEqual(by.twitch.not_given, [{ what: 'viewers_in_part', why: 'unavailable', minutes: 1 }], 'a part is named, as per session');
+        assert.deepStrictEqual([by.openvibe.average, by.openvibe.chat, by.openvibe.not_given], [4, null, [{ what: 'chat', why: 'counted_by_openvibe_chat' }]]);
+        assert.deepStrictEqual([by.kick.average, by.kick.peak, by.kick.minutes_watched, by.kick.not_given], [null, null, null, [{ what: 'viewers', why: 'no_credentials' }]], 'never guessed');
+        assert.deepStrictEqual(by.kick.chat, { lines: 1, people: 1, wrote_before: 0 });
+
+        // UTC: A runs Sunday 23:58 to Monday 00:01 (the week turns in it); B is all Sunday.
+        const cell = (a, wd, h) => a.week.hours[wd][h];
+        assert.strictEqual(au.week.weekdays[6], 'Sun');
+        assert.deepStrictEqual(cell(au, 6, 22), { average: 5, minutes: 2, streams: 1 });
+        assert.deepStrictEqual(cell(au, 6, 23), { average: 7, minutes: 4, streams: 2 }, '(14 + 4 + 5 + 5) / 4: all places together');
+        assert.deepStrictEqual(cell(au, 0, 0), { average: 16, minutes: 2, streams: 1 }, 'after midnight is Monday');
+        assert.strictEqual(au.week.hours.flat().filter(Boolean).length, 3);
+
+        // Berlin (UTC+1 in winter): A is all Monday; B crosses from Sunday into Monday there.
+        r = await get('?tz=Europe/Berlin');
+        au = r.body.audience;
+        assert.strictEqual(au.time_zone, 'Europe/Berlin');
+        assert.deepStrictEqual(cell(au, 6, 23), { average: 5, minutes: 2, streams: 1 });
+        assert.deepStrictEqual(cell(au, 0, 0), { average: 7, minutes: 4, streams: 2 });
+        assert.deepStrictEqual(cell(au, 0, 1), { average: 16, minutes: 2, streams: 1 });
+        assert.strictEqual(cell(au, 6, 22), null, 'an hour never counted is null, not 0');
+
+        // A quarter-hour offset (Kathmandu, +5:45) moves the hour boundary inside the quarter: still by the minute.
+        au = (await get('?tz=Asia/Kathmandu')).body.audience;
+        assert.deepStrictEqual([cell(au, 0, 4), cell(au, 0, 5)], [{ average: 5, minutes: 4, streams: 1 }, { average: 13, minutes: 4, streams: 1 }], 'B from 04:43, A from 05:43: each in one hour');
+
+        assert.deepStrictEqual(au.brought, { given: false, streams: 2, needed: 5, missing: 3 });
+        // The last 7 days leave B out.
+        assert.strictEqual((await get('?days=7')).body.audience.streams, 1);
+
+        for (const [q, code] of [['?tz=Mars/Base', 'validation.tz'], ['?tz=' + 'x'.repeat(65), 'validation.tz'], ['?days=31', 'validation.days'], ['?days=0', 'validation.days'], ['?days=2.5', 'validation.days']]) {
+            const bad = await get(q);
+            assert.deepStrictEqual([bad.status, bad.body.code], [400, code], q);
+        }
+        assert.strictEqual((await get('', userToken({ subjectId: OTHER }))).status, 404, 'only the streamer');
+
+        // Five streams: titles and categories compare, the best first; a stream without a category is its own group.
+        for (const k of [1, 2, 3]) await session(NOW - k * DAY, { twitch: [20, 22] }, { title: 'Art' });
+        au = (await get()).body.audience;
+        assert.strictEqual(au.brought.given, true);
+        assert.deepStrictEqual(au.brought.titles.map((x) => [x.title, x.streams, x.average]), [['Art', 3, 21], ['Chess night', 2, 9]]);
+        assert.deepStrictEqual(au.brought.categories.map((x) => [x.category, x.streams]), [[null, 3], ['Chess', 2]]);
+        assert.deepStrictEqual(au.brought.titles[0].minutes_watched, { value: 126, estimate: true, sampled_minutes: 6 });
+        assert.deepStrictEqual(au.sessions.map((s) => s.live_at), [A, NOW - DAY, NOW - 2 * DAY, NOW - 3 * DAY, B].map((x) => new Date(x).toISOString()), 'newest first');
+    } finally { await api.close(); }
+});
+
+t('off by default, and the checks alone', async () => {
+    const api = await bootApi();
+    try {
+        const { definition } = await stream(api.rt);
+        const r = await request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience`, { token: userToken() });
+        assert.deepStrictEqual([r.status, r.body.code], [404, 'openre.audience_off']);
+        assert.deepStrictEqual([zoneOf(undefined), zoneOf('utc'), zoneOf('Europe/Berlin'), zoneOf('Nowhere/Land'), zoneOf(['UTC'])], ['UTC', 'UTC', 'Europe/Berlin', null, null]);
+        assert.deepStrictEqual([daysOf(undefined), daysOf('7'), daysOf('-1'), daysOf('ten')], [30, 7, null, null]);
+    } finally { await api.close(); }
+});
+
+t('the title and category sent with one title everywhere name the session; its totals go out once, after its last minute', async () => {
+    const clock = manualClock(Date.UTC(2027, 0, 3, 20, 0, 5));
+    const env = { OPENRE_AUDIENCE: 'on', OPENRE_ACCOUNTS: 'on', OPENRE_CHANNEL_INFO: 'on' };
+    const api = await bootApi({ env, clock, fetchImpl: async () => new Response('{}', { status: 404 }) });
+    const { rt } = api;
+    // Two destinations on Twitch, one silent: the totals carry the part (viewers_in_part), as the session's answer does.
+    const audience = createAudience({ rt, viewersFor: async (d) => (d.channel_ref === 'other_one' ? { viewers: null, reason: 'unavailable' } : { viewers: 3, reason: null }), log: silent });
+    try {
+        const { definition, key } = await rt.store.definitions.create({ owner_subject: OWNER, title: 'My stream', mirror_to_live: false });
+        await rt.store.outputs.createDestination(definition.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_abc' });
+        await rt.store.outputs.createDestination(definition.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', stream_key: 'live_def', channel_ref: 'other_one' });
+        // Nothing is connected, so no platform changes; the streamer's words are kept for the audience all the same.
+        const put = await request(api.base, 'PUT', `/api/v1/streams/${definition.id}/channel-info`, { token: userToken(), body: { title: 'Chess night', category: 'chatting' } });
+        assert.strictEqual(put.status, 200, put.text);
+        assert.deepStrictEqual(await rt.db.one('SELECT title, category FROM audience_channel WHERE stream_id = $1', [definition.id]), { title: 'Chess night', category: 'Just Chatting' }, 'our map\'s name');
+
+        const w = await rt.store.workers.register({ kind: 'rtmp-ingest', endpoints: { flvPort: 19361, rtmpPlayPort: 19360 } });
+        await rt.store.workers.ready(w.id);
+        const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(w.id) });
+        await rt.store.sessions.transition(a.session.id, 'live');
+        await rt.store.outputs.ensureAutoOutputs();
+        const tick = async () => { await audience.tick(); await audience.idle(); };
+        const told = async () => (await outboxEnvelopes(rt.db)).filter((e) => e.event_type === 'openre.session.audience');
+        await tick();
+        clock.advance(MIN);
+        await tick();                                   // 20:00 written
+        assert.deepStrictEqual(await rt.db.one('SELECT title, category, told_at FROM audience_sessions WHERE session_id = $1', [a.session.id]), { title: 'Chess night', category: 'Just Chatting', told_at: null });
+        clock.advance(MIN);
+        await tick();                                   // 20:01 written
+        clock.advance(MIN / 2);                         // 20:02:35: it ends within the minute
+        await rt.store.sessions.transition(a.session.id, 'ending');
+        await rt.store.sessions.transition(a.session.id, 'ended');
+        await tick();
+        assert.deepStrictEqual(await told(), [], 'not before its last minute is written');
+        clock.advance(MIN / 2);                         // 20:03:05: 20:02 is written, then the totals go
+        await tick();
+        clock.advance(MIN);
+        await tick();
+        const sent = await told();
+        assert.strictEqual(sent.length, 1, 'once');
+        assert.ok(schema(sent[0].payload), JSON.stringify(schema.errors));
+        assert.deepStrictEqual(sent[0].subject, { type: 'ingest_session', id: a.session.id });
+        assert.deepStrictEqual([sent[0].payload.minutes, sent[0].payload.owner.id], [2, OWNER]);
+        assert.deepStrictEqual(sent[0].payload.places, [{ place: 'twitch', name: 'Twitch', average: 3, peak: 3, minutes_watched: { value: 6, estimate: true, sampled_minutes: 2 },
+            chat: { lines: 0, people: 0, wrote_before: 0 }, not_given: [{ what: 'viewers_in_part', why: 'unavailable', minutes: 2 }] }]);
+
+        // In the person's export, and gone with the deletion.
+        const files = Object.fromEntries((await exportFiles(rt.db, OWNER, { rowLimit: 100 })).map((f) => [f.name, f.content]));
+        assert.deepStrictEqual(files['audience_sessions.json'].map((x) => [x.session_id, x.title, x.category]), [[a.session.id, 'Chess night', 'Just Chatting']]);
+        assert.deepStrictEqual(files['audience_titles.json'].map((x) => [x.stream_id, x.title]), [[definition.id, 'Chess night']]);
+        const c = { erased: {}, retained: {}, add: (m, k, v) => { m[k] = (m[k] || 0) + Number(v || 0); } };
+        await rt.db.tx((tx) => eraseRows(tx, [OWNER], c));
+        assert.deepStrictEqual([c.erased.audience_sessions, c.erased.audience_titles], [1, 1]);
+        assert.strictEqual(Number(await rt.db.value('SELECT count(*) FROM audience_sessions')) + Number(await rt.db.value('SELECT count(*) FROM audience_channel')), 0);
+    } finally { await audience.idle(); await api.close(); }
+});
+
+t('the page: signed out, off, not theirs; the picture, a line per place, the week and how many streams are missing', async () => {
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock: manualClock(NOW) });
+    const off = await bootApi();
+    try {
+        const { definition, session } = await stream(api.rt);
+        const page = (q = '', subjectId = OWNER, base = api.base, id = definition.id) => request(base, 'GET', `/streams/${id}/audience${q}`, { cookie: subjectId ? `ov_token=${userToken({ subjectId })}` : undefined });
+        assert.strictEqual((await page('', null)).status, 401);
+        assert.strictEqual((await page('', OTHER)).status, 404);
+        const { definition: offDef } = await stream(off.rt);
+        assert.match((await page('', OWNER, off.base, offDef.id)).text, /not switched on here yet/);
+
+        let r = await page('?tz=UTC');
+        assert.strictEqual(r.status, 200);
+        assert.match(r.text, /Nothing was counted for this stream/);
+        assert.match(r.text, /No stream was counted in the last 30 days yet/);
+
+        const a = await session(A, { twitch: [10, null, 12, 12], openvibe: [4, 4, 4, 4], kick: [null] }, { title: 'Chess night', rows: { twitch: { lines: 3, people: 2, came_back: 1 } } });
+        const b = await session(B, { twitch: [5, 5, 5, 5] }, { rows: { twitch: { why: 'unavailable' } } });
+        assert.match((await page(`?tz=UTC&session=${b}`)).text, /Twitch: 5 watching on average, 5 at most, about 20 minutes watched\. For 1 minute only some of its places said how many watch, so it had more than that\./);
+        r = await page('?tz=Europe/Berlin');
+        assert.strictEqual(r.status, 200, r.text);
+        assert.strictEqual((r.text.match(/<div class="ore-au-band"><span class="ore-au-name">/g) || []).length, 3, 'a band per place');
+        assert.match(r.text, /<path d="M0,32L0,[0-9.]+L1,[0-9.]+L1,32ZM2,32/, 'the gap at the second minute draws nothing');
+        assert.match(r.text, /Twitch: 11 watching on average, 12 at most, about 34 minutes watched\. 3 chat lines from 2 people, 1 of them wrote before\./);
+        assert.match(r.text, /Kick does not say how many watch: we cannot ask it yet\./);
+        assert.match(r.text, /OpenVibe: 4 watching on average.*Its chat: OpenVibe\.Chat counts it\./);
+        assert.match(r.text, /from 00:58 to 01:02/, 'in the time zone asked for');
+        assert.match(r.text, /3 more to go\./);
+        assert.match(r.text, /<caption>The busiest hours<\/caption>/);
+        assert.ok(!r.text.includes('location.replace'), 'a time zone was asked for: no script asks again');
+        assert.ok((await page()).text.includes('location.replace'), 'without one the browser is asked once');
+        // Another stream of the 30 days by its link.
+        assert.match(r.text, new RegExp(`href="/streams/${definition.id}/audience\\?session=${a}&amp;tz=Europe%2FBerlin" aria-current="page"`));
+    } finally { await api.close(); await off.close(); }
+});
+
+t.run();

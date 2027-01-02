@@ -7,6 +7,7 @@
  *   /streams                  definitions + create
  *   /streams/:id              ingest URL, keys (rotate: the new key is shown once), settings,
  *                             destinations (add, edit, delete, test, start, stop), sessions
+ *   /streams/:id/audience     who came from where (OPENRE_AUDIENCE): a stream by place, the week, titles (ui/audience.js)
  *   /sessions                 recent sessions
  *   /sessions/:id             lifecycle, outputs with health and logs, recording, playback
  *
@@ -35,6 +36,9 @@ const { holdOf, MINUTES: HOLD_MINUTES } = require('../hold');
 const { createChatQueue } = require('../chat/queue');
 const { CHAT_PLATFORMS, readsFor, WRITES } = require('../chat');
 const { connectLine } = require('../chat/relay-out');
+const { sessionAudience } = require('../audience');
+const { streamAudience, zoneOf } = require('../audience-days');
+const { audiencePage } = require('./audience');
 
 const iso = (ms) => (ms ? new Date(ms).toISOString().replace('T', ' ').slice(0, 19) + ' UTC' : '—');
 const { REASONS: LIVE_REASONS } = require('../live-link');
@@ -238,6 +242,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
         destination: { title: 'Sign in to open this destination', about: 'Signing in lets you change this destination\'s server and key, test it and read its log, if the stream it belongs to is yours.' },
         sessions: { title: 'Sign in to see your sessions', about: 'Signing in shows each time you went live: when it started and ended, where it went and its recording.' },
         session: { title: 'Sign in to open this session', about: 'Signing in shows this session\'s outputs, recording and history, and lets you end it while it runs, if the stream is yours.' },
+        audience: { title: 'Sign in to see who came', about: 'Signing in shows where the viewers and chat of this stream came from, if the stream is yours.' },
         settings: { title: 'Sign in to see your settings', about: 'Signing in opens your stream settings, a link to your OpenVibe account settings and Sign out.' },
     };
 
@@ -582,7 +587,7 @@ ${liveNote(live)}${recordNote(definition)}
         const outFor = async (destId) => await outputs.find(o => o.destination_id === destId);
         page(req, res, {
             title: d.title, canonicalPath: `/streams/${d.id}`,
-            body: `${kit.pageHead({ title: d.title, icon: 'live', back: { href: '/streams', label: 'Streams' }, actions: [{ href: '#stream-settings', label: 'Settings', icon: 'gear' }] })}${pill(d.state)}
+            body: `${kit.pageHead({ title: d.title, icon: 'live', back: { href: '/streams', label: 'Streams' }, actions: [...(config.whoCame.enabled ? [{ href: `/streams/${d.id}/audience`, label: 'Who came from where', icon: 'chart' }] : []), { href: '#stream-settings', label: 'Settings', icon: 'gear' }] })}${pill(d.state)}
 <p class="muted mono">${esc(d.id)}${d.external_refs.length ? ` · linked to ${esc(d.external_refs.map(r => `${r.service}:${r.type}:${r.id}`).join(', '))}` : ''}</p>
 ${d.record_to ? recordNote(d) : liveStatus(d, req.query.live)}
 <div class="card"><h2 class="ovk-titled">${kit.icon('live', { cls: 'ovk-heading-icon' })}Ingest</h2>
@@ -866,6 +871,21 @@ ${config.outputs.shapes ? fitFields(x) + frameFields(x, around) : `<div class="o
             return cards.session(s, definition, outputs, destinations);
         }))).join('')}</div>`;
     }
+
+    // Who came from where (server/ui/audience.js): a stream of the last 30 days (?session=, else the newest) and the days.
+    router.get('/streams/:id/audience', async (req, res) => {
+        if (!needUser(req, res, GUEST.audience.about, { title: GUEST.audience.title, status: 401 })) return;
+        const d = await ownDefinition(req, res, req.params.id);
+        if (!d) return;
+        const head = { title: 'Who came from where', icon: 'chart', back: { href: `/streams/${d.id}`, label: d.title } };
+        if (!config.whoCame.enabled) return page(req, res, { title: head.title, body: kit.pageHead({ ...head, lede: 'This is not switched on here yet.' }) }, 404);
+        const tz = zoneOf(req.query.tz) || 'UTC';
+        const days = await streamAudience(rt.db, d, { days: 30, tz, now: rt.clock.now() });
+        const pick = days.sessions.find((x) => x.session_id === req.query.session) || days.sessions[0];
+        const s = pick ? await store.sessions.get(pick.session_id) : null;
+        const one = s ? await sessionAudience(rt.db, s, rt.clock.now()) : null;
+        return page(req, res, { title: `${head.title}: ${d.title}`, canonicalPath: `/streams/${d.id}/audience`, body: audiencePage({ d, one, days, tz, askedTz: req.query.tz }) });
+    });
 
     post('/streams/:id', async (req, res) => {
         const d = await ownDefinition(req, res, req.params.id);

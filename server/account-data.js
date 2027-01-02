@@ -11,8 +11,9 @@
  * no ingest key hash, no destination key, SRT passphrase or chat token, no chat place webhook or bot token, no sign-in
  * of a connected account or a live post place, no machine's seal key. Each says only that there is one (has_key, …).
  * Chat lines: only the person's own (as the streamer in their own chat, or as their connected account elsewhere);
- * other people's lines are never in it. Who came from where (server/audience.js): their sessions' counts a minute, and
- * how many "wrote before" hashes their streams keep, never the hashes (each is somebody else's).
+ * other people's lines are never in it. Who came from where (server/audience.js): their sessions' counts a minute, each
+ * counted session's title and category, the last ones sent with one title everywhere, and how many "wrote before"
+ * hashes their streams keep, never the hashes (each is somebody else's).
  *
  * The deletion, in this order:
  *   1. their streams are switched off and their ingest keys revoked, so nobody can go live on them again;
@@ -74,6 +75,8 @@ const COVERAGE = Object.freeze({
     telemetry_samples: { owner: ['subject'] },
     audience_minutes: { under: 'ingest_sessions' },
     audience_writers: { under: 'stream_definitions', owner: ['writer_key'] },
+    audience_sessions: { under: 'ingest_sessions' },
+    audience_channel: { under: 'stream_definitions' },
     leases: { none: 'which process holds the coordinator lease; never a person' },
     live_post_apps: { none: 'our own app at a Mastodon server, one a server, shared by everybody there' },
     account_data_events: { none: 'the ledger of export and deletion requests themselves (openvibe-sdk/account-data)' },
@@ -105,6 +108,8 @@ const FILES = [
     ['output_logs.json', 'SELECT * FROM output_logs WHERE destination_id = ANY($4) ORDER BY id DESC'],
     ['recordings.json', 'SELECT * FROM recordings WHERE session_id = ANY($3) ORDER BY created_at DESC'],
     ['audience.json', 'SELECT * FROM audience_minutes WHERE session_id = ANY($3) ORDER BY minute DESC, place'],
+    ['audience_sessions.json', 'SELECT * FROM audience_sessions WHERE session_id = ANY($3) ORDER BY session_id DESC'],
+    ['audience_titles.json', 'SELECT * FROM audience_channel WHERE stream_id = ANY($2) ORDER BY stream_id'],
     ['audience_wrote_before.json', `SELECT stream_id, count(*)::int AS people_kept, max(seen_at) AS newest FROM audience_writers
         WHERE stream_id = ANY($2) GROUP BY stream_id ORDER BY stream_id`],
     ['polls.json', 'SELECT * FROM polls WHERE stream_id = ANY($2) OR created_by = ANY($1) ORDER BY created_at DESC'],
@@ -206,6 +211,8 @@ async function eraseRows(t, subjects, { erased, retained, add }, { writerKey = n
     await gone('outputs', 'DELETE FROM outputs WHERE session_id = ANY($1) OR destination_id = ANY($2)', [sessions, dests]);
     await gone('recordings', 'DELETE FROM recordings WHERE session_id = ANY($1)', [sessions]);
     await gone('audience', 'DELETE FROM audience_minutes WHERE session_id = ANY($1)', [sessions]);
+    await gone('audience_sessions', 'DELETE FROM audience_sessions WHERE session_id = ANY($1) OR stream_id = ANY($2)', [sessions, streams]);
+    await gone('audience_titles', 'DELETE FROM audience_channel WHERE stream_id = ANY($1)', [streams]);
     await gone('audience_wrote_before', 'DELETE FROM audience_writers WHERE stream_id = ANY($1)', [streams]);
     // Their own "wrote before" in other streams: the keyed hash of each stream and connected account (platform:id), under
     // the current key and, while OPENRE_SECRETS_KEY_PREVIOUS is set, the previous one (rows written before a rotation).
