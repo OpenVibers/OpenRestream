@@ -21,10 +21,11 @@
  * (a line taken away there stays here). Badges are Rumble's own names ("admin", "premium", "whale-blue"). No line is
  * logged.
  *
- * A rant (a paid line) is a line of its own: its text starts with its amount in dollars ("Rant $5: …"; Rumble gives it
- * in US dollars only), it carries a badge { id: 'rant', version: <amount in cents> } a chat can show it apart by, and
- * its id is told apart from a plain line's. The same words by the same person at the same time in recent_messages are
- * that rant again, and are left out. The events have no field for an amount yet, so it travels in these two places.
+ * A rant (a paid line) is a line of its own: its amount is `paid` { kind: 'rant', amount_minor: cents, currency: 'USD' }
+ * (Rumble gives rants in US dollars only; none without an amount), its text is the person's words ("Rant" without any),
+ * it carries a badge { id: 'rant', version: <amount in cents> } older readers show it apart by, and its id is told apart
+ * from a plain line's. The same words by the same person at the same time in recent_messages are that rant again, and
+ * are left out.
  * The viewers are the sum of watching_now of the livestreams that are live (none live: 0, not live), sent to the
  * relay's status (on.viewers) after each answer.
  */
@@ -57,9 +58,6 @@ function centsOf(m) {
     return Number.isInteger(d) && d > 0 ? d : null;
 }
 
-/** "$5" or "$5.50". */
-const dollars = (c) => `$${c % 100 ? (c / 100).toFixed(2) : String(c / 100)}`;
-
 /** One of recent_messages (or of recent_rants, with its amount in cents or null) as the relay's line. */
 function lineOf(m, id, cents) {
     const name = str(m.username);
@@ -68,7 +66,8 @@ function lineOf(m, id, cents) {
     const rant = cents !== undefined;
     return {
         id,
-        text: rant ? `Rant${cents ? ` ${dollars(cents)}` : ''}${str(m.text) ? `: ${m.text}` : ''}` : m.text,
+        text: rant ? str(m.text) || 'Rant' : m.text,
+        ...(cents ? { paid: { kind: 'rant', amount_minor: cents, currency: 'USD' } } : {}),
         writer: { id: name.toLowerCase(), login: name.toLowerCase(), name, color: null, picture: null, owner: false,
             badges: rant ? [{ id: 'rant', version: cents ? String(cents) : null }, ...badges] : badges },
         emotes: [],

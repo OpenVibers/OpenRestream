@@ -17,7 +17,11 @@
  * the first continuation, and get_live_chat the lines after it. YouTube blocks this often: after 5 tries in a row that
  * found no chat the bridge stops (on.ended) until the next session, instead of asking forever.
  * Both carry pictures, badges (owner, moderator, member, verified) and deletions; the page also carries emotes.
+ * Super Chats and Super Stickers are `paid` (the API's amountMicros and currency; the page's shown amount only when it
+ * names exactly one currency), new members and milestones `member_months`, gifted memberships one line with
+ * `gift.count`; the line of each one who got a gifted membership is left out (server/chat/paid.js).
  */
+const { fromMicros, fromShown } = require('./paid');
 const DAY_MS = 86400000;
 const PACIFIC_MS = 8 * 3600000;
 const PAGE_MAX = 4 * 1024 * 1024; // a live page is about 1 MB
@@ -49,13 +53,33 @@ function fromApi(it) {
         const who = sn.userBannedDetails && sn.userBannedDetails.bannedUserDetails;
         return who && str(who.channelId) ? { deleted: { writer_id: who.channelId } } : null;
     }
-    const text = str(sn.displayMessage) || str(sn.textMessageDetails && sn.textMessageDetails.messageText);
+    // One who got a gifted membership: the gift is its own line (membershipGiftingEvent), never one a person.
+    if (sn.type === 'giftMembershipReceivedEvent') return null;
+    const sticker = sn.superStickerDetails;
+    const text = str(sn.displayMessage) || str(sn.textMessageDetails && sn.textMessageDetails.messageText)
+        || str(sticker && sticker.superStickerMetadata && sticker.superStickerMetadata.altText);
     if (!text) return null;
     const badges = [['owner', a.isChatOwner], ['moderator', a.isChatModerator], ['member', a.isChatSponsor], ['verified', a.isVerified]]
         .filter(([, on]) => on === true).map(([id]) => ({ id, version: null }));
-    return { line: { id: str(it.id), text, emotes: [], reply_to: null, born_at: Date.parse(sn.publishedAt) || null,
+    const marks = {};
+    const money = sn.type === 'superChatEvent' ? ['super_chat', sn.superChatDetails] : sn.type === 'superStickerEvent' ? ['super_sticker', sticker] : null;
+    const amount = money && money[1] && fromMicros(money[1].amountMicros, money[1].currency);
+    if (amount) marks.paid = { kind: money[0], ...amount, ...(Number.isInteger(money[1].tier) && money[1].tier >= 1 ? { tier: Math.min(money[1].tier, 5) } : {}) };
+    if (sn.type === 'newSponsorEvent' && !(sn.newSponsorDetails && sn.newSponsorDetails.isUpgrade === true)) marks.member_months = 1;
+    const month = sn.type === 'memberMilestoneChatEvent' && sn.memberMilestoneChatDetails && Number(sn.memberMilestoneChatDetails.memberMonth);
+    if (Number.isInteger(month) && month >= 1) marks.member_months = Math.min(month, 1200);
+    const gifts = sn.type === 'membershipGiftingEvent' && sn.membershipGiftingDetails && Number(sn.membershipGiftingDetails.giftMembershipsCount);
+    if (Number.isInteger(gifts) && gifts >= 1) marks.gift = { count: Math.min(gifts, 10000) };
+    return { line: { id: str(it.id), text, ...marks, emotes: [], reply_to: null, born_at: Date.parse(sn.publishedAt) || null,
         writer: { id: str(a.channelId), login: null, name: str(a.displayName), color: null, picture: https(a.profileImageUrl), badges, owner: a.isChatOwner === true } } };
 }
+
+// The page's lines: plain, Super Chat, Super Sticker, membership (new or milestone), gifted memberships bought. A gifted
+// membership someone got (liveChatSponsorshipsGiftRedemptionAnnouncementRenderer) is not one: the gift is its own line.
+const PAGE_ITEMS = ['liveChatTextMessageRenderer', 'liveChatPaidMessageRenderer', 'liveChatPaidStickerRenderer',
+    'liveChatMembershipItemRenderer', 'liveChatSponsorshipsGiftPurchaseAnnouncementRenderer'];
+/** A page text ({ simpleText } or { runs }) as a string. */
+const textOf = (t) => (t && typeof t === 'object' ? (str(t.simpleText) || (Array.isArray(t.runs) ? t.runs.map((x) => (x && str(x.text)) || '').join('') : '')).trim() : '');
 
 /** A get_live_chat action as the relay's line, a deletion, or null. */
 function fromPage(action) {
@@ -64,8 +88,12 @@ function fromPage(action) {
     if (gone && str(gone.targetItemId)) return { deleted: { ids: [gone.targetItemId] } };
     const byAuthor = action.markChatItemsByAuthorAsDeletedAction || action.removeChatItemByAuthorAction;
     if (byAuthor && str(byAuthor.externalChannelId)) return { deleted: { writer_id: byAuthor.externalChannelId } };
-    const r = action.addChatItemAction && action.addChatItemAction.item && action.addChatItemAction.item.liveChatTextMessageRenderer;
-    if (!r) return null;
+    const item = (action.addChatItemAction && action.addChatItemAction.item) || {};
+    const kind = PAGE_ITEMS.find((k) => item[k]);
+    if (!kind) return null;
+    // A gift purchase keeps its author and header one level down.
+    const r = kind === 'liveChatSponsorshipsGiftPurchaseAnnouncementRenderer'
+        ? { ...item[kind], ...((item[kind].header && item[kind].header.liveChatSponsorshipsHeaderRenderer) || {}) } : item[kind];
     let text = '';
     let at = 0;
     const emotes = [];
@@ -78,11 +106,30 @@ function fromPage(action) {
         text += part;
         at += [...part].length;
     }
+    const marks = {};
+    const shown = textOf(r.purchaseAmountText);
+    if (kind === 'liveChatPaidMessageRenderer' || kind === 'liveChatPaidStickerRenderer') {
+        const amount = fromShown(shown);
+        if (amount) marks.paid = { kind: kind === 'liveChatPaidMessageRenderer' ? 'super_chat' : 'super_sticker', ...amount };
+        const label = r.sticker && r.sticker.accessibility && r.sticker.accessibility.accessibilityData && r.sticker.accessibility.accessibilityData.label;
+        if (!text) text = str(label) || shown;
+    }
+    const header = [textOf(r.headerPrimaryText), textOf(r.headerSubtext), textOf(r.primaryText)].filter(Boolean).join(' ');
+    if (kind === 'liveChatMembershipItemRenderer') {
+        const months = /\b(\d{1,4}) months?\b/i.exec(textOf(r.headerPrimaryText) || textOf(r.headerSubtext));
+        if (months && Number(months[1]) >= 1 && Number(months[1]) <= 1200) marks.member_months = Number(months[1]);
+    }
+    if (kind === 'liveChatSponsorshipsGiftPurchaseAnnouncementRenderer') {
+        const count = /\b(\d{1,3}(?:,\d{3})*|\d+)\b/.exec(textOf(r.primaryText));
+        const n = count ? Number(count[1].replace(/,/g, '')) : 0;
+        if (n >= 1 && n <= 10000) marks.gift = { count: n };
+    }
+    if (!text) text = header;
     if (!text) return null;
     const badges = (Array.isArray(r.authorBadges) ? r.authorBadges : []).map((b) => b && b.liveChatAuthorBadgeRenderer).filter(Boolean)
         .map((b) => ({ id: b.customThumbnail ? 'member' : String((b.icon && b.icon.iconType) || '').toLowerCase(), version: null })).filter((b) => b.id);
     const photos = r.authorPhoto && Array.isArray(r.authorPhoto.thumbnails) ? r.authorPhoto.thumbnails : [];
-    return { line: { id: str(r.id), text, emotes, reply_to: null, born_at: Math.floor(Number(r.timestampUsec) / 1000) || null,
+    return { line: { id: str(r.id), text, ...marks, emotes, reply_to: null, born_at: Math.floor(Number(r.timestampUsec) / 1000) || null,
         writer: { id: str(r.authorExternalChannelId), login: null, name: str(r.authorName && r.authorName.simpleText) || 'YouTube user', color: null,
             picture: https(photos.length ? photos[photos.length - 1].url : null), badges, owner: badges.some((b) => b.id === 'owner') } } };
 }

@@ -66,7 +66,7 @@ every request to a server a person typed goes through `server/own-server.js`; Go
 Rumble: `rumble.js`, `chat.recent_messages` of the Live Stream API address the streamer pasted (`chat_url`, sealed like the key,
 `has_chat_url`, never in an event: the room is `live-stream-api`), polled every 5 s through openvibe-shared/egress, rumble.com only; lines
 have no id there, so each is a hash of its livestream, writer, time and text; `chat.recent_rants` (paid) are lines too, their text
-starting "Rant $5: " and a first badge `{ id: 'rant', version: '<cents>' }` (the events have no amount field yet), its plain copy in `recent_messages` is left out and kept as seen (so not
+the person's words ("Rant" without any), the amount in `paid` (USD) and a first badge `{ id: 'rant', version: '<cents>' }` for older readers, its plain copy in `recent_messages` is left out and kept as seen (so not
 sent once the rant expires), and `watching_now` of the live ones is the relay's viewer count (null when one does not say it); a `custom` destination on a rumble.com server (a trailing dot too) or named "Rumble" (saved before 0027)
 is asked on its page and the stream page to pick Rumble again; the form's "Remove the saved address" clears `chat_url`;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
@@ -79,7 +79,11 @@ from a publisher in `OPENRE_CHAT_ZAPSTREAM_PUBLISHERS` (zap.stream's key; never 
 TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
-`openre.chat.message|deleted|status`; `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
+`openre.chat.message|deleted|status`; paid lines, gifts and subs fill the message's `paid`, `gift` and `member_months`
+(`server/chat/paid.js`, as openvibe-contracts PR #665 maps them: Twitch bits and USERNOTICE, YouTube API and page, Kick
+gifted subs and subscriptions, Rumble rants; only what the platform reports, never a guessed currency; a gift is one line,
+never one for each who got it), and relay-out names `paid` in words where it writes ("gave 500 bits: …", "$5.00 rant: …");
+`OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);
 one chat everywhere (`server/chat/relay-out.js` + `writers.js`, `OPENRE_CHAT_RELAY_OUT`, off by default): a line Chat cleared
 goes to the stream's other platforms whose destination has `chat_write` on, never back where it was born (a line said on

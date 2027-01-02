@@ -8,7 +8,7 @@
  *   on.open(note?)             joined the room; the backoff starts again from the base (note: a plain-words warning
  *                              that stays on the status while connected, as Telegram's privacy mode)
  *   on.line(line)              { id, text, writer: { id, login, name, color, picture, badges, owner }, emotes,
- *                              reply_to, born_at }
+ *                              reply_to, born_at, paid?, gift?, member_months? } (the last three: server/chat/paid.js)
  *   on.deleted(what)           { ids } one or more lines, { writer_id, writer_login } one person, { all: true }
  *   on.closed(error)           the connection went away (error in plain words); the relay reconnects, Live's
  *                              backoff: base, ×1.5 a failure, at most the max
@@ -26,6 +26,7 @@
  */
 const catalogue = require('../catalogue');   // may this platform's chat be read: the one list says so
 const { TYPES } = require('../events');
+const { marksOf } = require('./paid');
 
 const TEXT_MAX = 500;
 const LIST_MAX = 100;
@@ -53,6 +54,8 @@ function cleanLine(l, at) {
             .filter((e) => e.id && Number.isInteger(e.start) && Number.isInteger(e.end)),
         reply_to: str(l.reply_to, 100),
         born_at: new Date(bornOk ? born : at).toISOString(),
+        // paid, gift and member_months only when the platform said them and they are whole; left out otherwise.
+        ...marksOf(l),
     };
 }
 
@@ -96,6 +99,8 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         b.window.n++;
         // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
         const echo = Boolean(out && out.isEcho(b.target, line));
+        // Chat clears the line by its id alone: relay-out keeps what was paid to name it where it writes the line.
+        if (out && !echo && line.paid) out.paid(`${b.target.platform}:${line.id}`, line.paid);
         emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
         // A vote in a running poll (server/polls.js) counts from every chat; our own copies never do.
         if (votes && !echo && holding()) votes.line(b.target, line);
