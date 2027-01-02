@@ -516,3 +516,44 @@ t('which recording plays: its id and day are in the session\'s media_info and an
         assert.deepStrictEqual(await info(ses.id), {}, 'no recording, no day: it is live');
     } finally { r.close(); }
 });
+
+t('live-made: with Live\'s confirmation the plan plays ours and Live\'s one after the other; without it, Live\'s is left out and the plan stays', async () => {
+    const s = await setup({ refs: [{ service: 'live', type: 'managed_stream', id: '12' }, { service: 'live', type: 'user', id: '45' }], plan: { ...PLAN, recordings: ['rec_best', 'live:vod:7'] } });
+    const vods = {
+        902: { visibility: 'public', status: 'ready', storage_provider: 'local' },
+        7: { app_id: 'live', user_id: 45, managed_stream_id: 12, visibility: 'public', status: 'ready', storage_provider: 'r2', created_at: '2026-12-24 19:00:00' },
+    };
+    const media = { configured: true, forApp() { return this; }, getVod: async (id) => vods[id], signedUrl: async (id) => ({ url: `https://media.test/${id}.mp4` }) };
+    const procs = [];
+    const spawnImpl = (cmd, args) => {
+        const p = Object.assign(new EventEmitter(), { args, stdout: new EventEmitter(), stderr: new EventEmitter() });
+        p.kill = () => p.emit('close', null);
+        procs.push(p);
+        return p;
+    };
+    const r = reruns(s, { media, spawnImpl, createPlayer: createRerunPlayer });
+    try {
+        // The live:user ref alone (a person could type it) is not Live's word: only ours plays.
+        await r.tick();
+        let ses = await open(s.rt, s.d.id);
+        assert.deepStrictEqual((await s.rt.store.alwaysOn.eligible(s.d.id, ['rec_best', 'live:vod:7'])).map((x) => x.id), ['rec_best']);
+        procs[0].emit('close', 0);
+        await waitFor(() => procs.length === 2, { what: 'the next' });
+        assert.ok(procs[1].args.includes('https://media.test/902.mp4'), 'round again to ours, never Live\'s');
+        await r.end(ses.id, 'rerun_off');
+
+        await s.rt.db.prepare('INSERT INTO definition_lineage (definition_id, resolution, checked_at) VALUES (?, ?, ?)').run(s.d.id, JSON.stringify({
+            status: 'resolved', channel: { id: '3', owner_subject: OWNER, legacy_ids: { live_user_id: 45 } },
+            checked: [{ input: 'slot_id', outcome: 'decided' }, { input: 'owner_subject', outcome: 'agrees' }],
+        }), s.clock.now());
+        await r.tick();
+        ses = await open(s.rt, s.d.id);
+        assert.ok(ses && ses.rerun, 'a rerun plays again');
+        const n = procs.length;
+        procs[n - 1].emit('close', 0);
+        await waitFor(async () => (await s.rt.store.sessions.get(ses.id)).media_info.recording_id === 'live:vod:7', { what: 'Live\'s one is told' });
+        assert.ok(procs[n].args.includes('https://media.test/7.mp4'));
+        assert.strictEqual((await s.rt.store.sessions.get(ses.id)).media_info.recorded_at, '2026-12-24T19:00:00.000Z', 'its day, as Media says it');
+        assert.deepStrictEqual((await s.rt.store.alwaysOn.get(s.d.id)).recordings, ['rec_best', 'live:vod:7'], 'the plan is as it was');
+    } finally { r.close(); }
+});

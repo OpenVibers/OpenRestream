@@ -18,37 +18,42 @@
  */
 const { createHoldRelay, cardArgs } = require('./hold-relay');
 const { recordedDay, notPlayable } = require('../server/always-on');
+const { startOf } = require('../server/live-recordings');
 
 const URL_TTL_S = 6 * 3600; // Media's longest; a URL is asked for again at each play
 const RECHECK_MS = 30 * 1000; // how often what plays is asked of Media again
 const KBPS = 2500;
 
 /**
- * The next recording to play of `recordings` (the plan's, in its order: { id, media_app, media_vod_id, live_at }), after
- * the one named `after` and round to the start, asked of Media each time: { recording, url }, or { why } when none may
- * play. Media that cannot be asked throws: nothing is played on a guess.
+ * The next recording to play of `recordings` (the plan's, in its order: { id, media_app, media_vod_id, live_at, owner? }),
+ * after the one named `after` and round to the start, asked of Media each time: { recording, url }, or { why } when none
+ * may play. One OpenVibe.Live made (owner set) must still be that owner's own, and gets its day from Media's answer.
+ * One Media cannot answer for is passed over (nothing plays on a guess) and the next is asked; when none played and Media
+ * failed for one, it throws: the session ends and its plan stays as it is.
  */
 async function pick({ media, recordings, after = null }) {
     const from = recordings.findIndex((r) => r.id === after) + 1;
     const why = [];
+    let failure = null;
     for (let i = 0; i < recordings.length; i++) {
         const r = recordings[(from + i) % recordings.length];
         const m = media.forApp(r.media_app);
         let vod = null;
-        try { vod = await m.getVod(r.media_vod_id); } catch (err) { if (err.status !== 404) throw err; }
-        const no = notPlayable(vod);
+        try { vod = await m.getVod(r.media_vod_id); } catch (err) { if (err.status !== 404) { failure ??= err; continue; } }
+        const no = notPlayable(vod, r.owner || null);
         if (no) { why.push(`${r.id}: ${no}`); continue; }
         let signed = null;
-        try { signed = await m.signedUrl(r.media_vod_id, URL_TTL_S); } catch (err) { if (err.status !== 404) throw err; } // deleted in between
+        try { signed = await m.signedUrl(r.media_vod_id, URL_TTL_S); } catch (err) { if (err.status !== 404) { failure ??= err; continue; } } // deleted in between
         if (!signed) { why.push(`${r.id}: Media no longer has it.`); continue; }
         if (!/^https?:\/\//.test(String(signed.url))) { why.push(`${r.id}: Media gave no address to play it from.`); continue; }
-        return { recording: r, url: signed.url };
+        return { recording: r.live_at == null ? { ...r, live_at: startOf(vod) } : r, url: signed.url, ...(why.length ? { passed: why } : {}) };
     }
+    if (failure) throw failure;
     return { why: why.length ? `None of the chosen recordings may play. ${why.join(' ')}` : 'Choose a recording to play.' };
 }
 
 /** The mark every rerun picture carries: "Recorded 20 December 2026", in the plan's time zone (letters and digits only). */
-const markOf = (recordedAt, timeZone) => `Recorded ${recordedDay(recordedAt, timeZone)}`.replace(/[^0-9A-Za-z ]/g, '');
+const markOf = (recordedAt, timeZone) => (recordedAt == null ? 'Rerun' : `Recorded ${recordedDay(recordedAt, timeZone)}`).replace(/[^0-9A-Za-z ]/g, '');
 
 /**
  * The player's arguments: the recording from Media's URL at its own pace. copy: its H.264 + AAC as they are, into FLV
@@ -140,6 +145,7 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
         now = p;
         cursor = p.recording.id;
         relay.play();
+        if (p.passed) log.log(`[rerun] ${sessionId}: passed over: ${p.passed.join(' ')}`);
         log.log(`[rerun] ${sessionId}: plays ${p.recording.id} (${p.copy ? 'copied' : 'encoded'})`);
         try { onPlay(p.recording); } catch (err) { log.error(`[rerun] ${sessionId}: onPlay: ${err.message}`); }
         watch(p);
@@ -156,7 +162,7 @@ function createRerunPlayer({ sessionId, rawUrl, recordings, timeZone = 'UTC', me
             try { vod = await media.forApp(p.recording.media_app).getVod(p.recording.media_vod_id); } catch (err) { if (err.status !== 404) failure = err; }
             if (now !== p || ended || live || taken) return; // a late answer: it ended, or the next one or the streamer took over
             if (failure) { end(`Media could not be asked: ${failure.message}`); return void relay.endCard(); }
-            const no = notPlayable(vod);
+            const no = notPlayable(vod, p.recording.owner || null);
             if (!no) return watch(p);
             log.log(`[rerun] ${sessionId}: ${p.recording.id} stops (${no})`);
             p.withdrawn = true;

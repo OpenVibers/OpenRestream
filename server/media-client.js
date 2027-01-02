@@ -10,6 +10,7 @@
  *   DELETE /api/v1/:app/vods/:id             → drop an empty shell / an ephemeral clips-only recording
  *   GET    /api/v1/:app/vods/:id             → what a rerun is checked against (public, ready; 404 once deleted)
  *   GET    /api/v1/:app/vods/:id/signed-url  → { url, expires_at }: the bytes a rerun plays (the app's own key only)
+ *   GET    /api/v1/live/vods?user_id&managed_stream_id → the recordings OpenVibe.Live made of a slot (public only)
  *
  * The rtmp_url is the owning worker's loopback play URL (rtmp://127.0.0.1:<port>/live/<session id>):
  * no ingest key ever leaves OpenRestream. Media records and finalises; OpenRestream only asks.
@@ -74,6 +75,9 @@ function createMediaClient({ config, fetchImpl = globalThis.fetch, appId = confi
         /** Always on (workers/rerun.js): what Media says of a recording now (visibility, status), and a short-lived URL of its bytes. */
         getVod: async (vodId) => await request('GET', `/vods/${encodeURIComponent(vodId)}`),
         signedUrl: async (vodId, ttlS) => await request('GET', `/vods/${encodeURIComponent(vodId)}/signed-url?ttl=${Math.round(ttlS)}`),
+        /** Always on (server/live-recordings.js): one Live user's public recordings of one slot, as Media lists them. */
+        listVods: async ({ user_id: user, managed_stream_id: slot, order = 'newest', limit = 100 }) => await request('GET',
+            `/vods?${new URLSearchParams({ user_id: String(user), managed_stream_id: String(slot), order, limit: String(limit) })}`, { timeoutMs: 5000 }),
         /**
          * Upload bytes as a Media object (canonical object API /api/v2/:app/objects, Live/Media:
          * docs/object-model.md): init → presigned PUT → complete. Used for live thumbnails under

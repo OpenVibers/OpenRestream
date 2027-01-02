@@ -30,8 +30,9 @@
  *   GET    /api/v1/streams/:id/audience         openre.stream.read     who came from where over ?days=1..30 (30) in
  *                                  ?tz= (checked; UTC): per place, weekday × hour, per title and category from 5
  *                                  streams on, else how many are missing (server/audience-days.js; OPENRE_AUDIENCE)
- *   GET    /api/v1/streams/:id/always-on        openre.stream.read     the rerun plan, the recordings it may choose,
- *                                  each place with whether it takes reruns and why, and what would play now
+ *   GET    /api/v1/streams/:id/always-on        openre.stream.read     the rerun plan, the recordings it may choose
+ *                                  (its own and those OpenVibe.Live made, newest first), each place with whether it takes
+ *                                  reruns and why, and what would play now
  *   PUT    /api/v1/streams/:id/always-on        openre.stream.write    { on, recordings, hours, time_zone } (both
  *                                  404 openre.always_on_off until OPENRE_ALWAYS_ON is on)
  *   GET    /api/v1/sessions                     openre.session.read    ?stream_id=&state=open|live|ended|failed
@@ -101,6 +102,7 @@ const { createDestinationViewers } = require('../destination-viewers');
 const { sessionAudience } = require('../audience');
 const { streamAudience, zoneOf, daysOf } = require('../audience-days');
 const alwaysOn = require('../always-on');
+const liveVods = require('../live-recordings');
 const { holdOf } = require('../hold');
 const { doorPlacesOn } = require('../rtmp-door');
 const { plan: routePlan, say } = require('../routing/plan');
@@ -436,15 +438,19 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
 
     // ── Always on: the stream's reruns while nobody is live (off unless OPENRE_ALWAYS_ON) ──
 
-    // The picker asks Media which recordings may be offered (never one kept only in Backblaze), kept a few minutes.
+    // The picker asks Media which recordings may be offered (never one kept only in Backblaze), kept a few minutes; and,
+    // for a stream on the owner's OpenVibe.Live channel, which recordings Live made of it (server/live-recordings.js).
+    let media = null;
     let offers = null;
-    const rerunOffers = () => (offers ??= require('../rerun-offers').createRerunOffers({
-        media: require('../media-client').createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) }), clock: rt.clock }));
+    let liveRecs = null;
+    const mediaClient = () => (media ??= require('../media-client').createMediaClient({ config, ...(fetchImpl ? { fetchImpl } : {}) }));
+    const rerunOffers = () => (offers ??= require('../rerun-offers').createRerunOffers({ media: mediaClient(), clock: rt.clock }));
+    const liveRecordings = () => (liveRecs ??= liveVods.createLiveRecordings({ media: mediaClient(), clock: rt.clock }));
 
     async function alwaysOnView(d) {
         const a = store.alwaysOn;
-        const [plan, recordings, destinations, open, busy] = await Promise.all([
-            a.get(d.id), a.recordings(d.id), store.outputs.destinations(d.id), store.sessions.openFor(d.id), a.openSessions(),
+        const [plan, recordings, destinations, open, busy, whose] = await Promise.all([
+            a.get(d.id), a.recordings(d.id), store.outputs.destinations(d.id), store.sessions.openFor(d.id), a.openSessions(), a.liveOwner(d.id),
         ]);
         const p = plan || alwaysOn.OFF;
         // What plays is the plan's own recordings looked up by id, not the picker's newest 100 (an old favourite stays).
@@ -452,19 +458,41 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
         const where = alwaysOn.places(d, destinations);
         // A rerun of this stream that plays now is not the streamer being live, and its own room is its to keep.
         const rerun = open.find((s) => s.rerun) || null;
-        const offered = await rerunOffers().of(recordings);
-        return {
-            stream_id: d.id,
-            always_on: { ...p, updated_at: iso(p.updated_at) },
-            recordings: recordings.map((r) => ({
-                id: r.id, recorded_at: iso(r.live_at), duration_seconds: r.ended_at ? Math.round((r.ended_at - r.live_at) / 1000) : null,
-                media: { app: r.media_app, vod_id: r.media_vod_id }, title: alwaysOn.label(d.title, r, p.time_zone),
+        const { owner } = whose;
+        const fromLive = owner ? await liveRecordings().list(owner) : { listed: false, why: whose.why };
+        // Live's recordings OpenRestream made itself are listed once, as ours.
+        const ours = new Set(recordings.map((r) => String(r.media_vod_id)));
+        const listed = fromLive.listed ? fromLive.recordings.filter((x) => !ours.has(String(x.entry.media_vod_id))) : [];
+        // A chosen one of Live's that is no longer listed (deleted, made private, taken down, not theirs): asked by itself, with why.
+        const shown = new Set(listed.map((x) => x.entry.id));
+        const withdrawn = chosen.filter((r) => r.kind === 'live' && !shown.has(r.id));
+        const offered = await rerunOffers().of([...recordings, ...withdrawn]);
+        const views = [
+            ...recordings.map((r) => ({
+                id: r.id, kind: 'openrestream', recorded_at: iso(r.live_at), day: alwaysOn.recordedDay(r.live_at, p.time_zone),
+                duration_seconds: r.ended_at ? Math.round((r.ended_at - r.live_at) / 1000) : null,
+                title: alwaysOn.label(d.title, r, p.time_zone), picture: offered.get(r.id).picture,
+                media: { app: r.media_app, vod_id: r.media_vod_id },
                 // offered: false with the reason (kept only in cold storage, private…); null: Media could not say now.
                 offered: offered.get(r.id).offered, why_not: offered.get(r.id).why, views: offered.get(r.id).views,
                 copied: alwaysOn.copies(r.shape, alwaysOn.rerunLimits(destinations)),
             })),
+            ...listed.map((x) => liveVods.viewOf(x, d.title, p.time_zone, owner)),
+        ].sort((x, y) => (y.recorded_at || '').localeCompare(x.recorded_at || ''));
+        // Each chosen one of Live's that may not play now says why (null: Media could not say); one older than the newest
+        // 100 that Media still answers for is fine. The day of each comes from Media's list, so "Up next" says it.
+        const fine = (id) => shown.has(id) || (offered.has(id) && offered.get(id).offered === true);
+        const notNow = p.recordings.filter((id) => liveVods.vodOf(id) && !fine(id)).map((id) => (offered.has(id)
+            ? { id, offered: offered.get(id).offered, why_not: offered.get(id).why } : { id, offered: false, why_not: whose.why }));
+        const days = new Map(listed.map((x) => [x.entry.id, x.entry.live_at]));
+        const next = chosen.filter((r) => r.kind !== 'live' || fine(r.id)).map((r) => (r.kind === 'live' ? { ...r, live_at: days.get(r.id) ?? null } : r));
+        return {
+            stream_id: d.id,
+            always_on: { ...p, updated_at: iso(p.updated_at) },
+            recordings: views,
+            live_recordings: { listed: Boolean(fromLive.listed), why: fromLive.listed ? null : fromLive.why, not_playing: notNow },
             places: where,
-            now: alwaysOn.decide({ plan: p, definition: d, recordings: chosen, places: where, open: open.filter((s) => !s.rerun), busy: busy - (rerun ? 1 : 0), room: config.alwaysOn.room, now: rt.clock.now() }),
+            now: alwaysOn.decide({ plan: p, definition: d, recordings: next, places: where, open: open.filter((s) => !s.rerun), busy: busy - (rerun ? 1 : 0), room: config.alwaysOn.room, now: rt.clock.now() }),
             playing: rerun ? { session_id: rerun.id, state: rerun.state, rerun: true } : null,
         };
     }
@@ -495,7 +523,16 @@ function createV1Router({ rt, auth, liveLink = null, fetchImpl }) {
         // Checked against the recordings asked for, looked up by id, so one older than the picker's newest 100 still saves.
         const body = req.body || {};
         const asked = Array.isArray(body.recordings) && body.recordings.length <= alwaysOn.MAX_RECORDINGS ? body.recordings : [];
-        const own = (await store.alwaysOn.eligible(d.id, asked)).map((r) => r.id);
+        const own = (await store.alwaysOn.eligible(d.id, asked)).filter((r) => r.kind !== 'live').map((r) => r.id);
+        // A recording OpenVibe.Live made: one already in the plan stays (it is asked of Media before each play); a new one
+        // is asked of Media now, and must be the owner's own, finished and public. Media down: nothing new from Live saves.
+        const saved = new Set(((await store.alwaysOn.get(d.id)) || alwaysOn.OFF).recordings);
+        const fresh = [...new Set(asked.filter((id) => typeof id === 'string' && liveVods.vodOf(id) && !saved.has(id)))];
+        if (fresh.length) {
+            const c = await liveRecordings().check(fresh, (await store.alwaysOn.liveOwner(d.id)).owner || null);
+            if (!c.ok) return fail(req, res, c.status, c.status === 503 ? 'openre.media_unreachable' : 'openre.invalid_field', c.detail);
+        }
+        own.push(...asked.filter((id) => typeof id === 'string' && liveVods.vodOf(id)));
         await store.alwaysOn.put(d.id, alwaysOn.checkPlan(body, own));
         res.json(await alwaysOnView(d));
     }));

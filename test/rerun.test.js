@@ -352,7 +352,7 @@ const VIDEO_HEAD = flvTag(9, 0, Buffer.from([0x17, 0, 0, 0, 0, 1, 2, 3]));
 const KEYFRAME = flvTag(9, 0, Buffer.from([0x17, 1, 0, 0, 0, 9, 9, 9]));
 const closeServer = (s) => { s.closeAllConnections?.(); s.close(); };
 
-t('late-error: Media failing for the next recording after the live picture took over ends nothing; before it, the session ends once', async () => {
+t('late-error: Media failing for the next recording after the live picture took over ends nothing; before it, that one is passed over', async () => {
     for (const takeover of [true, false]) {
         const { client } = fakeMedia({ 1: READY, 2: READY });
         const held = holdVods(client, (id) => id === '2');
@@ -377,12 +377,14 @@ t('late-error: Media failing for the next recording after the live picture took 
                 await settle();
                 assert.deepStrictEqual(ended, [], 'the live picture plays: a late error for B ends nothing');
                 assert.strictEqual(player.relay.state(), 'source');
+                assert.strictEqual(spawned.length, 1, 'nothing else played');
             } else {
-                await waitFor(() => ended.length, { what: 'the end' });
+                // Before it: B is passed over (Media could not say), and A, which Media answers for again, plays.
+                await waitFor(() => spawned.length === 2, { what: 'A again' });
                 await settle();
-                assert.deepStrictEqual(ended, ['Media could not be asked: Media 500'], 'ended once');
+                assert.deepStrictEqual(ended, [], 'what is known to be fine plays on');
+                assert.strictEqual(player.playing(), 'rec_a');
             }
-            assert.strictEqual(spawned.length, 1, 'nothing else played');
         } finally { player.stop(); closeServer(source); }
     }
 });
@@ -663,5 +665,65 @@ t('on-play that throws does not stop the recording', async () => {
     try {
         assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
         assert.strictEqual(spawned[0].killed, false, 'it plays');
+    } finally { player.stop(); }
+});
+
+// A recording OpenVibe.Live made of the stream (server/live-recordings.js): Live user 45 on slot 12, confirmed by Live.
+const OWNED = { user_id: '45', slot: '12' };
+const LIVE_VOD = { ...READY, app_id: 'live', user_id: 45, managed_stream_id: 12, created_at: '2026-12-24 19:00:00' };
+
+t('live-made: somebody else\'s is refused, a withdrawn one is passed over with its reason, Media down for one plays what is fine', async () => {
+    const { entryOf } = require('../server/live-recordings');
+    const lines = [];
+    const log = { log: (l) => lines.push(l), error: () => {}, warn: () => {} };
+    const list = [entryOf('8', OWNED), entryOf('9', OWNED), entryOf('7', OWNED)];
+    const { client, asked } = fakeMedia({ 7: LIVE_VOD, 8: { ...LIVE_VOD, user_id: 99 }, 9: { ...LIVE_VOD, visibility: 'private' } });
+    const p = await pick({ media: client, recordings: list });
+    assert.strictEqual(p.recording.id, 'live:vod:7');
+    assert.strictEqual(p.recording.live_at, Date.parse('2026-12-24T19:00:00Z'), 'its day is Media\'s');
+    assert.deepStrictEqual(p.passed, ['live:vod:8: It is not a recording of this stream by you.', 'live:vod:9: It is not public.']);
+    assert.ok(!asked.includes('sign 8 21600') && !asked.includes('sign 9 21600'), 'neither is ever signed');
+    assert.ok(asked.every((a) => !a.startsWith('app ') || a === 'app live'), 'asked in Live\'s app');
+    // Media down for the Live one: ours, which Media answers for, plays; Media down for all: nothing plays, it throws.
+    const mixed = await pick({ media: fakeMedia({ 7: 500, 1: READY }).client, recordings: [entryOf('7', OWNED), rec('rec_a', '1', '2026-12-20')] });
+    assert.strictEqual(mixed.recording.id, 'rec_a');
+    await assert.rejects(pick({ media: fakeMedia({ 7: 500 }).client, recordings: [entryOf('7', OWNED)] }), /Media 500/);
+
+    // While it plays: given to somebody else at Media since, it stops at the next check and the reason is said.
+    const vods = { 7: LIVE_VOD };
+    const { spawned, spawnImpl } = fakeSpawn();
+    const ended = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_LIVE_TAKEN', rawUrl: 'http://127.0.0.1:9/raw', media: fakeMedia(vods).client, spawnImpl, recheckMs: 10, config: load({}), log,
+        recordings: [entryOf('7', OWNED)], onEnd: (why) => ended.push(why),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'live:vod:7' });
+        vods[7] = { ...LIVE_VOD, user_id: 99 };
+        await waitFor(() => ended.length, { what: 'the end' });
+        assert.ok(spawned[0].killed, 'it stopped');
+        assert.ok(lines.some((l) => l.includes('live:vod:7 stops (It is not a recording of this stream by you.)')));
+        assert.match(ended[0], /live:vod:7: It is not a recording of this stream by you\./);
+    } finally { player.stop(); }
+});
+
+t('live-made: ours and Live\'s play one after the other, each with its own day', async () => {
+    const { entryOf } = require('../server/live-recordings');
+    const { client } = fakeMedia({ 1: READY, 7: LIVE_VOD });
+    const { spawned, spawnImpl } = fakeSpawn();
+    const played = [];
+    const player = createRerunPlayer({
+        sessionId: 'ses_BOTH', rawUrl: 'http://127.0.0.1:9/raw', media: client, spawnImpl, config: load({}), log: silent,
+        recordings: [rec('rec_a', '1', '2026-12-20'), entryOf('7', OWNED)], onPlay: (r) => played.push([r.id, new Date(r.live_at).toISOString()]),
+    });
+    try {
+        assert.deepStrictEqual(await player.start(), { playing: 'rec_a' });
+        spawned[0].emit('close', 0);
+        await waitFor(() => player.playing() === 'live:vod:7', { what: 'Live\'s one next' });
+        assert.ok(spawned[1].args.includes('http://127.0.0.1:1/v/7'));
+        assert.ok(spawned[1].args.join(' ').includes("drawtext=text='Recorded 24 December 2026'"), 'encoded (its shape is not known here), with its day');
+        spawned[1].emit('close', 0);
+        await waitFor(() => spawned.length === 3, { what: 'round again' });
+        assert.deepStrictEqual(played, [['rec_a', '2026-12-20T19:00:00.000Z'], ['live:vod:7', '2026-12-24T19:00:00.000Z'], ['rec_a', '2026-12-20T19:00:00.000Z']]);
     } finally { player.stop(); }
 });

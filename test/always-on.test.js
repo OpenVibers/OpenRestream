@@ -202,4 +202,108 @@ t('selection-beyond-first-page: a chosen recording stays chosen however many new
     } finally { await api.close(); }
 });
 
+// OpenVibe.Live's lineage answer as the coordinator keeps it (server/lineage.js): slot 12 and the owner's subject name
+// Live user 45, whose Network subject is the stream's owner.
+const LINEAGE = { status: 'resolved', channel: { id: '3', slug: 'alex', owner_subject: OWNER, legacy_ids: { live_user_id: 45 } },
+    resolved_by: 'slot_id', checked: [{ input: 'slot_id', outcome: 'decided' }, { input: 'owner_subject', outcome: 'agrees' }] };
+const lineage = (api, id, answer = LINEAGE, at = MONDAY_NIGHT) => api.rt.db.prepare('INSERT INTO definition_lineage (definition_id, resolution, checked_at) VALUES (?, ?, ?)')
+    .run(id, JSON.stringify(answer), at);
+
+t('live-made: OpenVibe.Live\'s recordings of the stream are listed beside ours and may be chosen; never somebody else\'s', async () => {
+    const clock = manualClock(MONDAY_NIGHT);
+    const theirs = { app_id: 'live', user_id: 45, managed_stream_id: 12, visibility: 'public', status: 'ready', is_recording: false, storage_provider: 'local', view_count: 7 };
+    const vods = {
+        901: { ...theirs, id: 901, title: 'Made here', created_at: '2026-12-12 19:00:00' }, // OpenRestream's own, in Live's app too
+        950: { ...theirs, id: 950, title: 'Boss fight', created_at: '2026-12-24 19:00:00', duration_seconds: 5400.4, thumbnail_url: 'https://media.test/t/950.jpg' },
+        951: { ...theirs, id: 951, title: 'Speedrun', created_at: '2026-12-02T19:00:00Z', duration_seconds: 600, storage_provider: 'b2' },
+        960: { ...theirs, id: 960, user_id: 99, title: 'Somebody else on slot 12' },
+        961: { ...theirs, id: 961, managed_stream_id: 13, title: 'Another slot' },
+    };
+    let mediaDown = false;
+    const lists = [];
+    const json = (status, body) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+    const fetchImpl = async (url) => {
+        const u = new URL(String(url));
+        if (u.pathname === '/oauth/token') return json(200, { access_token: 'tok', token_type: 'Bearer', expires_in: 3600 });
+        if (mediaDown) throw new Error('connect ECONNREFUSED');
+        // A Media that lists more than it was asked for: OpenRestream checks each answer itself.
+        if (u.pathname === '/api/v1/live/vods') { lists.push(u.search); return json(200, { vods: Object.values(vods) }); }
+        const m = /^\/api\/v1\/live\/vods\/(\d+)$/.exec(u.pathname);
+        return m && vods[m[1]] ? json(200, vods[m[1]]) : json(404, { error: 'VOD not found' });
+    };
+    const api = await bootApi({ clock, fetchImpl, env: { OPENRE_ALWAYS_ON: 'on', OV_OAUTH_CLIENT_SECRET: 'fixture-client-secret', MEDIA_URL: 'http://media.test' } });
+    try {
+        const refs = [{ service: 'live', type: 'managed_stream', id: '12' }, { service: 'live', type: 'user', id: '45' }];
+        const { definition: d } = await api.rt.store.definitions.create({ owner_subject: OWNER, title: 'Evening build', mirror_to_live: true, external_refs: refs });
+        await session(api, d.id, { liveAt: Date.parse('2026-12-12T19:00:00Z'), recording: { id: 'rec_mine', vod: '901' } });
+        const url = `/api/v1/streams/${d.id}/always-on`;
+        const put = (body, token = owner) => request(api.base, 'PUT', url, { token, body });
+
+        // A stream whose Live ref nobody confirmed (typed on it, say) offers none of Live's recordings.
+        const before = (await request(api.base, 'GET', url, { token: owner })).body;
+        assert.deepStrictEqual(before.recordings.map((r) => r.id), ['rec_mine']);
+        assert.strictEqual(before.live_recordings.listed, false);
+        assert.match(before.live_recordings.why, /has not confirmed that this stream's slot is yours/);
+        assert.strictEqual(lists.length, 0, 'Media is not even asked');
+        assert.strictEqual((await put({ on: true, recordings: ['live:vod:950'] })).status, 400, 'nor may one be chosen');
+
+        await lineage(api, d.id);
+        const view = (await request(api.base, 'GET', url, { token: owner })).body;
+        assert.deepStrictEqual(lists, ['?user_id=45&managed_stream_id=12&order=newest&limit=100'], 'by the Live user and slot Live confirmed');
+        assert.deepStrictEqual(view.recordings.map((r) => [r.id, r.kind]), [['live:vod:950', 'live'], ['rec_mine', 'openrestream'], ['live:vod:951', 'live']],
+            'both kinds, newest first; ours once; somebody else\'s and another slot\'s never');
+        const boss = view.recordings[0];
+        assert.deepStrictEqual([boss.recorded_at, boss.day, boss.duration_seconds, boss.title, boss.picture, boss.offered, boss.media],
+            ['2026-12-24T19:00:00.000Z', '24 December 2026', 5400, 'Rerun · recorded 24 December 2026 · Boss fight', 'https://media.test/t/950.jpg', true, { app: 'live', vod_id: '950' }]);
+        assert.deepStrictEqual([view.recordings[2].offered, view.recordings[2].why_not], [false, 'It is kept only in cold storage (Backblaze), which reruns never read.']);
+
+        for (const [id, words] of [['live:vod:960', /not a recording of this stream by you/], ['live:vod:961', /not a recording of this stream by you/], ['live:vod:404', /Media no longer has it/]]) {
+            const r = await put({ on: true, recordings: [id] });
+            assert.strictEqual(r.status, 400, id);
+            assert.match(r.body.detail, words);
+        }
+        assert.strictEqual((await put({ on: true, recordings: ['live:vod:950'] }, other)).status, 404, 'somebody else\'s stream is not there');
+        const saved = await put({ on: true, recordings: ['live:vod:950', 'rec_mine'] });
+        assert.strictEqual(saved.status, 200, JSON.stringify(saved.body));
+        assert.deepStrictEqual(saved.body.always_on.recordings, ['live:vod:950', 'rec_mine'], 'PUT takes ids of both kinds');
+        assert.strictEqual(saved.body.now.next.title, 'Rerun · recorded 24 December 2026 · Evening build');
+
+        // Made private at Media since: it is no longer listed, stays in the plan, and the answer says why it does not play.
+        vods[950] = { ...vods[950], visibility: 'private' };
+        clock.advance(10 * 60 * 1000);
+        const withdrawn = (await request(api.base, 'GET', url, { token: owner })).body;
+        assert.deepStrictEqual(withdrawn.always_on.recordings, ['live:vod:950', 'rec_mine']);
+        assert.deepStrictEqual(withdrawn.live_recordings.not_playing, [{ id: 'live:vod:950', offered: false, why_not: 'It is not public.' }]);
+        assert.strictEqual(withdrawn.now.next.recording_id, 'rec_mine', 'what is fine plays');
+
+        // Media down: the plan saves as it was (a Live one already in it stays), nothing new from Live is added.
+        mediaDown = true;
+        clock.advance(10 * 60 * 1000);
+        const again = await put({ on: true, recordings: ['live:vod:950', 'rec_mine'] });
+        assert.strictEqual(again.status, 200);
+        assert.strictEqual(again.body.live_recordings.listed, false);
+        assert.deepStrictEqual(again.body.live_recordings.not_playing.map((x) => [x.id, x.offered]), [['live:vod:950', null]], 'not known, not "not offered"');
+        const added = await put({ on: true, recordings: ['live:vod:950', 'rec_mine', 'live:vod:951'] });
+        assert.strictEqual(added.status, 503);
+        assert.strictEqual(added.body.code, 'openre.media_unreachable');
+        assert.deepStrictEqual((await api.rt.store.alwaysOn.get(d.id)).recordings, ['live:vod:950', 'rec_mine'], 'the plan is as it was');
+    } finally { await api.close(); }
+});
+
+t('live-owner: only Live\'s fresh answer that the slot and the owner are one person counts', () => {
+    const { ownerOf } = require('../server/live-recordings');
+    const d = { owner_subject: OWNER, external_refs: [{ service: 'live', type: 'managed_stream', id: '12' }] };
+    const row = (answer, at = MONDAY_NIGHT) => ({ resolution: JSON.stringify(answer), checked_at: at });
+    assert.deepStrictEqual(ownerOf(d, row(LINEAGE), MONDAY_NIGHT), { owner: { user_id: '45', slot: '12' } });
+    for (const [what, def, lin] of [
+        ['no Live slot', { ...d, external_refs: [] }, row(LINEAGE)],
+        ['two slots', { ...d, external_refs: [...d.external_refs, { service: 'live', type: 'managed_stream', id: '13' }] }, row(LINEAGE)],
+        ['no answer', d, null],
+        ['an answer older than an hour', d, row(LINEAGE, MONDAY_NIGHT - 61 * 60 * 1000)],
+        ['the slot is somebody else\'s', d, row({ status: 'unresolved', reason: 'conflict', checked: [{ input: 'slot_id', outcome: 'decided' }, { input: 'owner_subject', outcome: 'conflict' }] })],
+        ['Live\'s account is linked to another person', d, row({ ...LINEAGE, channel: { ...LINEAGE.channel, owner_subject: OTHER } })],
+        ['the slot was not found', d, row({ ...LINEAGE, checked: [{ input: 'slot_id', outcome: 'not_found' }, { input: 'owner_subject', outcome: 'decided' }] })],
+    ]) assert.ok(ownerOf(def, lin, MONDAY_NIGHT).why && !ownerOf(def, lin, MONDAY_NIGHT).owner, what);
+});
+
 t.run();
