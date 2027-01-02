@@ -15,6 +15,7 @@ const KINDS = [
     ['rtsp', 'A camera (RTSP)', 'rtsp://user:password@camera.example.com/stream'],
     ['srt', 'SRT', 'srt://server.example.com:9000?streamid=…&passphrase=…'],
     ['rtmp', 'RTMP', 'rtmp://server.example.com/live/key'],
+    ['hls', 'HLS', 'https://server.example.com/live/index.m3u8'],
     ['http_flv', 'HTTP-FLV', 'https://server.example.com/live/stream.flv'],
 ];
 const kindName = (k) => (KINDS.find(([id]) => id === k) || [k, k])[1];

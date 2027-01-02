@@ -179,7 +179,7 @@ t('the API: a login and a query are sealed, never answered; private, internal an
             assert.match(r.body.detail, /not on the public internet|server itself/, url); // ::1 is also this server's own
         }
         for (const [body, why] of [[{ kind: 'http_flv', url: 'file:///etc/passwd' }, /starts with http/], [{ kind: 'http_flv', url: 'rtmp://cam.example.com/live' }, /starts with http/],
-            [{ kind: 'hls', url: 'https://cam.example.com/x.m3u8' }, /kind is one of http_flv, rtsp, srt, rtmp/], [{ kind: 'http_flv', url: 'http://nowhere.example.com/x.flv' }, /could not be found/],
+            [{ kind: 'dash', url: 'https://cam.example.com/x.mpd' }, /kind is one of http_flv, hls, rtsp, srt, rtmp/], [{ kind: 'http_flv', url: 'http://nowhere.example.com/x.flv' }, /could not be found/],
             [{ kind: 'http_flv', url: 'https://cam.example.com/x.flv', auto: 'always' }, /auto is manual or when_nobody_is_live/]]) {
             const r = await request(api.base, 'POST', base, { token, body });
             assert.strictEqual(r.status, 400, JSON.stringify(body));
@@ -398,7 +398,7 @@ t('never this server itself: its own addresses by numbers, by a name, and by a n
     try {
         const mine = Object.values(os.networkInterfaces()).flat().map((a) => a.address.split('%')[0]);
         assert.ok(mine.includes('127.0.0.1'));
-        for (const [kind, scheme, x] of [['http_flv', 'http', '/x'], ['rtsp', 'rtsp', '/x'], ['srt', 'srt', ''], ['rtmp', 'rtmp', '/live/x']]) {
+        for (const [kind, scheme, x] of [['http_flv', 'http', '/x'], ['hls', 'https', '/x.m3u8'], ['rtsp', 'rtsp', '/x'], ['srt', 'srt', ''], ['rtmp', 'rtmp', '/live/x']]) {
             for (const ip of [...mine, OWN_PUBLIC, `::ffff:${OWN_PUBLIC}`]) await refused(kind, `${scheme}://${net.isIPv6(ip) ? `[${ip}]` : ip}:${port}${x}`);
             s.rt.config.sources.egress.lookup = resolver({ 'me.example.com': OWN_PUBLIC, 'lo.example.com': '127.0.0.1' });
             await refused(kind, `${scheme}://me.example.com:9000${x}`);
