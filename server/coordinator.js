@@ -18,6 +18,8 @@
  *   7. recordings    live sessions get a recording request; requests advance (Media calls)
  *   8. live post     with OPENRE_LIVE_POST a stream that went live is posted once to the owner's Mastodon, Bluesky and
  *                    Nostr they switched on, and edited or taken away when it ends (server/live-post, not waited for)
+ *   9. audience      with OPENRE_AUDIENCE each live session's places and chat lines are written once a minute
+ *                    (server/audience.js, not waited for)
  * The event relay (outbox → OpenVibe.Events) runs in this process too, and so does the chat relay (server/chat/relay.js,
  * OPENRE_CHAT_RELAY): it reads the chats of the live sessions' destinations while this coordinator holds the lease, and
  * lets them all go when it loses the lease or stops, so only one process ever reads a chat.
@@ -26,6 +28,8 @@ const { KINDS } = require('./store/workers');
 const { assertNotDrill } = require('./config');
 const { createKeyFiller } = require('./accounts/stream-keys');
 const { createLivePoster } = require('./live-post');
+const { createAudience } = require('./audience');
+const { createDestinationViewers } = require('./destination-viewers');
 
 // With the relay out off, whatever the API queued anyway is passed on to nothing (and an app is told no chat took it).
 const NO_OUT = { offer: () => 0, deleted: () => {}, say: async () => [] };
@@ -41,8 +45,12 @@ function chatStatus(chat) {
 
 function createCoordinator({ rt, media, lineage = null, chat = null, log = console, holder = `coordinator:${process.pid}`,
     keys = rt.config.accounts.enabled && rt.config.accounts.keys ? createKeyFiller({ store: rt.store, config: rt.config, fetchImpl: rt.fetchImpl, clock: rt.clock, log }) : null,
-    livePost = rt.config.livePost.enabled ? createLivePoster({ rt, log }) : null }) {
+    livePost = rt.config.livePost.enabled ? createLivePoster({ rt, log }) : null,
+    // Without OPENRE_SECRETS_KEY nobody could be told apart from before: nothing is counted, rather than a wrong 0.
+    audience = rt.config.whoCame.enabled && rt.config.secretsKey ? createAudience({ rt, viewersFor: createDestinationViewers({ fetchImpl: rt.fetchImpl || null }).viewersFor,
+        relayViewers: () => (chat ? chat.status() : []), log }) : null }) {
     const { db, store, config, clock } = rt;
+    if (chat && audience && chat.count) chat.count(audience);
     assertNotDrill(config, 'The session coordinator');
     const now = () => clock.now();
     const lease = {
@@ -148,6 +156,8 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
                 }
                 // One post when you go live: started, never waited for.
                 if (livePost) await livePost.sync();
+                // Who came from where: the minute that ended is written, started, never waited for.
+                if (audience) audience.tick();
                 if (media) out.recordingSteps = await store.recordings.process(media);
                 if (lineage) out.lineage = await lineage.refresh();
                 stats.ticks++;
@@ -181,11 +191,13 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
             if (chat && chat.votes) await chat.votes.flush();
             if (keys) await keys.flush();
             if (livePost) await livePost.flush();
+            if (audience) await audience.idle();
             await rt.events.stop();
             await lease.release.run(holder);
         },
         keys,
         livePost,
+        audience,
         stats: () => ({ ...stats, lineage: lineage ? lineage.stats() : null, chat: chat ? chat.status() : null }),
     };
 }

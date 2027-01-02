@@ -24,6 +24,7 @@ The ingest/restream control plane and runtime extracted from OpenVibe.Live. Live
 - transport workers and their generations (who owns which session; new sessions reach the newest ready generation; old ones drain)
 - restream destinations (URL + key sealed with AES-256-GCM, never returned in full), outputs with health, progress and bounded logs, a circuit breaker per destination
 - recording *requests* to OpenVibe.Media, and the migration map from Live ids
+- who came from where (`server/audience.js`, `OPENRE_AUDIENCE`, off by default): each live session's places counted once a minute (OpenVibe's viewers as Live counts them, each platform's viewers, chat lines, people, how many wrote before in the last 30 days, paid lines), answered at `GET /api/v1/sessions/:id/audience` (`openre.stream.read`, the streamer's own); a number a place does not give is null and named in `not_given`, minutes watched says it is an estimate. Counts only: no name, no text; "wrote before" keeps an HMAC of stream + platform + writer id, deleted 30 days after the last line. Both are in the person's export and deletion
 - the lifecycle events `openre.session.started|ended|failed`, `openre.output.healthy|failed`, `openre.recording.requested`, `openre.key.rotated`
 
 ## Does not own
