@@ -7,8 +7,9 @@
  *                     chat lines read there, the people whose first line of the session came that minute, how many of
  *                     them wrote in this stream's chat in the 30 days before, the paid lines (those the relay kept
  *                     `paid` on, server/chat/paid.js). No name, no text.
- *   audience_writers  for "wrote before" only: HMAC(key, stream + platform + the writer's id there) with their last session
- *                     and when, deleted 30 days after that. The key comes from OPENRE_SECRETS_KEY and is never stored;
+ *   audience_writers  for "wrote before" and the days: HMAC(key, stream + platform + the writer's id there) with their
+ *                     last session and when, the place (the platform; migration 0035, null on rows from before it) and
+ *                     when they last came back, deleted 30 days after their last line. The key comes from OPENRE_SECRETS_KEY and is never stored;
  *                     while OPENRE_SECRETS_KEY_PREVIOUS is set, hashes of the previous key are found too (a writer's is
  *                     written again under the current key and the old one goes), so a rotation loses nobody.
  * The places: OpenVibe (Live's own viewers of the stream's slot, from its GET /api/streams/channel/<name>: the live stream
@@ -127,17 +128,32 @@ function createAudience({ rt, viewersFor, relayViewers = () => [], env = process
             if (!p.keys.size) continue;
             const keys = [...p.keys.keys()];
             const old = [...p.keys.values()].flat();
-            const had = new Map((await db.many('SELECT writer_key, session_id, seen_at FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, [...keys, ...old]])).map((h) => [h.writer_key, h]));
+            const had = new Map((await db.many('SELECT writer_key, session_id, seen_at, place, came_back_at FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, [...keys, ...old]])).map((h) => [h.writer_key, h]));
+            // Each writer's row says its place and when they last came back, so the days count them once (server/audience-days.js).
+            const places = [];
+            const backs = [];
             for (const k of keys) {
                 // Their row under the current key, else under the previous one (written before the rotation).
-                const rows = [k, ...p.keys.get(k)].map((x) => had.get(x)).filter(Boolean);
-                if (rows.some((h) => h.session_id === p.session_id)) continue;
-                const h = rows.sort((a, b) => Number(b.seen_at) - Number(a.seen_at))[0];
+                const rows = [k, ...p.keys.get(k)].map((x) => had.get(x)).filter(Boolean).sort((a, b) => Number(b.seen_at) - Number(a.seen_at));
+                const same = rows.find((h) => h.session_id === p.session_id);
+                if (same) {
+                    // Counted in this session already. A row of this very session written before 0035 keeps no place:
+                    // whether they came back in it was not kept, and the days say so rather than guess.
+                    places.push(same.place == null ? null : p.place);
+                    backs.push(rows.map((h) => h.came_back_at).filter((x) => x != null).map(Number).sort((a, b) => b - a)[0] ?? null);
+                    continue;
+                }
+                const h = rows[0];
+                const back = Boolean(h && Number(h.seen_at) >= at - LIFE_MS);
                 r.people++;
-                if (h && Number(h.seen_at) >= at - LIFE_MS) r.back++;
+                if (back) r.back++;
+                places.push(p.place);
+                backs.push(back ? at : null);
             }
-            await db.exec(`INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) SELECT $1, k, $3, $4 FROM unnest($2::text[]) AS k
-                ON CONFLICT (stream_id, writer_key) DO UPDATE SET session_id = EXCLUDED.session_id, seen_at = EXCLUDED.seen_at`, [p.stream_id, keys, p.session_id, at]);
+            await db.exec(`INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at, place, came_back_at)
+                SELECT $1, w.k, $3, $4, w.place, w.back FROM unnest($2::text[], $5::text[], $6::bigint[]) AS w(k, place, back)
+                ON CONFLICT (stream_id, writer_key) DO UPDATE SET session_id = EXCLUDED.session_id, seen_at = EXCLUDED.seen_at,
+                    place = EXCLUDED.place, came_back_at = EXCLUDED.came_back_at`, [p.stream_id, keys, p.session_id, at, places, backs]);
             // Written again under the current key: their rows under the previous one go.
             if (old.length) await db.exec('DELETE FROM audience_writers WHERE stream_id = $1 AND writer_key = ANY($2)', [p.stream_id, old]);
         }

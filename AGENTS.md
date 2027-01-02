@@ -74,7 +74,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   relay kept `paid` on (`server/chat/paid.js`); the chat relay counts lines through `relay.count(audience)`;
   `GET /api/v1/sessions/:id/audience`.
   Over the days (`server/audience-days.js`): `GET /api/v1/streams/:id/audience?days=1..30&tz=` (the time zone checked
-  with Intl, UTC when left out) per place (`viewers_in_part` too), a week × hour grid (Monday first, all places together,
+  with Intl, UTC when left out) per place (`viewers_in_part` too; people and wrote before count each writer once over the
+  days from `audience_writers`' `place` and `came_back_at`, migration 0035: a row from before it has no place, so a place
+  with chat lines in the days up to its last line says people and wrote before null, `counted_before_places`), a week × hour grid (Monday first, all places together,
   null where never counted) and per title and category from 5 streams on (else `{ given: false, missing }`); a session's
   title and category (`audience_sessions`, migration 0034) are the last sent with one title everywhere
   (`audience_channel`, kept only while the switch is on), else the stream's title. The page `/streams/:id/audience`
@@ -149,7 +151,11 @@ switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `c
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
 `openre.chat.message|deleted|status`; paid lines, gifts and subs fill the message's `paid`, `gift` and `member_months`
 (`server/chat/paid.js`, as openvibe-contracts PR #665 maps them: Twitch bits and USERNOTICE, YouTube API and page, Kick
-gifted subs and subscriptions, Rumble rants; only what the platform reports, never a guessed currency; a gift is one line,
+gifted subs and subscriptions, Rumble rants; only what the platform reports, never a guessed currency; the drivers build
+`amount_minor` in ISO 4217's digits (openvibe-shared/ov-relay-lines `digitsOf`), and the relay sends it so only with
+`OPENRE_CHAT_PAID_ISO4217` (off; on only with Chat's matching reader, OpenVibe.Chat #1367), as envelope version 2; off, it
+goes in Intl's digits as Chat main reads them (IDR 50,000 is 50000), version 1, so a reader tells old amounts from new
+(`forChat`); relay-out's words are by ISO 4217 either way; a gift is one line,
 never one for each who got it), and relay-out names `paid` in words where it writes ("gave 500 bits: …", "$5.00 rant: …");
 `OPENRE_CHAT_RELAY`, off by default, runs in the coordinator under its lease; a
 destination's chat is read only with its `chat_read` on; lines are never logged);

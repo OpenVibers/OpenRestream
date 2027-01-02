@@ -9,8 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const Ajv = require('ajv/dist/2020');
 const addFormats = require('ajv-formats');
-const { bootApi, request, userToken, manualClock, suite, silent, outboxEnvelopes, OWNER, OTHER, ROOT } = require('./helpers');
-const { createAudience } = require('../server/audience');
+const { bootApi, request, userToken, manualClock, suite, silent, outboxEnvelopes, OWNER, OTHER, ROOT, SECRETS_KEY } = require('./helpers');
+const { createAudience, writerKeys } = require('../server/audience');
 const { zoneOf, daysOf } = require('../server/audience-days');
 const { exportFiles, eraseRows } = require('../server/account-data');
 
@@ -42,15 +42,21 @@ async function stream(rt, owner = OWNER) {
         await rt.db.exec('INSERT INTO audience_sessions (session_id, stream_id, title, category, told_at) VALUES ($1, $2, $3, $4, 1)', [id, definition.id, title, category]);
         return id;
     };
-    return { definition, session };
+    /** A writer's row (one a writer of the stream): its place (null: written before 0035), last line, last come back. */
+    const writer = (name, place, seen, back = null) => rt.db.exec("INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at, place, came_back_at) VALUES ($1, $2, 'ses_old', $3, $4, $5)",
+        [definition.id, `${place}:${name}`, seen, place, back]);
+    return { definition, key, worker: w, session, writer };
 }
 
 t('the days: per place, the week in a checked time zone, a session over midnight and a week boundary; 5 streams to compare', async () => {
     const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock: manualClock(NOW) });
     try {
-        const { definition, session } = await stream(api.rt);
+        const { definition, session, writer } = await stream(api.rt);
         const get = (q = '', token = userToken()) => request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience${q}`, { token });
         await session(A, { twitch: [10, null, 12, 12], openvibe: [4, 4, 4, 4], kick: [null] }, { title: 'Chess night', category: 'Chess', rows: { twitch: { lines: 3, people: 2, came_back: 1 }, kick: { lines: 1, people: 1 } } });
+        await writer('ann', 'twitch', A);
+        await writer('bo', 'twitch', A, A);
+        await writer('cy', 'kick', A);
         // B's first minute is only some of Twitch's destinations (one did not say): a part, named as such.
         await session(B, { twitch: [5, 5, 5, 5] }, { title: 'Chess night', category: 'Chess', rows: { twitch: { why: 'unavailable' } } });
 
@@ -107,6 +113,136 @@ t('the days: per place, the week in a checked time zone, a session over midnight
         assert.deepStrictEqual(au.brought.titles[0].minutes_watched, { value: 126, estimate: true, sampled_minutes: 6 });
         assert.deepStrictEqual(au.sessions.map((s) => s.live_at), [A, NOW - DAY, NOW - 2 * DAY, NOW - 3 * DAY, B].map((x) => new Date(x).toISOString()), 'newest first');
     } finally { await api.close(); }
+});
+
+t('a writer in five streams is one person over the days, and came back once; rows from before the place are not guessed', async () => {
+    const clock = manualClock(NOW - 5 * DAY);
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock });
+    const { rt } = api;
+    const audience = createAudience({ rt, viewersFor: async () => ({ viewers: null, reason: 'unavailable' }), log: silent });
+    try {
+        const { definition, key, worker, writer } = await stream(rt);
+        const get = async () => (await request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience`, { token: userToken() })).body.audience;
+        const ids = [];
+        // Five streams a day apart: Twitch's 100 writes in each, Twitch's 200 in the first only, Kick's 100 in the last.
+        for (let k = 0; k < 5; k++) {
+            const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(worker.id) });
+            await rt.store.sessions.transition(a.session.id, 'live');
+            ids.push(a.session.id);
+            const say = (platform, id) => audience.line({ session_id: a.session.id, stream_id: definition.id, platform }, { writer: { id } });
+            say('twitch', '100');
+            say('twitch', '100');
+            if (k === 0) say('twitch', '200');
+            if (k === 4) say('kick', '100');
+            clock.advance(MIN);
+            await audience.tick();
+            await audience.idle();
+            await rt.store.sessions.transition(a.session.id, 'ending');
+            await rt.store.sessions.transition(a.session.id, 'ended');
+            clock.advance(DAY - MIN);
+        }
+        // Each session's own answer is as it was: 100 is a person of each, and came back from the second on.
+        const own = [];
+        for (const id of ids) {
+            const r = await request(api.base, 'GET', `/api/v1/sessions/${id}/audience`, { token: userToken() });
+            own.push(r.body.audience.places.find((p) => p.place === 'twitch').chat);
+        }
+        assert.deepStrictEqual(own.map((c) => [c.people, c.wrote_before]), [[2, 0], [1, 1], [1, 1], [1, 1], [1, 1]]);
+
+        let by = Object.fromEntries((await get()).places.map((p) => [p.place, p]));
+        assert.deepStrictEqual(by.twitch.chat, { lines: 11, people: 2, wrote_before: 1 }, 'not 6 people of whom 4 came back: each writer once');
+        assert.deepStrictEqual(by.kick.chat, { lines: 1, people: 1, wrote_before: 0 }, "Kick's 100 is somebody else, new there");
+        assert.deepStrictEqual(by.twitch.not_given, [{ what: 'viewers', why: 'no_sample' }]);
+        const kept = await rt.db.many('SELECT place, came_back_at FROM audience_writers WHERE stream_id = $1 ORDER BY place, came_back_at', [definition.id]);
+        assert.deepStrictEqual(kept.map((r) => r.place), ['kick', 'twitch', 'twitch'], 'the place only, beside the hash');
+
+        // A row from before the place was kept, last seen in the first stream: it could be Twitch's, so Twitch's people
+        // are not given; Kick's writers all came after it, so theirs still are.
+        await writer('old', null, NOW - 5 * DAY);
+        by = Object.fromEntries((await get()).places.map((p) => [p.place, p]));
+        assert.deepStrictEqual(by.twitch.chat, { lines: 11, people: null, wrote_before: null });
+        assert.deepStrictEqual(by.twitch.not_given, [{ what: 'viewers', why: 'no_sample' }, { what: 'people', why: 'counted_before_places' }, { what: 'wrote_before', why: 'counted_before_places' }]);
+        assert.deepStrictEqual([by.kick.chat, by.kick.not_given], [{ lines: 1, people: 1, wrote_before: 0 }, [{ what: 'viewers', why: 'no_sample' }]]);
+    } finally { await audience.idle(); await api.close(); }
+});
+
+t('a stream live over the migration: its writers keep no place until their next stream, where they came back', async () => {
+    const clock = manualClock(NOW - DAY);
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock });
+    const { rt } = api;
+    const audience = createAudience({ rt, viewersFor: async () => null, log: silent });
+    try {
+        const { definition, key, worker } = await stream(rt);
+        const hash = writerKeys(SECRETS_KEY)(definition.id, 'twitch', '100');
+        const live = async () => {
+            const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(worker.id) });
+            await rt.store.sessions.transition(a.session.id, 'live');
+            return a.session.id;
+        };
+        const said = async (id) => {
+            audience.line({ session_id: id, stream_id: definition.id, platform: 'twitch' }, { writer: { id: '100' } });
+            clock.advance(MIN);
+            await audience.tick();
+            await audience.idle();
+        };
+        const row = () => rt.db.one('SELECT session_id, place, came_back_at FROM audience_writers WHERE writer_key = $1', [hash]);
+        const first = await live();
+        // 100 wrote in this stream before 0035 came (and may have come back in it then): no place, no come back.
+        const then = clock.now() - (clock.now() % MIN) - 10 * MIN;
+        await rt.db.exec('INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) VALUES ($1, $2, $3, $4)', [definition.id, hash, first, then]);
+        await rt.db.exec("INSERT INTO audience_minutes (session_id, place, minute, lines, people) VALUES ($1, 'twitch', $2, 1, 1)", [first, then]);
+        await said(first);
+        assert.deepStrictEqual(await row(), { session_id: first, place: null, came_back_at: null }, 'what that stream was for them is not known, so still not said');
+        const days = async () => (await request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience`, { token: userToken() })).body.audience.places[0].chat;
+        assert.deepStrictEqual(await days(), { lines: 2, people: null, wrote_before: null });
+        await rt.store.sessions.transition(first, 'ending');
+        await rt.store.sessions.transition(first, 'ended');
+        clock.advance(DAY / 2);
+        const next = await live();
+        await said(next);
+        assert.deepStrictEqual(await row(), { session_id: next, place: 'twitch', came_back_at: clock.now() - MIN - (clock.now() % MIN) });
+        assert.deepStrictEqual(await days(), { lines: 3, people: 1, wrote_before: 1 }, 'counted once, with its place');
+    } finally { await audience.idle(); await api.close(); }
+});
+
+t('legacy-writer-crosses-window: a row from before the place whose first minute left the days is still not guessed', async () => {
+    const M0 = Date.UTC(2027, 0, 3, 23, 59);             // 23:59 UTC: 100's first line, before 0035
+    const M1 = M0 + MIN;                                  // 00:00: their next line, same session, after it
+    const clock = manualClock(M1 + MIN / 2);
+    const api = await bootApi({ env: { OPENRE_AUDIENCE: 'on' }, clock });
+    const { rt } = api;
+    const audience = createAudience({ rt, viewersFor: async () => null, log: silent });
+    try {
+        const { definition, key, worker } = await stream(rt);
+        const hash = writerKeys(SECRETS_KEY)(definition.id, 'twitch', '100');
+        const a = await rt.store.sessions.admit({ definition, key, protocol: 'rtmp', worker: await rt.store.workers.get(worker.id) });
+        await rt.store.sessions.transition(a.session.id, 'live');
+        await rt.db.exec('INSERT INTO audience_writers (stream_id, writer_key, session_id, seen_at) VALUES ($1, $2, $3, $4)', [definition.id, hash, a.session.id, M0]);
+        await rt.db.exec("INSERT INTO audience_minutes (session_id, place, minute, lines, people) VALUES ($1, 'twitch', $2, 1, 1)", [a.session.id, M0]);
+        audience.line({ session_id: a.session.id, stream_id: definition.id, platform: 'twitch' }, { writer: { id: '100' } });
+        clock.t = M1 + MIN + MIN / 2;
+        await audience.tick();
+        await audience.idle();
+        assert.deepStrictEqual(await rt.db.one('SELECT seen_at, place FROM audience_writers WHERE writer_key = $1', [hash]), { seen_at: M1, place: null });
+        assert.deepStrictEqual(await rt.db.many("SELECT minute, lines, people FROM audience_minutes WHERE place = 'twitch' ORDER BY minute"),
+            [{ minute: M0, lines: 1, people: 1 }, { minute: M1, lines: 1, people: 0 }], 'their second minute has the line, not the person');
+        const twitch = async (now) => {
+            clock.t = now;
+            const au = (await request(api.base, 'GET', `/api/v1/streams/${definition.id}/audience?days=1`, { token: userToken() })).body.audience;
+            return au.places.find((p) => p.place === 'twitch');
+        };
+        const unknown = [{ what: 'people', why: 'counted_before_places' }, { what: 'wrote_before', why: 'counted_before_places' }];
+        for (const [now, lines] of [[M0 + DAY - 1, 2], [M0 + DAY, 2], [M0 + DAY + 1, 1], [M0 + DAY + 2, 1], [M1 + DAY, 1]]) {
+            const p = await twitch(now);
+            assert.deepStrictEqual(p.chat, { lines, people: null, wrote_before: null }, `at ${now - M0 - DAY} ms past the first minute's day`);
+            assert.deepStrictEqual(p.not_given.filter((x) => x.why === 'counted_before_places'), unknown);
+        }
+        assert.strictEqual(await twitch(M1 + DAY + 1), undefined, 'both minutes out of the days: no line, no place');
+        // The same writer with its place known: counted, new.
+        await rt.db.exec("UPDATE audience_writers SET place = 'twitch' WHERE writer_key = $1", [hash]);
+        const p = await twitch(M0 + DAY + 1);
+        assert.deepStrictEqual([p.chat, p.not_given.filter((x) => x.why === 'counted_before_places')], [{ lines: 1, people: 1, wrote_before: 0 }, []]);
+    } finally { await audience.idle(); await api.close(); }
 });
 
 t('off by default, and the checks alone', async () => {
