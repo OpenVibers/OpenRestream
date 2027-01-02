@@ -3,7 +3,7 @@
 What the streamer says is readable on Twitch, YouTube and the other places too, not only on OpenVibe.Live's channel
 page. Live already writes a speech timeline of each stream (Live `server/ai/live-captions.js`,
 `GET /api/chat-ai/live-captions/:username?to=`); OpenRestream puts those lines on the outputs of the places that take
-captions. It is off by default (`OPENRE_CAPTIONS`, once it is wired, see "Not yet").
+captions. It is off by default (`OPENRE_CAPTIONS`).
 
 ## How each place takes live captions (read 2027-01-01)
 
@@ -50,14 +50,30 @@ read, never guessed.
 captions back with ffmpeg (`movie=…[out0+subcc]`) and compares every video and sound packet's pts, dts and key flag
 with ffprobe: the same 360 frames, the same times. The POST form is checked against a fake YouTube on loopback.
 
+## The session takes lines (built, `OPENRE_CAPTIONS`, off by default)
+
+`PUT /api/v1/sessions/:id/captions` with `{ lines: [{ at, text, lang }] }` (1 to 50 lines; `at` in ms or an ISO time,
+when the words were said; `lang` a BCP 47 tag, kept as `pt-BR` for `pt-br`) answers
+`{ kept, already, left_out: [{ index, why }] }`. A line is left out as `not_a_line`, `bad_time`, `bad_lang`, `empty`
+(after control characters are taken out and spaces folded), `too_long` (over 500 characters), `too_late` (said more
+than a minute ago), `ahead` (more than 10 s ahead of this server) or `too_many` (over 600 a session a minute); the
+others are kept. The same line sent again (session, language, time) is kept once, so a request sent twice changes
+nothing. Only a live session takes lines (else 409 `openre.session_not_live`); switched off it is 404
+`openre.captions_off`. The lines are in `session_captions` (migration 0037, `server/captions/lines.js`) one minute
+from when they came: `store.captions.after(session, id, { lang })` is what the restream worker reads, in the order they
+came, and the coordinator's tick deletes the older ones. The words are never logged; a person's export carries the
+lines still kept (`captions.json`) and their deletion erases them.
+
+The grant is its own, `openre.session.captions` (`docs/capabilities-proposal/openre.session.captions.json`): it lets a
+service send a person's lines and nothing else. OpenVibe.Live's client in OpenVibe.Network's registry needs that one
+only, not `openre.session.end` or `openre.output.write`. Until openvibe-contracts carries it, a service is refused
+`capability.unknown`; the streamer's own sign-in already works.
+
 ## Not yet
 
-- `PUT /api/v1/sessions/:id/captions` (lines `{ at, text, lang }` from Live, kept a minute) under its own grant,
-  `openre.session.captions`: Live's client in OpenVibe.Network's registry needs that one only, not
-  `openre.session.end` or `openre.output.write`.
 - A switch per place: `captions` on a destination with its language (only lines in that language go there), and for
   YouTube's http way the ingestion URL, sealed like the key.
-- `OPENRE_CAPTIONS` (off by default) in the restream worker: an RTMP place whose `captions` is on reads the loopback
-  FLV through the step into its ffmpeg (`-i pipe:0`, still `-c copy`); a place whose video is encoded anyway (shape,
+- `OPENRE_CAPTIONS` (off by default) in the restream worker: an RTMP place whose `captions` is on reads the lines of its language
+  (`store.captions.after`) and the loopback FLV through the step into its ffmpeg (`-i pipe:0`, still `-c copy`); a place whose video is encoded anyway (shape,
   JSMPEG, WebRTC) may use the encoder's own `a53cc` way.
 - Live sending its lines (next request), spoken translation (later).

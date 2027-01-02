@@ -20,6 +20,7 @@
     "openre.key.rotate",
     "openre.session.read",
     "openre.session.end",
+    "openre.session.captions",
     "openre.output.read",
     "openre.output.write",
     "openre.chat.moderate",

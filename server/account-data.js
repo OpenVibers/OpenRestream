@@ -77,6 +77,7 @@ const COVERAGE = Object.freeze({
     audience_minutes: { under: 'ingest_sessions' },
     audience_writers: { under: 'stream_definitions', owner: ['writer_key'] },
     audience_sessions: { under: 'ingest_sessions' },
+    session_captions: { under: 'ingest_sessions' },
     audience_channel: { under: 'stream_definitions' },
     leases: { none: 'which process holds the coordinator lease; never a person' },
     live_post_apps: { none: 'our own app at a Mastodon server, one a server, shared by everybody there' },
@@ -110,6 +111,8 @@ const FILES = [
     ['output_receipts.json', 'SELECT * FROM output_delivery_receipts WHERE session_id = ANY($3) OR destination_id = ANY($4) ORDER BY output_id DESC'],
     ['output_logs.json', 'SELECT * FROM output_logs WHERE destination_id = ANY($4) ORDER BY id DESC'],
     ['recordings.json', 'SELECT * FROM recordings WHERE session_id = ANY($3) ORDER BY created_at DESC'],
+    // Their own words as captions, kept a minute only (server/captions/lines.js).
+    ['captions.json', 'SELECT session_id, lang, at, text, kept_at FROM session_captions WHERE session_id = ANY($3) ORDER BY id DESC'],
     ['audience.json', 'SELECT * FROM audience_minutes WHERE session_id = ANY($3) ORDER BY minute DESC, place'],
     ['audience_sessions.json', 'SELECT * FROM audience_sessions WHERE session_id = ANY($3) ORDER BY session_id DESC'],
     ['audience_titles.json', 'SELECT * FROM audience_channel WHERE stream_id = ANY($2) ORDER BY stream_id'],
@@ -213,6 +216,7 @@ async function eraseRows(t, subjects, { erased, retained, add }, { writerKey = n
     await gone('output_logs', 'DELETE FROM output_logs WHERE destination_id = ANY($1)', [dests]);
     await gone('outputs', 'DELETE FROM outputs WHERE session_id = ANY($1) OR destination_id = ANY($2)', [sessions, dests]);
     await gone('recordings', 'DELETE FROM recordings WHERE session_id = ANY($1)', [sessions]);
+    await gone('captions', 'DELETE FROM session_captions WHERE session_id = ANY($1)', [sessions]);
     await gone('audience', 'DELETE FROM audience_minutes WHERE session_id = ANY($1)', [sessions]);
     await gone('audience_sessions', 'DELETE FROM audience_sessions WHERE session_id = ANY($1) OR stream_id = ANY($2)', [sessions, streams]);
     await gone('audience_titles', 'DELETE FROM audience_channel WHERE stream_id = ANY($1)', [streams]);

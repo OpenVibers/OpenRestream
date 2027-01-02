@@ -35,8 +35,11 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   (`catalogue.captionsOf`, `captions` in `GET /api/v1/platforms`; 'embedded', 'http', none without an entry, never
   guessed). `server/captions/cea608.js` wraps a line to 32 characters by 2 rows (whole words) and makes the pop-on
   pairs; `workers/restream/captions-flv.js` writes them into the copied H.264 of an FLV as SEI (no encode, pts order,
-  a fault passes the video on unchanged); `server/captions/youtube-post.js` is YouTube's POST a line. Not wired yet: the
-  route, the per-place switch and `OPENRE_CAPTIONS` are next.
+  a fault passes the video on unchanged); `server/captions/youtube-post.js` is YouTube's POST a line. With
+  `OPENRE_CAPTIONS` (off by default) `PUT /api/v1/sessions/:id/captions` (grant `openre.session.captions`, the only one
+  Live needs) keeps a live session's lines a minute in `session_captions` (migration 0037, `server/captions/lines.js`,
+  `store.captions.after` for the restream worker; the coordinator deletes older ones; words never logged). Not wired
+  yet: the per-place switch and the worker putting the lines on the outputs are next.
 - **Always on:** `server/always-on.js` + `server/store/always-on.js`: a stream's rerun plan (its own finished recordings,
   hours, time zone), which places take reruns (the catalogue's `reruns`) and what would play now; real streams first.
   `GET/PUT /api/v1/streams/:id/always-on`, off unless `OPENRE_ALWAYS_ON`. The player is `workers/rerun.js`: the chosen

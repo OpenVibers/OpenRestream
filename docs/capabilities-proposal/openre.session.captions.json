@@ -1,0 +1,19 @@
+{
+  "id": "openre.session.captions",
+  "version": "1.0",
+  "owner": "openre",
+  "status": "active",
+  "visibility": "first-party",
+  "description": "Send the caption lines of a person's live session (when each was said, its words, its language): kept one minute for the restream worker, which puts them on the outside platforms that take live captions. It reads, ends and changes nothing else; OpenVibe.Live's client needs this one grant for it.",
+  "permissions": [
+    "openre:sessions"
+  ],
+  "resourceConstraints": [
+    "owner"
+  ],
+  "quotaClass": "openre-write",
+  "events": [],
+  "implementedBy": [
+    "PUT /api/v1/sessions/:id/captions"
+  ]
+}
