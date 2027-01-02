@@ -256,7 +256,9 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   answer is `{ feed: { session_id, video: { ip, port, rtcp_port }, audio } }`; the plane sends plain RTP there (it has
   `can: plain`). 409 `openre.feed_no_destination` while no destination is on: enabled, not held, with a stream key, on
   a stream that is not record-only (`store.outputs.canSend`, the coordinator's rule). Two announces at once get one
-  session and its ports. No recording is asked of Media for it: Live records its own stream.
+  session and its ports. No recording is asked of Media for it: Live records its own stream. 409 `openre.feed_in_door`
+  while the stream came in through the RTMP door with `OPENRE_RTMP_DOOR_PLACES` (docs/rtmp-door.md), or a door stream
+  of the slot still waits for its session: the door feeds its places, so Live's copy is not taken as well.
 - **Why plain RTP, not WHIP:** the plane's mediasoup is ICE-lite and cannot dial our ICE-lite SFU, so WHIP would need a
   new WebRTC client in Live. With plain RTP, one PlainRTP producer per kind goes into the WebRTC worker's router, and
   the stream is an ordinary WebRTC session: outputs, health, the circuit breaker, delivery receipts and thumbnails work
@@ -301,7 +303,8 @@ logged or stored). The ingest worker then holds OBS's connection and pushes the 
 on this machine (`workers/rtmp-door.js`); when Live restarts, OBS stays connected and the push starts again with the
 headers and a key frame, timestamps going on. HEVC and AV1 from OBS (enhanced RTMP) go on where Live's answer says its
 server takes them; other video (VP9 too) is refused, and Live is told in words for the streamer. Live ends a stream with `POST /internal/rtmp-door/:stream_ref/end`;
-`/api/health` (`rtmp_door`) and `/metrics` (`openre_rtmp_door_streams`) count them. The contract with Live, and the
+`/api/health` (`rtmp_door`) and `/metrics` (`openre_rtmp_door_streams`) count them, and say nothing of a door while it
+is off (switched on without `OV_OAUTH_CLIENT_SECRET`, or in a restore drill, it is off). The contract with Live, and the
 order of the cutover, is [docs/rtmp-door.md](docs/rtmp-door.md).
 
 ## Live integration

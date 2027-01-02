@@ -71,9 +71,11 @@ video and audio OBS sends (H.264, or HEVC and AV1 as enhanced RTMP with their Fo
 that publishes to its own RTMP server from `127.0.0.1`.
 
 - When Live's server drops the push (Live restarts), OBS stays connected. OpenRestream keeps the metadata, the
-  sequence headers and the frames since the last key frame (at most 12 s and 16 MB, so OBS's own default of a key frame every 250 frames, 8.3 s at 30 fps, fits; more than that
-  and it keeps
-  nothing until the next key frame). It tries again every 500 ms. Each new push starts with the headers and a key
+  sequence headers and the frames since the last key frame (at most 12 s and 16 MB, so OBS's own default of a key
+  frame every 250 frames, 8.3 s at 30 fps, fits; more than that and it keeps nothing until the next key frame). It
+  tries again after 500 ms, then every 750 ms, each stream with up to 500 ms more of its own, so when Live is back its
+  streams do not all publish in the same moment (each tries within 1.25 s of Live's return; 20 at once are all back
+  within 3 s). Each new push starts with the headers and a key
   frame, and timestamps go on from where they were, never backwards.
 - OBS leaves (a proper end or a dropped connection): the push ends at once, the way a real end looks to Live
   (ffmpeg's own end of the stream, then the connection closes).
@@ -101,6 +103,31 @@ Content-Type: application/json
 - Sent once a minute for a stream and reason (OBS reconnects by itself, and is refused again). Any 2xx is taken; the
   answer changes nothing, and Live not answering in 2 s only costs the message.
 
+## The stream's own places (OpenRestream)
+
+`OPENRE_RTMP_DOOR_PLACES=on` (off by default, and only with the door on): the OpenRestream destinations of a stream
+that came in through the door run from the door's own feed, not from a second pull of Live's.
+
+- The stream is the OpenRestream stream whose `live:managed_stream` ref is the id in Live's `stream_ref`
+  (`live:managed_stream:12` → 12), active, with at least one destination on. When that stream names its Live user
+  (a `live:user` ref), Live's `user_ref` must name the same user; otherwise no place is fed.
+- It gets an ordinary RTMP session on the ingest worker that holds OBS (`openre.session.started` and the rest, as for
+  any session; no recording is asked of Media: Live records its own stream). Its places keep running while Live
+  restarts: they read the door, not Live.
+- The door wins over Live's feed: an open session of Live's feed (`POST /api/v1/live-feeds`) for the same stream is
+  asked to end, and the door takes the stream at the worker's next heartbeat. While the door has it, a
+  `POST /api/v1/live-feeds` for the slot answers `409 openre.feed_in_door`: Live should not announce its copy of a
+  door stream. The same while a door stream of the slot still waits for its session (Live's feed session ended, the
+  door's starts at the next beat; before its first key frame too): each ingest worker lists those slots in its row
+  (`endpoints.door_waiting`, Live's `stream_ref`s), so a Live that restarts and announces again in that gap does not
+  start the places from its feed. One stream has one session, so no place ever gets it twice.
+- Always on (`OPENRE_ALWAYS_ON`): a door stream is a real stream. A rerun of its stream that plays on the same ingest
+  worker is taken over in that very session (`media_info.source` becomes `door`, `openre.session.started` again with
+  `rerun: false`, `took_over: 'rerun'`), so every place keeps its one connection; a rerun elsewhere is ended
+  `streamer_live` when the door's session is admitted.
+- Ending that session (the stream switched off, or `POST /api/v1/sessions/:id/end`) ends the places only; OBS's push
+  to Live goes on. OBS leaving ends both.
+
 ## 3. Ending, kicking and banning (Live calls)
 
 ```
@@ -117,7 +144,11 @@ again: after a ban Live answers 403, and the reconnect is refused.
 
 - `GET /api/health` has `rtmp_door: { on: true, streams: <n> }` while the door is on.
 - `GET /metrics` has `openre_rtmp_door_streams`.
-- Each ingest worker's row has `endpoints.door_streams`. No key appears in any of these, or in a log.
+- The door is on only with `OPENRE_RTMP_DOOR=on`, `OV_OAUTH_CLIENT_SECRET` set and not in a restore drill
+  (`OPENRE_DRILL`): one answer (`server/rtmp-door.js` `doorOn`) for the worker, the routes, health and metrics. Switched
+  on without the secret, or in a drill, health and metrics say nothing about a door, as when it is off.
+- Each ingest worker's row has `endpoints.door_streams` (and `endpoints.door_waiting` with the places on). No key
+  appears in any of these, or in a log.
 
 ## 5. Updates of OpenRestream
 
@@ -136,8 +167,6 @@ generation takes new publishes, and the draining one keeps its streams until OBS
 
 ## Not yet
 
-- The stream's own OpenRestream destinations from the same feed (no second pull of Live's feed when it came in
-  through the door): the next step.
 - Live's RTMP server goes away entirely: the second half of step 6.
 
 ## Tests
@@ -147,7 +176,16 @@ generation takes new publishes, and the draining one keeps its streams until OBS
   a minute; what the buffer costs with 20 streams (printed); the switch; a key asked once a minute with the token and the address; another address
   asked again; two at once one question; Live away (the last yes for 10 minutes, a ban not undone); only loopback
   `live_url`; the bounded buffer; the end route and the counts on the API.
+- `test/rtmp-door-many.test.js`: 20 streams through the door at once, Live away for 20 s: memory and processor time
+  (printed), every push back within 3 s of Live's return, the reconnects apart.
+- `test/rtmp-door-places-e2e.test.js` (real ffmpeg): a door stream's own destination gets the picture from the door's
+  feed and keeps it while Live's RTMP server is away; Live's feed session is asked to end and the door takes over;
+  Live's announce is refused 409; the wrong Live user feeds nothing; ending the session leaves OBS's push on.
 - `test/rtmp-door-e2e.test.js` (real ffmpeg): a wrong key refused in under 1 s; HEVC from an enhanced-RTMP encoder
   at Live as HEVC that decodes; HEVC to an H.264-only Live refused in words within 1 s, nothing pushed; Live's RTMP server stopped for 8 s
-  mid-stream and started again, with one OBS connection throughout, a decodable picture within 2 s, timestamps never
-  backwards and the buffer bounded; OBS leaving and Live's end passed on within 1 s; a drain keeps the stream.
+  mid-stream and started again, with one OBS connection throughout, a decodable picture within 3 s, timestamps never
+  backwards and the buffer bounded; a place beside the door stream through two restarts of Live, its one connection and
+  its picture kept, from the door; OBS leaving and Live's end passed on within 1 s; a drain keeps the stream. Comebacks
+  are counted from when Live's server listens, not from its spawn (ffmpeg 8 can take 2 s to start).
+- `test/rerun-sessions.test.js`: a door stream takes a rerun on its worker over in the same session (one connection for
+  the place), and its admission ends a rerun elsewhere.

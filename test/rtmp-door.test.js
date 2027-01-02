@@ -4,12 +4,12 @@
 const assert = require('assert');
 const http = require('http');
 const { load } = require('../server/config');
-const { createRtmpDoor, checkAnswer } = require('../server/rtmp-door');
+const { createRtmpDoor, checkAnswer, definitionFor, doorOn } = require('../server/rtmp-door');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const { createGop, createDoorPush, enhancedOf, videoOf, isKeyframe, isVideoHeader, isEnd } = require('../workers/rtmp-door');
 const { flvTag, flvParser } = require('../workers/hold-relay');
-const { bootApi, request, serviceToken, manualClock, suite } = require('./helpers');
+const { bootApi, runtime, request, serviceToken, manualClock, suite, OWNER } = require('./helpers');
 
 const t = suite('rtmp-door');
 const KEY = 'the-obs-key-of-slot-twelve';
@@ -37,6 +37,27 @@ t('off by default; on only with the switch and a service secret', () => {
     assert.strictEqual(load({}).rtmpDoor.enabled, false);
     assert.strictEqual(createRtmpDoor({ config: load({ OPENRE_RTMP_DOOR: '1' }) }).enabled, false, 'no secret: nothing can ask Live');
     assert.strictEqual(createRtmpDoor({ config: load({ OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's' }) }).enabled, true);
+    assert.strictEqual(createRtmpDoor({ config: load({ OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 's' }) }).places, false, 'the places from the door: off by default');
+    assert.strictEqual(createRtmpDoor({ config: load({ OPENRE_RTMP_DOOR_PLACES: '1', OV_OAUTH_CLIENT_SECRET: 's' }) }).places, false, 'and never without the door');
+    assert.strictEqual(createRtmpDoor({ config: load({ OPENRE_RTMP_DOOR: '1', OPENRE_RTMP_DOOR_PLACES: '1', OV_OAUTH_CLIENT_SECRET: 's' }) }).places, true);
+});
+
+t('the places of a door stream: its stream is found by Live\'s stream_ref, active, and for the Live user it names', async () => {
+    const rt = await runtime();
+    const { store } = rt;
+    const mk = async (slot, refs = []) => (await store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'], title: `Slot ${slot}`,
+        external_refs: [{ service: 'live', type: 'managed_stream', id: slot }, ...refs] })).definition;
+    const twelve = await mk('12', [{ service: 'live', type: 'user', id: '45' }]);
+    const thirteen = await mk('13');
+    assert.strictEqual((await definitionFor(store, YES)).id, twelve.id);
+    assert.strictEqual(await definitionFor(store, { ...YES, user_ref: 'live:user:46' }), null, 'another Live user: never their places');
+    assert.strictEqual(await definitionFor(store, { ...YES, user_ref: null }), null, 'no user named for a stream that names one');
+    assert.strictEqual((await definitionFor(store, { ...YES, stream_ref: 'live:managed_stream:13', user_ref: null })).id, thirteen.id);
+    for (const stream_ref of ['live:managed_stream:14', 'live:slot:12', 'tools:managed_stream:12', 'live:managed_stream:012', 'live:managed_stream:12:x']) {
+        assert.strictEqual(await definitionFor(store, { ...YES, stream_ref }), null, stream_ref);
+    }
+    await store.definitions.update(thirteen.id, { state: 'disabled' });
+    assert.strictEqual(await definitionFor(store, { ...YES, stream_ref: 'live:managed_stream:13' }), null, 'not an inactive stream');
 });
 
 t('a key is asked of Live once a minute, with the token and the address; the key is never in a log', async () => {
@@ -158,20 +179,22 @@ async function fakeSource(tags) {
 
 t('video Live\'s server cannot take, or no picture: refused in plain words, nothing pushed, never a silent wait', async () => {
     const config = load({ OPENRE_RTMP_DOOR: '1' });
-    config.rtmpDoor.noPictureMs = 150;
     const cases = [
         { tags: [meta(Buffer.from('vp09').readUInt32BE())], video: ['avc', 'hevc'], want: { reason: 'video_not_taken', video: 'vp9', words: /cannot take VP9 video yet\. In OBS, pick an H\.264 encoder: Settings, Output, Video Encoder/ } },
         { tags: [V(0x1c, 0, 0, 0, 0, 1), V(0x1c, 1, 0, 0, 0, 2)], video: ['avc'], want: { reason: 'video_not_taken', video: 'hevc', words: /HEVC \(H\.265\)/ } },
         { tags: [{ type: 8, ts: 0, data: Buffer.from([0xaf, 1, 0]) }], video: ['avc'], want: { reason: 'no_picture', video: null, words: /^No picture reached OpenVibe\.Live\./ } },
     ];
     for (const c of cases) {
+        // Only the case without a picture waits for the timer; the others are refused by their tags (under load the
+        // source's first bytes can take longer than 150 ms).
+        config.rtmpDoor.noPictureMs = c.want.reason === 'no_picture' ? 150 : 5000;
         const src = await fakeSource(c.tags);
         const why = [];
         const push = createDoorPush({ rawUrl: src.url, liveUrl: 'rtmp://127.0.0.1:1937/live/x', holdS: 60, video: c.video, config, log: { log() {}, warn() {} }, spawnImpl: src.spawnImpl, onRefused: (w) => why.push(w) });
         try {
             push.start();
             const t0 = Date.now();
-            while (!why.length && Date.now() - t0 < 2000) await new Promise(r => setTimeout(r, 20));
+            while (!why.length && Date.now() - t0 < 5000) await new Promise(r => setTimeout(r, 20));
             assert.strictEqual(why.length, 1, c.want.reason);
             assert.deepStrictEqual([why[0].reason, why[0].video], [c.want.reason, c.want.video]);
             assert.match(why[0].words, c.want.words);
@@ -263,7 +286,7 @@ t('Live away longer than hold_s: tried again and again, then OBS is closed; the 
         return p;
     };
     const config = load({ OPENRE_RTMP_DOOR: '1' });
-    config.rtmpDoor.retryMs = 20;
+    Object.assign(config.rtmpDoor, { retryMs: 20, retryMaxMs: 20, retrySpreadMs: 0 });
     const lines = [];
     const log = { log: (m) => lines.push(m), warn: (m) => lines.push(m), error: (m) => lines.push(m) };
     let gaveUp = 0;
@@ -286,7 +309,7 @@ t('the API: Live ends a stream in the door on each ingest worker, and health and
     const ends = [];
     const worker = http.createServer((req, res) => { ends.push(`${req.method} ${req.url}`); res.end(JSON.stringify({ ended: 1 })); });
     await new Promise(r => worker.listen(0, '127.0.0.1', r));
-    const api = await bootApi({ env: { OPENRE_RTMP_DOOR: '1' } });
+    const api = await bootApi({ env: { OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 'test-secret' } });
     try {
         const w = await api.rt.store.workers.register({ kind: 'rtmp-ingest' });
         await api.rt.store.workers.setEndpoints(w.id, { flvPort: worker.address().port, door_streams: 2 });
@@ -310,6 +333,53 @@ t('the API: Live ends a stream in the door on each ingest worker, and health and
         assert.strictEqual((await request(off.base, 'GET', '/api/health')).body.rtmp_door, undefined);
         assert.strictEqual((await request(off.base, 'POST', '/internal/rtmp-door/x/end', { token: serviceToken('live', ['openre.session.end']) })).status, 404);
     } finally { await off.close(); }
+});
+
+t('the door switched on but left off (no service secret, or a restore drill): health, metrics and the routes say nothing of a door', async () => {
+    const cases = [['no service secret', { OPENRE_RTMP_DOOR: '1' }], ['a restore drill', { OPENRE_RTMP_DOOR: '1', OV_OAUTH_CLIENT_SECRET: 'test-secret', OPENRE_DRILL: '1' }]];
+    for (const [why, env] of cases) {
+        // The worker reads the same answer: it leaves the door off.
+        assert.strictEqual(createRtmpDoor({ config: load(env) }).enabled, false, why);
+        assert.strictEqual(doorOn(load(env)), false, why);
+        const api = await bootApi({ env });
+        try {
+            const w = await api.rt.store.workers.register({ kind: 'rtmp-ingest' });
+            await api.rt.store.workers.setEndpoints(w.id, { flvPort: 1, door_streams: 2 });
+            const health = (await request(api.base, 'GET', '/api/health')).body;
+            assert.strictEqual(health.status, 'ok', why);
+            assert.ok(!('rtmp_door' in health), `${why}: health says nothing about a door (${JSON.stringify(health.rtmp_door)})`);
+            assert.doesNotMatch((await request(api.base, 'GET', '/metrics')).text, /rtmp_door/, `${why}: nor the metrics`);
+            const end = await request(api.base, 'POST', '/internal/rtmp-door/live:managed_stream:12/end', { token: serviceToken('live', ['openre.session.end']) });
+            assert.notStrictEqual(end.status, 200, `${why}: no door to end a stream in`);
+        } finally { await api.close(); }
+    }
+});
+
+t('a stream in the door feeds its places: Live\'s feed of it is refused, no place gets it twice', async () => {
+    const api = await bootApi({ env: { OPENRE_LIVE_FEED: 'on', OPENRE_RTMP_DOOR: '1', OPENRE_RTMP_DOOR_PLACES: '1', OV_OAUTH_CLIENT_SECRET: 'test-secret' } });
+    try {
+        const { store } = api.rt;
+        const { definition } = await store.definitions.create({ owner_subject: OWNER, protocols: ['rtmp'], title: 'Slot 12', external_refs: [{ service: 'live', type: 'managed_stream', id: '12' }] });
+        await store.outputs.createDestination(definition.id, { platform: 'custom', name: 'one', server_url: 'rtmp://127.0.0.1:1/app', stream_key: 'fixture-dest' });
+        const as = { token: serviceToken('live', ['openre.stream.write']), headers: { 'X-OV-Subject': OWNER } };
+        const announce = () => request(api.base, 'POST', '/api/v1/live-feeds', { ...as, body: { live_slot_id: '12', live_stream_id: '9101', codecs: { video: { codecs: [{}], encodings: [{}] } } } });
+        assert.strictEqual((await announce()).body.code, 'openre.worker_unavailable', 'without the door: Live\'s feed is taken (no WebRTC worker here)');
+        const w = await store.workers.register({ kind: 'rtmp-ingest' });
+        const a = await store.sessions.admit({ definition, key: null, protocol: 'rtmp', worker: w, source: 'door' });
+        const r = await announce();
+        assert.deepStrictEqual([r.status, r.body.code], [409, 'openre.feed_in_door']);
+        await store.sessions.finish(a.session.id, { reason: 'publisher_disconnected' });
+        assert.strictEqual((await announce()).body.code, 'openre.worker_unavailable', 'the door stream gone: Live\'s feed again');
+        // The gap: Live's feed session ended, the door's session starts at the worker's next beat. The worker lists the
+        // slot of its waiting door stream; Live's feed of that slot is refused meanwhile, of another slot it is not.
+        await store.workers.setEndpoints(w.id, { flvPort: 1, door_streams: 1, door_waiting: ['live:managed_stream:13'] });
+        assert.strictEqual((await announce()).body.code, 'openre.worker_unavailable', 'another slot waits: not this one');
+        await store.workers.setEndpoints(w.id, { flvPort: 1, door_streams: 2, door_waiting: ['live:managed_stream:12', 'live:managed_stream:13'] });
+        const waiting = await announce();
+        assert.deepStrictEqual([waiting.status, waiting.body.code], [409, 'openre.feed_in_door'], 'a door stream of the slot waits for its session');
+        await store.workers.lose(w.id, 'test');
+        assert.strictEqual((await announce()).body.code, 'openre.worker_unavailable', 'the worker gone: nothing waits any more');
+    } finally { await api.close(); }
 });
 
 t.run();
