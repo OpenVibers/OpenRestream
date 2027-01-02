@@ -34,7 +34,10 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   that already ended, or any answer after the take-over or the stop, changes nothing; between two files no card plays,
   `cardArgsOf` → null), marked "Recorded
   <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe and the
-  recording stops. No worker starts a rerun session yet.
+  recording stops. The sessions are `workers/rerun-sessions.js`, run by the RTMP ingest worker each heartbeat:
+  `media_info.source` 'rerun' (`rerun: true` in answers and events, not recorded, not live-posted, outputs only where
+  `catalogue.rerunsOf` allows, by hand too (`startDestination`: `openre.rerun_not_here`), and so its chat read and written
+  and keys from accounts; never raided from; a draining worker counts its reruns until each is ended); `store.sessions.admit` of a real publisher ends an open rerun (`streamer_live`).
 - **Who came from where:** `server/audience.js` (`OPENRE_AUDIENCE`, off by default, needs `OPENRE_SECRETS_KEY`): the
   coordinator writes each live session's places once a minute to `audience_minutes` (viewers or null with why, lines,
   people, came_back, paid; counts only) and "wrote before" to `audience_writers` (an HMAC of stream + platform + writer

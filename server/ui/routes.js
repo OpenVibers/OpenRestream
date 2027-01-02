@@ -296,7 +296,7 @@ function createUiRouter({ rt, auth, limits = null, liveLink = null }) {
                 streams: await one("SELECT count(*) AS n FROM stream_definitions WHERE state <> 'archived'"),
                 destinations: await one('SELECT count(*) AS n FROM destinations'),
                 sessions: await one('SELECT count(*) AS n FROM ingest_sessions'),
-                live: await one("SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live')"),
+                live: await one("SELECT count(*) AS n FROM ingest_sessions WHERE state IN ('starting', 'live') AND COALESCE(NULLIF(media_info, '')::jsonb ->> 'source', '') <> 'rerun'"),
             };
             figuresCache = { at: Date.now(), value };
             return value;
@@ -458,7 +458,8 @@ ${FRONT_FAQ.map((f) => `<details><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p
     async function streamTable(list) {
         return kit.list(await Promise.all(list.map(async d => {
             const open = (await store.sessions.openFor(d.id))[0];
-            return kit.row({ href: '/streams/' + d.id, mark: kit.icon('live'), title: d.title, sub: open ? 'Live now' : 'Ready for your next broadcast', meta: d.state, badge: open ? kit.badge(open.state, 'live') : '' });
+            const sub = open ? (open.rerun ? 'A rerun plays now' : 'Live now') : 'Ready for your next broadcast';
+            return kit.row({ href: '/streams/' + d.id, mark: kit.icon('live'), title: d.title, sub, meta: d.state, badge: open ? kit.badge(open.rerun ? 'rerun' : open.state, open.rerun ? '' : 'live') : '' });
         })));
     }
 
@@ -578,7 +579,7 @@ ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th>
                 return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[kindOf(x.shape)] ? ` · ${SHAPE_WORDS[kindOf(x.shape)]}${fitOf(x.shape) === 'blurred_sides' ? ', blurred sides' : ''}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
 <td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
-<td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
+<td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : store.outputs.carries(x, open) ? form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' }) : `<span class="muted">${esc(catalogue.rerunsOf(x).why)}</span> `) : ''}
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
 <h3>Add a destination</h3>${form(req, `/streams/${d.id}/destinations`, destinationFields({}))}</div>
