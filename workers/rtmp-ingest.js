@@ -216,8 +216,16 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
         const p = publishers.get(id);
         if (!p) return;
         if (p.door) {
-            p.push = createDoorPush({ rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.doorId}.flv`, liveUrl: p.door.live_url, holdS: p.door.hold_s, config, log,
-                onGiveUp: () => { p.endReason = 'live_away'; stopNms(id); } });
+            p.push = createDoorPush({ rawUrl: `http://127.0.0.1:${endpoints.flvPort}/raw/live/${p.doorId}.flv`, liveUrl: p.door.live_url, holdS: p.door.hold_s, video: p.door.video, config, log,
+                onGiveUp: () => { p.endReason = 'live_away'; stopNms(id); },
+                // Video Live's server cannot take: Live says it to the streamer; OBS's log gets the same words, then it closes.
+                onRefused: (why) => {
+                    p.endReason = why.reason;
+                    door.refused(p.door.stream_ref, why);
+                    const s = nms(id);
+                    try { if (s) s.sendStatusMessage(s.publishStreamId, 'error', 'NetStream.Publish.Rejected', why.words); } catch { /* socket already gone */ }
+                    stopNms(id);
+                } });
             p.push.start();
             await countDoor();
             return;

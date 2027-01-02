@@ -130,8 +130,12 @@ function load(env = process.env) {
             staleMs: 600000,
             maxCached: 10000,
             retryMs: 500,
-            bufferMs: 6000,
-            bufferBytes: 12 * 1024 * 1024,
+            // OBS's own default is a key frame every 250 frames (8.3 s at 30 fps): 12 s keeps one. 20 streams at 6 Mb/s
+            // keep about 125 MB (test/rtmp-door.test.js measures it); 16 MB a stream is the most, 320 MB for 20.
+            bufferMs: 12000,
+            bufferBytes: 16 * 1024 * 1024,
+            noPictureMs: 15000, // no key frame by then: refused in words (no picture), not held in silence
+            tellMs: 60000, // a refusal is told to Live once a minute a stream and reason (OBS reconnects by itself)
         },
 
         // ── Ingest (JSMPEG) ─────────────────────────────────────

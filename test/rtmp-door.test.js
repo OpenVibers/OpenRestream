@@ -7,12 +7,13 @@ const { load } = require('../server/config');
 const { createRtmpDoor, checkAnswer } = require('../server/rtmp-door');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
-const { createGop, createDoorPush } = require('../workers/rtmp-door');
+const { createGop, createDoorPush, enhancedOf, videoOf, isKeyframe, isVideoHeader, isEnd } = require('../workers/rtmp-door');
+const { flvTag, flvParser } = require('../workers/hold-relay');
 const { bootApi, request, serviceToken, manualClock, suite } = require('./helpers');
 
 const t = suite('rtmp-door');
 const KEY = 'the-obs-key-of-slot-twelve';
-const YES = { stream_ref: 'live:managed_stream:12', slot_ref: 'live:slot:3', user_ref: 'live:user:45', live_url: 'rtmp://127.0.0.1:1935/live/door-12', hold_s: 90 };
+const YES = { stream_ref: 'live:managed_stream:12', slot_ref: 'live:slot:3', user_ref: 'live:user:45', live_url: 'rtmp://127.0.0.1:1935/live/door-12', hold_s: 90, video: ['avc'] };
 
 function fakeLive() {
     const f = { asks: [], answer: () => ({ status: 200, body: YES }) };
@@ -107,9 +108,114 @@ t('only a plain RTMP address on this machine is taken from Live', () => {
         assert.strictEqual(checkAnswer({ ...YES, live_url }), null, live_url);
     }
     assert.strictEqual(checkAnswer({ ...YES, stream_ref: 'a/b' }), null);
+    assert.deepStrictEqual(checkAnswer({ ...YES, video: undefined }).video, ['avc'], 'Live says nothing: H.264 only');
+    assert.deepStrictEqual(checkAnswer({ ...YES, video: ['hevc', 'vp9', 'x', 'avc'] }).video, ['avc', 'hevc'], 'only what the door passes on');
+    assert.deepStrictEqual(checkAnswer({ ...YES, video: ['vp9'] }).video, ['avc']);
+});
+
+// Tags as node-media-server passes them on: it takes OBS's FourCC off HEVC (id 12) and AV1 (id 13).
+const V = (...bytes) => ({ type: 9, ts: 0, data: Buffer.from(bytes) });
+const meta = (codecid) => {
+    const n = Buffer.alloc(8);
+    n.writeDoubleBE(codecid);
+    return { type: 18, ts: 0, data: Buffer.concat([Buffer.from('\x02\x00\x0aonMetaData\x08\x00\x00\x00\x01\x00\x0cvideocodecid\x00', 'latin1'), n, Buffer.from([0, 0, 9])]) };
+};
+
+t('enhanced RTMP: HEVC and AV1 get their FourCC back; sequence starts, key frames and ends are known in both forms', () => {
+    const hevcHead = enhancedOf(V(0x1c, 0, 0, 0, 0, 0xaa, 0xbb));
+    assert.deepStrictEqual([...hevcHead.data], [0x90, ...Buffer.from('hvc1'), 0xaa, 0xbb], 'sequence start: key, packet type 0');
+    const hevcKey = enhancedOf(V(0x1c, 1, 0, 0, 0x21, 0xcc));
+    assert.deepStrictEqual([...hevcKey.data], [0x91, ...Buffer.from('hvc1'), 0, 0, 0x21, 0xcc], 'HEVC frames keep their composition time');
+    const av1Inter = enhancedOf(V(0x2d, 1, 0, 0, 0, 0xdd));
+    assert.deepStrictEqual([...av1Inter.data], [0xa1, ...Buffer.from('av01'), 0xdd], 'AV1 frames have none');
+    assert.deepStrictEqual([...enhancedOf(V(0x1c, 2, 0, 0, 0)).data], [0x92, ...Buffer.from('hvc1')]);
+    const avc = V(0x17, 1, 0, 0, 0, 0xee);
+    assert.strictEqual(enhancedOf(avc), avc, 'H.264 as it is');
+    assert.deepStrictEqual([hevcHead, hevcKey, av1Inter].map(x => [isVideoHeader(x), isKeyframe(x)]), [[true, false], [false, true], [false, false]]);
+    assert.deepStrictEqual([isVideoHeader(V(0x17, 0)), isKeyframe(avc), isKeyframe(V(0x27, 1)), isEnd(V(0x17, 2))], [true, true, false, true]);
+    assert.strictEqual(isKeyframe(V(0xd1, ...Buffer.from('hvc1'))), false, 'an enhanced command frame (type 5) is no key frame');
+    assert.deepStrictEqual([isEnd(V(0x92, ...Buffer.from('hvc1'))), isEnd(V(0x91, 2))], [true, false]);
+    assert.deepStrictEqual([videoOf(avc), videoOf(hevcKey), videoOf(av1Inter), videoOf(V(0x22, 0)), videoOf({ type: 8, data: Buffer.from([0xaf, 1]) })], ['avc', 'hevc', 'av1', 'other', null]);
+    // OBS's metadata names the video (a number, or the FourCC as a number): VP9 never reaches the door as frames.
+    assert.deepStrictEqual([7, 12, Buffer.from('vp09').readUInt32BE(), Buffer.from('av01').readUInt32BE(), 4].map(n => videoOf(meta(n))), ['avc', 'hevc', 'vp9', 'av1', 'other']);
+});
+
+/** A publisher's loopback FLV of these tags (then it stays open), and an ffmpeg that is never there. */
+async function fakeSource(tags) {
+    const source = http.createServer((_req, res) => { res.writeHead(200); res.write(Buffer.from([0x46, 0x4c, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0])); for (const x of tags) res.write(flvTag(x.type, x.ts, x.data)); });
+    await new Promise(r => source.listen(0, '127.0.0.1', r));
+    const written = [];
+    const spawnImpl = () => {
+        const p = new EventEmitter();
+        p.stdin = new PassThrough();
+        p.stdin.on('data', (c) => written.push(c));
+        p.kill = () => {};
+        p.stdin.on('finish', () => setImmediate(() => p.emit('exit', 0)));
+        return p;
+    };
+    return { url: `http://127.0.0.1:${source.address().port}/raw/live/x.flv`, written, spawnImpl, close: () => { source.closeAllConnections(); source.close(); } };
+}
+
+t('video Live\'s server cannot take, or no picture: refused in plain words, nothing pushed, never a silent wait', async () => {
+    const config = load({ OPENRE_RTMP_DOOR: '1' });
+    config.rtmpDoor.noPictureMs = 150;
+    const cases = [
+        { tags: [meta(Buffer.from('vp09').readUInt32BE())], video: ['avc', 'hevc'], want: { reason: 'video_not_taken', video: 'vp9', words: /cannot take VP9 video yet\. In OBS, pick an H\.264 encoder: Settings, Output, Video Encoder/ } },
+        { tags: [V(0x1c, 0, 0, 0, 0, 1), V(0x1c, 1, 0, 0, 0, 2)], video: ['avc'], want: { reason: 'video_not_taken', video: 'hevc', words: /HEVC \(H\.265\)/ } },
+        { tags: [{ type: 8, ts: 0, data: Buffer.from([0xaf, 1, 0]) }], video: ['avc'], want: { reason: 'no_picture', video: null, words: /^No picture reached OpenVibe\.Live\./ } },
+    ];
+    for (const c of cases) {
+        const src = await fakeSource(c.tags);
+        const why = [];
+        const push = createDoorPush({ rawUrl: src.url, liveUrl: 'rtmp://127.0.0.1:1937/live/x', holdS: 60, video: c.video, config, log: { log() {}, warn() {} }, spawnImpl: src.spawnImpl, onRefused: (w) => why.push(w) });
+        try {
+            push.start();
+            const t0 = Date.now();
+            while (!why.length && Date.now() - t0 < 2000) await new Promise(r => setTimeout(r, 20));
+            assert.strictEqual(why.length, 1, c.want.reason);
+            assert.deepStrictEqual([why[0].reason, why[0].video], [c.want.reason, c.want.video]);
+            assert.match(why[0].words, c.want.words);
+            assert.strictEqual(src.written.length, 0, 'nothing went to Live\'s server');
+        } finally { push.end(); src.close(); }
+    }
+});
+
+t('HEVC that Live\'s server takes goes on as enhanced RTMP, from its key frame', async () => {
+    const src = await fakeSource([V(0x1c, 0, 0, 0, 0, 0xaa), V(0x1c, 1, 0, 0, 0, 0xbb), V(0x2c, 1, 0, 0, 0, 0xcc)]);
+    const config = load({ OPENRE_RTMP_DOOR: '1' });
+    const push = createDoorPush({ rawUrl: src.url, liveUrl: 'rtmp://127.0.0.1:1937/live/x', holdS: 60, video: ['avc', 'hevc'], config, log: { log() {}, warn() {} }, spawnImpl: src.spawnImpl, onRefused: () => assert.fail('refused') });
+    try {
+        push.start();
+        const t0 = Date.now();
+        while (push.stats().buffered_bytes < 2 && Date.now() - t0 < 2000) await new Promise(r => setTimeout(r, 20));
+        await new Promise(r => setTimeout(r, 50));
+        const out = [];
+        flvParser((x) => out.push(x.data[0].toString(16) + x.data.subarray(1, 5).toString('latin1')))(Buffer.concat(src.written));
+        assert.deepStrictEqual(out, ['90hvc1', '91hvc1', 'a1hvc1'], 'the header, then the key frame and the next');
+        assert.strictEqual(push.stats().video, 'hevc');
+    } finally { push.end(); src.close(); }
+});
+
+t('Live is told of a refusal with its token, once a minute a stream and reason', async () => {
+    const f = fakeLive();
+    const clock = manualClock();
+    const d = door(f, clock, []);
+    f.answer = () => ({ status: 200 });
+    const why = { reason: 'video_not_taken', video: 'hevc', words: 'OpenVibe.Live cannot take HEVC (H.265) video yet.' };
+    assert.strictEqual(await d.refused(YES.stream_ref, why), true);
+    assert.deepStrictEqual(f.asks, [{ url: 'http://live.test/internal/openre/rtmp-door/refused', auth: 'Bearer tok-live', body: { stream_ref: YES.stream_ref, ...why } }]);
+    clock.advance(59000);
+    assert.strictEqual(await d.refused(YES.stream_ref, why), false, 'OBS reconnecting: not told again within the minute');
+    assert.strictEqual(await d.refused('live:managed_stream:13', why), true, 'another stream is');
+    clock.advance(1000);
+    f.answer = () => 'away';
+    assert.strictEqual(await d.refused(YES.stream_ref, why), false, 'Live away: not heard, and nothing throws');
+    assert.strictEqual(f.asks.length, 3);
 });
 
 t('the buffer keeps the frames since the key frame, at most its time and bytes, then none until the next key frame', () => {
+    const c = load({}).rtmpDoor;
+    assert.deepStrictEqual([c.bufferMs, c.bufferBytes], [12000, 16 * 1024 * 1024], 'OBS\'s own key frame interval (250 frames, 8.3 s at 30 fps) fits');
     const gop = createGop({ maxMs: 6000, maxBytes: 12 * 1024 * 1024 });
     const frame = (ts, key, size = 1000) => ({ type: 9, ts, data: Buffer.concat([Buffer.from([key ? 0x17 : 0x27, 1]), Buffer.alloc(size)]) });
     assert.strictEqual(gop.add(frame(0, false)), false, 'nothing before a key frame');
@@ -123,6 +229,24 @@ t('the buffer keeps the frames since the key frame, at most its time and bytes, 
     gop.add(frame(6160, true));
     for (let i = 1; i <= 12; i++) gop.add(frame(6160 + i, false, 1024 * 1024));
     assert.ok(gop.bytes() <= 12 * 1024 * 1024 && gop.frames().length === 0, '12 MB: dropped');
+});
+
+t('what the buffer costs with 20 streams: OBS\'s 250-frame key frame interval at 30 fps and 6 Mb/s', () => {
+    const c = load({}).rtmpDoor;
+    const frame = 6e6 / 8 / 30; // 25 kB a frame
+    const gops = Array.from({ length: 20 }, () => createGop({ maxMs: c.bufferMs, maxBytes: c.bufferBytes }));
+    global.gc?.();
+    const before = process.memoryUsage().arrayBuffers;
+    const cpu = process.cpuUsage();
+    for (let i = 0; i < 250; i++) { // the whole interval, just before its next key frame: the most it keeps
+        for (const g of gops) g.add({ type: 9, ts: Math.round(i * 1000 / 30), data: Buffer.concat([Buffer.from([i ? 0x27 : 0x17, 1]), Buffer.alloc(frame)]) });
+    }
+    const kept = gops.reduce((n, g) => n + g.bytes(), 0);
+    const used = process.memoryUsage().arrayBuffers - before;
+    const ms = (process.cpuUsage(cpu).user + process.cpuUsage(cpu).system) / 1000;
+    console.log(`  20 streams keep ${(kept / 1048576).toFixed(0)} MB (${(used / 1048576).toFixed(0)} MB more buffers), ${gops[0].ms()} ms each; keeping 8.3 s of frames took ${ms.toFixed(0)} ms of processor`);
+    assert.ok(gops.every(g => g.frames().length === 250 && g.ms() >= 8266), 'each keeps the whole 250-frame interval');
+    assert.ok(kept <= 20 * c.bufferBytes && kept < 200 * 1048576, `${kept} bytes`);
 });
 
 t('Live away longer than hold_s: tried again and again, then OBS is closed; the address is never logged', async () => {

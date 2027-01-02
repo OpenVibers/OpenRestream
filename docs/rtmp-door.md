@@ -36,7 +36,7 @@ Answers:
 
 | Status | Body | Meaning |
 |---|---|---|
-| 200 | `{ "stream_ref", "slot_ref", "user_ref", "live_url", "hold_s" }` | Live's key: let it in |
+| 200 | `{ "stream_ref", "slot_ref", "user_ref", "live_url", "hold_s", "video" }` | Live's key: let it in |
 | 403 | anything | a bad key for this address, a banned account or a banned address: refused |
 | 404 | anything | Live does not know the key: refused |
 | other, or no answer in 2 s | | Live is away (see below) |
@@ -52,6 +52,8 @@ The fields of a 200:
   publish is refused.
 - `hold_s` (optional, whole seconds, 10 to 3600, 120 when left out): how long OBS is kept connected while Live's RTMP
   server does not take the push. After that OpenRestream closes OBS's connection (OBS then reconnects by itself).
+- `video` (optional): the video Live's RTMP server takes, of `"avc"` (H.264), `"hevc"` and `"av1"`. Left out (or none
+  of these): `["avc"]`. Video outside it is never pushed (see "Video Live cannot take").
 
 Rules on OpenRestream's side:
 
@@ -64,11 +66,13 @@ Rules on OpenRestream's side:
 ## 2. The push (Live receives)
 
 The ingest worker that holds OBS's connection pushes to `live_url` with ffmpeg, RTMP, `-c copy` (no encode): the
-video and audio OBS sends (AVC or HEVC, AAC), with metadata that ffmpeg writes. For Live it looks like an encoder
+video and audio OBS sends (H.264, or HEVC and AV1 as enhanced RTMP with their FourCC `hvc1` and `av01`, as ffmpeg
+6.1 writes them; AAC), with metadata that ffmpeg writes. For Live it looks like an encoder
 that publishes to its own RTMP server from `127.0.0.1`.
 
 - When Live's server drops the push (Live restarts), OBS stays connected. OpenRestream keeps the metadata, the
-  sequence headers and the frames since the last key frame (at most 6 s and 12 MB; more than that and it keeps
+  sequence headers and the frames since the last key frame (at most 12 s and 16 MB, so OBS's own default of a key frame every 250 frames, 8.3 s at 30 fps, fits; more than that
+  and it keeps
   nothing until the next key frame). It tries again every 500 ms. Each new push starts with the headers and a key
   frame, and timestamps go on from where they were, never backwards.
 - OBS leaves (a proper end or a dropped connection): the push ends at once, the way a real end looks to Live
@@ -76,6 +80,26 @@ that publishes to its own RTMP server from `127.0.0.1`.
 - Live should accept a new publish on the same `live_url` right after a restart, and treat it as the same stream
   going on. Live decides whether a `live_url` is good for one publish or for as long as the stream lasts. The door
   uses the same address until the stream ends.
+
+## Video Live cannot take (OpenRestream calls)
+
+OBS may send HEVC, AV1 or VP9 (enhanced RTMP). What Live's server does not take (its `video`), VP9 (OpenRestream's
+RTMP server cannot pass it on), any other video, or no key frame in the first 15 s is never pushed: OpenRestream tells
+Live, writes the same words in OBS's log (an `onStatus` error), and closes OBS's connection at once.
+
+```
+POST {OV_LIVE_INTERNAL_URL}/internal/openre/rtmp-door/refused
+Authorization: Bearer <OpenRestream's Network service token, audience openvibe.live>
+Content-Type: application/json
+
+{ "stream_ref": "live:managed_stream:12", "reason": "video_not_taken", "video": "hevc",
+  "words": "OpenVibe.Live cannot take HEVC (H.265) video yet. In OBS, pick an H.264 encoder: Settings, Output, Video Encoder (x264, or an H.264 one of your graphics card)." }
+```
+
+- `reason`: `video_not_taken` (`video` is `avc`, `hevc`, `av1`, `vp9` or `other`) or `no_picture` (`video` null).
+- `words`: what Live shows the streamer where they go live, as it is. Live may write its own for a `reason` it knows.
+- Sent once a minute for a stream and reason (OBS reconnects by itself, and is refused again). Any 2xx is taken; the
+  answer changes nothing, and Live not answering in 2 s only costs the message.
 
 ## 3. Ending, kicking and banning (Live calls)
 
@@ -118,9 +142,12 @@ generation takes new publishes, and the draining one keeps its streams until OBS
 
 ## Tests
 
-- `test/rtmp-door.test.js`: the switch; a key asked once a minute with the token and the address; another address
+- `test/rtmp-door.test.js`: HEVC and AV1 with their FourCC again, key frames and ends in both forms, the video from
+  OBS's metadata (VP9); refused in words, nothing pushed (VP9, HEVC to an H.264-only Live, no picture); Live told once
+  a minute; what the buffer costs with 20 streams (printed); the switch; a key asked once a minute with the token and the address; another address
   asked again; two at once one question; Live away (the last yes for 10 minutes, a ban not undone); only loopback
   `live_url`; the bounded buffer; the end route and the counts on the API.
-- `test/rtmp-door-e2e.test.js` (real ffmpeg): a wrong key refused in under 1 s; Live's RTMP server stopped for 8 s
+- `test/rtmp-door-e2e.test.js` (real ffmpeg): a wrong key refused in under 1 s; HEVC from an enhanced-RTMP encoder
+  at Live as HEVC that decodes; HEVC to an H.264-only Live refused in words within 1 s, nothing pushed; Live's RTMP server stopped for 8 s
   mid-stream and started again, with one OBS connection throughout, a decodable picture within 2 s, timestamps never
   backwards and the buffer bounded; OBS leaving and Live's end passed on within 1 s; a drain keeps the stream.

@@ -45,8 +45,9 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
 - **The RTMP door for Live's keys** (`OPENRE_RTMP_DOOR`, off by default; `docs/rtmp-door.md` is the contract with Live):
   `server/rtmp-door.js` asks Live about a key OpenRestream does not know (cached by a hash of key and address, Live away:
   the last yes for 10 minutes, forgotten when Live ends the stream); `workers/rtmp-door.js` pushes it `-c copy` to Live's
-  loopback RTMP server and keeps OBS connected while Live restarts (headers + frames since the key frame, at most 6 s and
-  12 MB); `server/api/rtmp-door.js` is Live's end (`POST /internal/rtmp-door/:stream_ref/end`) and the count in health.
+  loopback RTMP server and keeps OBS connected while Live restarts (headers + frames since the key frame, at most 12 s and
+  16 MB; HEVC and AV1 as enhanced RTMP with their FourCC; video Live's answer does not name, VP9 or no picture is refused,
+  Live told at `POST /internal/openre/rtmp-door/refused` with the streamer's words); `server/api/rtmp-door.js` is Live's end (`POST /internal/rtmp-door/:stream_ref/end`) and the count in health.
   Door streams are in the worker's memory only (`dor_` ids), never a session row; their own destinations are not served yet.
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).

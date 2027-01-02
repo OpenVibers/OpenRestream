@@ -33,6 +33,10 @@ function run(args) {
 const obs = (url) => run(['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15', '-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '15', '-c:a', 'aac', '-b:a', '64k', '-f', 'flv', url]);
 
+/** OBS with HEVC: ffmpeg writes it as enhanced RTMP (FourCC hvc1), as OBS does. */
+const obsHevc = (url) => run(['-hide_banner', '-loglevel', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15', '-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
+    '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=none:pools=1', '-g', '15', '-c:a', 'aac', '-b:a', '64k', '-f', 'flv', url]);
+
 /** Live's RTMP server on this machine: takes one publisher and writes what it gets, timestamps as they came. */
 function liveServer(port) {
     const p = run(['-hide_banner', '-loglevel', 'error', '-probesize', '500000', '-analyzeduration', '500000', '-listen', '1', '-i', `rtmp://127.0.0.1:${port}/live/door-12`,
@@ -53,14 +57,21 @@ let url;
 let livePort;
 let exits = 0;
 const asks = [];
+const refusals = [];
 
 function fakeLiveFetch(u, opts) {
     if (String(u).endsWith('/oauth/token')) return Promise.resolve(new Response(JSON.stringify({ access_token: 'tok-live', expires_in: 300 }), { status: 200 }));
     if (String(u).endsWith('/internal/openre/rtmp-key')) {
         const { key } = JSON.parse(opts.body);
         asks.push({ key, at: Date.now() });
-        if (key !== 'live-key-12') return Promise.resolve(new Response('{}', { status: 403 }));
-        return Promise.resolve(new Response(JSON.stringify({ stream_ref: REF, slot_ref: 'live:slot:3', user_ref: 'live:user:45', live_url: `rtmp://127.0.0.1:${livePort}/live/door-12`, hold_s: 120 }), { status: 200 }));
+        if (!['live-key-12', 'live-key-hevc', 'live-key-h264-only'].includes(key)) return Promise.resolve(new Response('{}', { status: 403 }));
+        const video = key === 'live-key-hevc' ? { video: ['avc', 'hevc'] } : {};
+        const ref = key === 'live-key-12' ? REF : `live:managed_stream:${key}`;
+        return Promise.resolve(new Response(JSON.stringify({ stream_ref: ref, slot_ref: 'live:slot:3', user_ref: 'live:user:45', live_url: `rtmp://127.0.0.1:${livePort}/live/door-12`, hold_s: 120, ...video }), { status: 200 }));
+    }
+    if (String(u).endsWith('/internal/openre/rtmp-door/refused')) {
+        refusals.push({ ...JSON.parse(opts.body), auth: opts.headers.Authorization, at: Date.now() });
+        return Promise.resolve(new Response(null, { status: 204 }));
     }
     return Promise.resolve(new Response('{}', { status: 404 }));
 }
@@ -86,6 +97,42 @@ t('a wrong key is refused in under 1 s', async () => {
     assert.ok(ask, 'asked of Live');
     assert.ok(p.exitedAt - ask.at < 1000, `refused ${p.exitedAt - ask.at} ms after Live was asked`);
     assert.strictEqual(ingest.doorStreams().length, 0);
+});
+
+t('OBS sends HEVC (enhanced RTMP) and Live\'s server takes HEVC: it goes on as HEVC, a picture that decodes', async () => {
+    const live = liveServer(livePort);
+    await sleep(300);
+    const enc = obsHevc(`${url}/live-key-hevc`);
+    await waitFor(() => live.video().length > 15, { what: 'HEVC pictures at Live', timeoutMs: 15000 });
+    assert.strictEqual(ingest.doorStreams()[0].video, 'hevc');
+    enc.kill('SIGKILL');
+    await live.exited;
+    const file = path.join(rt.dir, 'hevc.flv');
+    fs.writeFileSync(file, Buffer.concat(live.bytes));
+    const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', file], { encoding: 'utf8' });
+    assert.strictEqual(probe.stdout.trim(), 'hevc', probe.stderr);
+    const decode = spawnSync('ffmpeg', ['-v', 'error', '-i', file, '-frames:v', '1', '-f', 'null', '-'], { encoding: 'utf8' });
+    assert.strictEqual(decode.status, 0, `a decodable picture: ${decode.stderr}`);
+    await waitFor(() => ingest.doorStreams().length === 0, { what: 'the door stream gone' });
+    assert.strictEqual(refusals.length, 0);
+});
+
+t('HEVC where Live\'s server takes only H.264: refused in plain words within 1 s, Live told once, nothing pushed', async () => {
+    const live = liveServer(livePort);
+    const enc = obsHevc(`${url}/live-key-h264-only`);
+    await waitFor(() => refusals.length === 1, { what: 'Live told', timeoutMs: 10000 });
+    await enc.exited;
+    const [r] = refusals;
+    assert.strictEqual(r.stream_ref, 'live:managed_stream:live-key-h264-only');
+    assert.deepStrictEqual([r.reason, r.video, r.auth], ['video_not_taken', 'hevc', 'Bearer tok-live']);
+    assert.match(r.words, /cannot take HEVC \(H\.265\) video yet\. In OBS, pick an H\.264 encoder/);
+    const asked = asks.find(a => a.key === 'live-key-h264-only').at;
+    assert.ok(enc.exitedAt - asked < 1000, `OBS closed ${enc.exitedAt - asked} ms after Live was asked`);
+    await sleep(500);
+    assert.strictEqual(live.tags.length, 0, 'nothing reached Live\'s server');
+    live.kill('SIGKILL');
+    await live.exited;
+    await waitFor(() => ingest.doorStreams().length === 0, { what: 'the door stream gone' });
 });
 
 let first;

@@ -293,7 +293,8 @@ OBS keeps running while Live is updated (step 6, first half; `OPENRE_RTMP_DOOR=o
 answers cached 60 s by a hash of the key and address, Live away: the last yes counts for 10 minutes; the key is never
 logged or stored). The ingest worker then holds OBS's connection and pushes the stream as it is to Live's RTMP server
 on this machine (`workers/rtmp-door.js`); when Live restarts, OBS stays connected and the push starts again with the
-headers and a key frame, timestamps going on. Live ends a stream with `POST /internal/rtmp-door/:stream_ref/end`;
+headers and a key frame, timestamps going on. HEVC and AV1 from OBS (enhanced RTMP) go on where Live's answer says its
+server takes them; other video (VP9 too) is refused, and Live is told in words for the streamer. Live ends a stream with `POST /internal/rtmp-door/:stream_ref/end`;
 `/api/health` (`rtmp_door`) and `/metrics` (`openre_rtmp_door_streams`) count them. The contract with Live, and the
 order of the cutover, is [docs/rtmp-door.md](docs/rtmp-door.md).
 

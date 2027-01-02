@@ -4,7 +4,8 @@
  * does not know is asked of OpenVibe.Live, and the ingest worker that holds OBS's connection passes the stream on to
  * Live's own RTMP server on this machine (workers/rtmp-door.js). So an update of Live never cuts OBS.
  *
- *   ask(key, address) → { ok: true, answer: { stream_ref, slot_ref, user_ref, live_url, hold_s } } | { ok: false, error }
+ *   ask(key, address) → { ok: true, answer: { stream_ref, slot_ref, user_ref, live_url, hold_s, video } } | { ok: false, error }
+ *   refused(stream_ref, { reason, video, words }): the video Live cannot take, told to Live (once a minute)
  *
  * POST <OV_LIVE_INTERNAL_URL>/internal/openre/rtmp-key { key, address } with OpenRestream's service token for Live.
  * The key lives only in this request and in memory as a SHA-256 (of the key and the address): never logged, never
@@ -15,6 +16,7 @@ const { createServiceTokenClient } = require('openvibe-sdk/auth');
 const { isLoopback } = require('./feed-source');
 
 const REF = /^[A-Za-z0-9:_.-]{1,80}$/;
+const VIDEO = ['avc', 'hevc', 'av1'];
 const hashOf = (key) => crypto.createHash('sha256').update(String(key)).digest('hex');
 
 /** Live's yes, checked: refs are plain, live_url is plain RTMP on this machine, hold_s whole seconds (10 to 3600). */
@@ -25,7 +27,9 @@ function checkAnswer(b) {
     if (u.protocol !== 'rtmp:' || u.username || u.password || u.search || u.hash || !isLoopback(u.hostname) || !/^\/[A-Za-z0-9._~/-]{1,200}$/.test(u.pathname)) return null;
     const ref = (v) => (v == null ? null : REF.test(String(v)) ? String(v) : null);
     const hold = Number.isInteger(b.hold_s) ? Math.min(3600, Math.max(10, b.hold_s)) : 120;
-    return { stream_ref: String(b.stream_ref), slot_ref: ref(b.slot_ref), user_ref: ref(b.user_ref), live_url: u.href, hold_s: hold };
+    // The video Live's server takes, of what the door passes on (avc, hevc, av1); left out or none of them: AVC only.
+    const video = Array.isArray(b.video) ? VIDEO.filter(v => b.video.includes(v)) : [];
+    return { stream_ref: String(b.stream_ref), slot_ref: ref(b.slot_ref), user_ref: ref(b.user_ref), live_url: u.href, hold_s: hold, video: video.length ? video : ['avc'] };
 }
 
 function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, log = console }) {
@@ -91,7 +95,32 @@ function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, 
         for (const [h, g] of good) if (g.answer.stream_ref === streamRef) good.delete(h);
     }
 
-    return { enabled, ask, forget };
+    /**
+     * OBS sent video Live's server cannot take (or no picture): Live is told, so it says it to the streamer in plain words.
+     * POST <live>/internal/openre/rtmp-door/refused { stream_ref, reason, video, words }; once a minute a stream and reason.
+     */
+    const told = new Map(); // `${stream_ref} ${reason}` → when
+    async function refused(streamRef, { reason, video, words }) {
+        if (!enabled) return false;
+        const t = now();
+        for (const [k, at] of told) if (t - at >= c.tellMs) told.delete(k);
+        const k = `${streamRef} ${reason}`;
+        if (told.has(k) || told.size >= c.maxCached) return false;
+        told.set(k, t);
+        try {
+            const res = await fetchImpl(`${c.liveUrl}/internal/openre/rtmp-door/refused`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await tokens.getToken()}` },
+                body: JSON.stringify({ stream_ref: streamRef, reason, video: video || null, words }),
+                signal: AbortSignal.timeout(c.askTimeoutMs),
+            });
+            res.body?.cancel?.();
+            if (!res.ok) log.warn(`[door] Live did not take the refusal of ${streamRef} (${res.status})`);
+            return res.ok;
+        } catch (err) { log.warn(`[door] Live did not hear the refusal of ${streamRef} (${err.name || 'error'})`); return false; }
+    }
+
+    return { enabled, ask, forget, refused };
 }
 
 module.exports = { createRtmpDoor, checkAnswer, REF };
