@@ -13,9 +13,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const dgram = require('dgram');
-const { rtmpCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeOf, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
+const http = require('http');
+const { rtmpCopyArgs, captionsCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeOf, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
 const { validateDestinationUrl, checkResolvedHost } = require('../../server/destination-url');
 const { roomFullWords } = require('./shape-encodes');
+const { createCaptionsFlv } = require('./captions-flv');
+const { createYouTubeCaptions } = require('../../server/captions/youtube-post');
+const { captionsOf } = require('../../server/catalogue');
 
 /** A free even UDP port (the WebRTC source's ffmpeg takes it and its +1 for RTCP). */
 function freeUdpPort() {
@@ -28,7 +32,7 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true, shapes = null }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true, shapes = null, captions = null }) {
         this.outputId = outputId;
         this.workerId = workerId;
         this.workerGeneration = workerGeneration;
@@ -38,6 +42,12 @@ class OutputRunner {
         this.mayStart = mayStart;
         // The worker's shape encodes (OPENRE_SHAPES), or null: then each place makes its own shape, as before.
         this.shapes = shapes;
+        // The worker's caption lines (restream/captions-feed.js, OPENRE_CAPTIONS), or null: no place gets captions.
+        this.captions = captions;
+        this.captionsPlan = null;
+        this.captionsStop = null;
+        this.captionsWanted = false;
+        this.captionsRecheckMs = 5000;
         this.lease = null;
         this.delivery = null;
         this.deliveryWrites = Promise.resolve();
@@ -115,7 +125,7 @@ class OutputRunner {
         if (!this.canStartOutput()) return;
         if (!dest || !dest.enabled || dest.hold_reason) return this.stop('destination disabled');
         this.platform = dest.platform || 'custom';
-        this.secrets = [dest.stream_key, dest.srt_passphrase].filter(Boolean);
+        this.secrets = [dest.stream_key, dest.srt_passphrase, dest.captions_url].filter(Boolean);
         const v = validateDestinationUrl(dest.server_url, { allowPrivate: this.o.allowPrivateHosts });
         if (!v.ok) return this.fail(v.error, { cooldown: false });
         const resolved = await checkResolvedHost(v.host, { allowPrivate: this.o.allowPrivateHosts, ...(this.lookup ? { lookup: this.lookup } : {}) });
@@ -144,6 +154,7 @@ class OutputRunner {
             if (!prep.ok) return this.scheduleRestart(0, prep.error);
         }
         this.prepareDelivery(dest);
+        this.captionsPlan = this.captionsPlanOf(dest);
         this.spawn(destUrl, resolved.addresses[0]);
     }
 
@@ -207,12 +218,102 @@ class OutputRunner {
         }
     }
 
+    /**
+     * How this place gets captions (docs/captions.md), or null: OPENRE_CAPTIONS, its switch and its language, and a way
+     * its platform takes. YouTube with its ingestion URL kept: one POST a line. A copied RTMP place that takes them in
+     * the video: CEA-608 written into the copy. A place whose video is encoded here (a shape, JSMPEG, WebRTC) gets none
+     * yet.
+     */
+    captionsPlanOf(dest) {
+        if (!this.captions || !this.config.captions?.enabled || !Number(dest.captions) || !dest.captions_lang) return null;
+        const { ways } = captionsOf(dest);
+        const lang = dest.captions_lang;
+        if (dest.platform === 'youtube' && dest.captions_url && ways.includes('http')) return { way: 'http', lang, url: dest.captions_url };
+        const copied = this.source === 'rtmp' && !this.lease && (this.shape?.shape || 'as_is') === 'as_is' && /^http:\/\//.test(this.inputUrl || '');
+        return ways.includes('embedded') && copied ? { way: 'embedded', lang } : null;
+    }
+
+    /**
+     * Captions in the copied video: the loopback FLV read here, through the captions step, into ffmpeg's stdin. The step
+     * passes the video on unchanged after any fault of its own (and when it cannot be made at all, the bytes go straight
+     * in); only the source itself failing ends the run, as it would without captions.
+     */
+    pipeCaptions(proc, plan) {
+        let step = null;
+        try { step = createCaptionsFlv({ log: this.log }); } catch { step = null; }
+        const end = (why) => {
+            if (this.proc !== proc) return;
+            this.note('warn', `the source stopped: ${why}`);
+            try { proc.kill('SIGTERM'); } catch { /* */ }
+        };
+        proc.stdin.on('error', () => { /* ffmpeg closed its input: its exit says why */ });
+        const req = http.get(this.inputUrl, { agent: false, timeout: 10000 }, (res) => {
+            if (res.statusCode !== 200) { res.resume(); return end(`it answered ${res.statusCode}`); }
+            res.on('error', () => end('the connection broke'));
+            if (step) { step.stream.on('error', () => end('the captions step broke')); res.pipe(step.stream).pipe(proc.stdin); } else res.pipe(proc.stdin);
+        });
+        req.on('timeout', () => req.destroy(new Error('no data in time')));
+        req.on('error', (err) => end(err.message === 'no data in time' ? 'no data in time' : 'no connection'));
+        let unfollow = () => {};
+        try { if (step) unfollow = this.captions.follow(this.sessionId, plan.lang, (line) => this.captionsWanted && step.say(line)); } catch { /* no lines: the video goes on */ }
+        return () => { unfollow(); req.destroy(); };
+    }
+
+    /** Captions to YouTube by POST, one line after the other; a slow YouTube drops lines, never holds up the video. */
+    postCaptions(plan) {
+        const yt = createYouTubeCaptions({ url: plan.url, ...(this.config.captions.youtube || {}) });
+        let chain = Promise.resolve();
+        let waiting = 0;
+        let said;
+        return this.captions.follow(this.sessionId, plan.lang, (line) => {
+            if (waiting >= 3 || !this.captionsWanted) return;
+            waiting++;
+            chain = chain.then(() => yt.say(line)).then((r) => {
+                const now = r.sent ? 'sent' : `${r.why}${r.status ? ` (${r.status})` : ''}`;
+                if (now !== said) this.note(r.sent ? 'info' : 'warn', r.sent ? 'captions go to YouTube' : `captions to YouTube: ${now}`);
+                said = now;
+            }, () => {}).finally(() => { waiting--; });
+        });
+    }
+
+    /**
+     * The place's captions for this run. Switched off (or another language, or YouTube's address removed) while it runs,
+     * no more lines go within captionsRecheckMs; switched on, they start with the place's next run. A read that fails
+     * keeps the last answer.
+     */
+    startCaptions(proc, plan) {
+        this.stopCaptions();
+        this.captionsWanted = true;
+        const recheck = setInterval(async () => {
+            try {
+                const d = await this.store.outputs.destinationRow(this.destinationId);
+                this.captionsWanted = Boolean(d && Number(d.captions) && d.captions_lang === plan.lang && (plan.way !== 'http' || d.captions_url_enc));
+            } catch { /* keep the last answer */ }
+        }, this.captionsRecheckMs);
+        recheck.unref?.();
+        let stop = null;
+        try {
+            stop = plan.way === 'embedded' ? this.pipeCaptions(proc, plan) : this.postCaptions(plan);
+        } catch {
+            this.note('warn', 'captions could not start; the video goes on without');
+        }
+        this.captionsStop = () => { clearInterval(recheck); this.captionsWanted = false; stop?.(); };
+    }
+
+    stopCaptions() {
+        const stop = this.captionsStop;
+        this.captionsStop = null;
+        try { stop?.(); } catch { /* */ }
+    }
+
     spawn(destUrl, address = null) {
         const pinned = pinDestUrl(destUrl, address);
         const preset = this.preset || resolvePreset({});
         const shape = this.shape || { shape: 'as_is', cropX: null };
         const overrides = this.overrides || {};
-        const args = withProgress(this.lease?.url ? shareCopyArgs(this.lease.url, pinned.url) : this.source === 'jsmpeg'
+        const plan = this.captionsPlan;
+        const embed = plan?.way === 'embedded' && !this.lease;
+        const args = withProgress(embed ? captionsCopyArgs(pinned.url) : this.lease?.url ? shareCopyArgs(this.lease.url, pinned.url) : this.source === 'jsmpeg'
             ? jsmpegArgs(this.inputUrl, pinned.url, preset, { overrides, ...shape })
             : this.source === 'webrtc'
                 ? webrtcArgs(this.sdpPath, pinned.url, preset, { hasAudio: this.hasAudio, overrides, ...shape })
@@ -223,12 +324,13 @@ class OutputRunner {
         this.note('info', `starting ffmpeg → ${redactUrl(destUrl)}${bin !== this.o.ffmpegPath ? ' (openssl build)' : ''}`);
         let proc;
         try {
-            proc = this.spawnImpl(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+            proc = this.spawnImpl(bin, args, { stdio: [embed ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
         } catch (err) {
             this.onExit(null, `spawn failed: ${err.message}`);
             return;
         }
         this.proc = proc;
+        if (plan) this.startCaptions(proc, plan);
         const startedAt = Date.now();
         this.startedAt = startedAt;
         this.liveThisRun = false;
@@ -412,6 +514,7 @@ class OutputRunner {
 
     onExit(code, raw) {
         this.proc = null;
+        this.stopCaptions();
         this.releaseShape();
         this.endDelivery();
         if (this.stopped) return;
@@ -460,6 +563,7 @@ class OutputRunner {
         if (this.stopped) return;
         message = this.scrub(message);
         this.stopped = true;
+        this.stopCaptions();
         this.endDelivery();
         this.clearTimers();
         this.releaseShape();
@@ -499,6 +603,7 @@ class OutputRunner {
         this.clearTimers();
         const proc = this.proc;
         this.proc = null; // Retired callbacks must no longer report or attest.
+        this.stopCaptions();
         this.retiringProc = proc;
         const exited = proc && new Promise(resolve => {
             const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* */ } }, 5000);

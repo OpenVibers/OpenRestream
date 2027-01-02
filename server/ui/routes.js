@@ -732,6 +732,7 @@ ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(is
 <label for="dest-chat-url">Rumble Live Stream API address (optional, to read its chat${x.has_chat_url ? '; empty keeps the one you saved' : ''})</label><input type="password" id="dest-chat-url" name="chat_url" autocomplete="off" maxlength="2000" aria-describedby="dest-chat-url-hint">
 <p class="muted" id="dest-chat-url-hint">Rumble only: make one on rumble.com/account/livestream-api and paste it here. It is kept secret and used only to read your chat.</p>
 ${x.has_chat_url ? '<div class="ore-options"><label class="ore-option"><input type="checkbox" name="chat_url_remove" value="1"><span><strong>Remove the saved address</strong><span class="muted">Its chat is then no longer read here. A new address pasted above wins.</span></span></label></div>' : ''}
+${config.captions.enabled ? captionFields(x) : ''}
 ${shapeFields(x, around)}
 ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedOpen), body: `<div class="row"><div><label for="dest-quality">Quality (only used when re-encoding)</label>${sel('quality_preset', ['auto', 'low', 'medium', 'high', 'ultra', 'source'], x.quality_preset || 'auto', 'dest-quality')}</div>
 <div><label for="dest-srt-latency">SRT latency (ms)</label><input type="number" id="dest-srt-latency" name="srt_latency_ms" min="20" max="8000" value="${esc(x.srt_latency_ms || '')}"></div>
@@ -741,6 +742,20 @@ ${kit.fold({ title: 'Advanced', meta: 'quality and SRT', open: Boolean(advancedO
 <p class="muted">An enabled destination needs its stream key. To save one without a key, untick enabled: it is kept as a draft and never starts.</p>
 <p class="muted">Recording and visibility on Twitch, YouTube and Kick follow your settings there: OpenRe.Stream sends the video and does not change them.</p>
 <button type="submit">${x.id ? 'Save destination' : 'Add destination'}</button><script>${PICKER_SCRIPT}</script>`;
+    }
+
+    /**
+     * Captions on this place (OPENRE_CAPTIONS, docs/captions.md): the switch, the language of the lines, and for YouTube's
+     * POST way its captions address (a secret: never shown again, empty keeps it).
+     */
+    function captionFields(x) {
+        const saved = x.has_captions_url ? '; empty keeps the one you saved' : '';
+        return `<fieldset class="ore-choice"><legend>Captions</legend><div class="ore-options"><label class="ore-option"><input type="checkbox" name="captions" value="1"${x.captions ? ' checked' : ''}><span><strong>Show captions here</strong><span class="muted">What you say, as text on this place, if it takes captions (Twitch and YouTube do). On: from the next time this place starts. Off: within seconds.</span></span></label></div>
+<label for="dest-captions-lang">Language of the captions</label><input type="text" id="dest-captions-lang" name="captions_lang" maxlength="20" value="${esc(x.captions_lang || '')}" placeholder="en" autocomplete="off" aria-describedby="dest-captions-lang-hint">
+<p class="muted" id="dest-captions-lang-hint">A code such as en, es or pt-BR. Inside the video only Latin letters show.</p>
+<label for="dest-captions-url">YouTube captions address (optional${saved})</label><input type="password" id="dest-captions-url" name="captions_url" autocomplete="off" maxlength="2000" aria-describedby="dest-captions-url-hint">
+<p class="muted" id="dest-captions-url-hint">YouTube only. In Studio set captions to "POST captions to URL" and paste the address here; it is kept secret. Without it, captions go inside the video: set Studio to "Embedded 608/708".</p>
+${x.has_captions_url ? '<div class="ore-options"><label class="ore-option"><input type="checkbox" name="captions_url_remove" value="1"><span><strong>Remove the saved address</strong><span class="muted">Captions then go inside the video. A new address pasted above wins.</span></span></label></div>' : ''}</fieldset>`;
     }
 
     /**
@@ -852,6 +867,12 @@ ${config.outputs.shapes ? fitFields(x) + frameFields(x, around) : `<div class="o
         // the saved address" clears it, unless a new one is pasted in the same save.
         if (String(b.chat_url || '').trim() && out.platform === 'rumble') out.chat_url = b.chat_url;
         else if (b.chat_url_remove === '1' && editing && out.platform === 'rumble') out.chat_url = null;
+        // Captions (OPENRE_CAPTIONS): a form from before them posts no language, so what is saved stays.
+        if (config.captions.enabled && b.captions_lang !== undefined) {
+            Object.assign(out, { captions: b.captions === '1', captions_lang: b.captions_lang });
+            if (String(b.captions_url || '').trim() && out.platform === 'youtube') out.captions_url = b.captions_url;
+            else if (b.captions_url_remove === '1' && editing) out.captions_url = null;
+        }
         const hasKey = Boolean(String(out.stream_key || '').trim()) || Boolean(editing && stored.stream_key_enc);
         if (out.enabled && !hasKey) {
             throw new StoreError(400, 'openre.destination_incomplete', 'Paste the stream key to save an enabled destination, or untick enabled to keep it as a draft that never starts.');

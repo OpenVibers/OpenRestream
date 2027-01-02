@@ -14,6 +14,7 @@
 const path = require('path');
 const { OutputRunner } = require('./restream/output-runner');
 const { createShapeEncodes } = require('./restream/shape-encodes');
+const { createCaptionFeed } = require('./restream/captions-feed');
 const { createWorkerRuntime } = require('./runtime');
 
 function createRestreamWorker({ rt, log = console, exit = (code) => process.exit(code), spawnImpl, lookup }) {
@@ -22,6 +23,8 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
     // OPENRE_SHAPES: places of one session with the same shape and size share one encode, at most shapesRoom at once.
     const shapes = config.outputs.shapes
         ? createShapeEncodes({ room: config.outputs.shapesRoom, ffmpegPath: config.outputs.ffmpegPath, log, ...(spawnImpl ? { spawnImpl } : {}) }) : null;
+    // OPENRE_CAPTIONS: one reader of each session's caption lines for the places that take them (docs/captions.md).
+    const captions = config.captions && config.captions.enabled ? createCaptionFeed({ lines: store.captions, log }) : null;
     let pollTimer = null;
     let closing = false;
     let drainRequests = 0;
@@ -33,7 +36,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             onDrainDeadline: async () => await handOver(),
             onLost: () => { closing = true; clearTimeout(pollTimer); return stopAll('worker lost'); },
             activeCount: () => runners.size,
-            onExit: async () => { closing = true; clearTimeout(pollTimer); shapes?.close(); if (runtime.me) await store.outputs.release(runtime.me.id); },
+            onExit: async () => { closing = true; clearTimeout(pollTimer); shapes?.close(); captions?.close(); if (runtime.me) await store.outputs.release(runtime.me.id); },
         },
     });
 
@@ -118,7 +121,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             // Let the ingest settle before pulling (Live waits 3 s for node-media-server's FLV).
             if (session.live_at && Date.now() - session.live_at < config.outputs.startDelayMs) continue;
             runner = new OutputRunner({ outputId: row.id, destinationId: row.destination_id, inputUrl: input, source: session.protocol, sessionId: session.id, egressBase, store, config, log, spawnImpl, lookup, workerId: runtime.me.id,
-                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch, clock: rt.clock, mayStart, shapes });
+                workerGeneration: runtime.me.generation, outputEpoch: row.delivery_epoch, clock: rt.clock, mayStart, shapes, captions });
             runners.set(row.id, runner);
             runner.start().catch((err) => runner.fail(err.message, { cooldown: false }));
         }
@@ -178,7 +181,7 @@ function createRestreamWorker({ rt, log = console, exit = (code) => process.exit
             drainRequests++;
             try { return await runtime.drainNow(reason); } finally { drainRequests--; }
         },
-        close() { closing = true; clearTimeout(pollTimer); stopAll('closing').catch(() => {}).finally(() => shapes?.close()); runtime.stop(); },
+        close() { closing = true; clearTimeout(pollTimer); stopAll('closing').catch(() => {}).finally(() => { shapes?.close(); captions?.close(); }); runtime.stop(); },
     };
 }
 

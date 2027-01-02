@@ -95,6 +95,14 @@ function rtmpCopyArgs(flvUrl, destUrl) {
 }
 
 /**
+ * The same copy as rtmpCopyArgs, but from stdin (OPENRE_CAPTIONS): the loopback FLV after the captions step
+ * (restream/captions-flv.js), which the runner reads and pipes in. The video stays -c copy.
+ */
+function captionsCopyArgs(destUrl) {
+    return ['-hide_banner', '-loglevel', 'warning', '-f', 'flv', '-i', 'pipe:0', '-c', 'copy', '-fflags', '+nobuffer+discardcorrupt', ...outputArgs(destUrl)];
+}
+
+/**
  * The crop and size for a shape, or null for as it is. The crop takes the whole height of a wide source (the whole
  * width of a taller one) and sits where the streamer placed it: cropX 0 is the left edge, 100 the right, 50 (or none)
  * the middle; cropY the same from the top, for a source taller than the shape. Sizes stay even for H.264; 720 wide
@@ -298,5 +306,5 @@ function redactUrl(value) {
 
 module.exports = {
     QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES, FITS,
-    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
+    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, captionsCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
 };

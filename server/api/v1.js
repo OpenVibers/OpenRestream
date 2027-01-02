@@ -16,7 +16,9 @@
  *                                  words (server/routing/plan.js); ?device=&kbps=&places= also answers what would change
  *                                  with that device's limits (a dry run with the same function; nothing moves)
  *   POST   /api/v1/streams/:id/destinations     openre.output.write
- *   PATCH  /api/v1/destinations/:id             openre.output.write    stream_key / srt_passphrase / chat_token / chat_url are write-only
+ *   PATCH  /api/v1/destinations/:id             openre.output.write    stream_key / srt_passphrase / chat_token / chat_url / captions_url are write-only
+ *                                  (with OPENRE_CAPTIONS: captions, captions_lang, captions_url; 400 openre.captions_not_here
+ *                                  where the platform takes none, with the catalogue's reason)
  *   DELETE /api/v1/destinations/:id             openre.output.write
  *   POST   /api/v1/destinations/:id/test        openre.output.write    URL rules + DNS + TCP reachability
  *   POST   /api/v1/destinations/:id/start|stop  openre.output.write    for the stream's live session

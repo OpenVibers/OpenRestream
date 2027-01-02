@@ -412,6 +412,8 @@ function load(env = process.env) {
         captions: {
             // Off by default: PUT /api/v1/sessions/:id/captions answers openre.captions_off and no line is kept.
             enabled: bool(env.OPENRE_CAPTIONS, false),
+            // Tests only ({ hosts, lookup, isAllowed } for a fake YouTube, set on the loaded config); never from the environment.
+            youtube: {},
         },
 
         // ── Live compatibility (links on the UI only; never a data dependency) ──
