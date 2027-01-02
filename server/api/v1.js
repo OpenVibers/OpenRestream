@@ -628,6 +628,12 @@ function createV1Router({ rt, auth, liveLink = null }) {
         const d = await store.definitions.findByRef('live', 'managed_stream', b.live_slot_id);
         // Only an active stream takes a feed (the worker refuses a disabled one too: that came back as a 502 to retry).
         if (!d || d.state !== 'active' || d.owner_subject !== c.subject) return fail(req, res, 404, 'openre.stream_not_found', 'no active stream here for this Live slot and owner');
+        const openNow = await store.sessions.openFor(d.id);
+        // The RTMP door wins (docs/rtmp-door.md): its session already feeds the stream's places, so Live's copy never
+        // goes there too.
+        if (openNow.some(s => s.media_info && s.media_info.source === 'door')) {
+            return fail(req, res, 409, 'openre.feed_in_door', 'this stream came in through the RTMP door: its places are fed from there, not from Live\'s feed');
+        }
         // The coordinator's rule (store.outputs.canSend): a destination with no stream key or a record-only stream sends
         // nothing, so it is no destination on.
         if (!(await store.outputs.canSend(d.id))) {
@@ -636,7 +642,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
         // A comeback goes to the worker that holds the stream's session (it may be draining: a held session stays there);
         // anything else to the newest. A feed of Live's copy of an OBS or JSMPEG stream is recorded as rtmp or jsmpeg, on
         // a WebRTC worker all the same.
-        const open = (await store.sessions.openFor(d.id)).find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
+        const open = openNow.find(s => (s.worker_kind === 'webrtc' || s.protocol === 'webrtc') && s.worker_id);
         const holder = open && await store.workers.get(open.worker_id);
         const w = holder && (holder.state === 'ready' || holder.state === 'draining') ? holder : await store.workers.newestReady('webrtc');
         const port = w && w.endpoints && w.endpoints.egressPort;

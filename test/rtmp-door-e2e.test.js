@@ -2,7 +2,7 @@
 // The RTMP door end to end with real ffmpeg (docs/rtmp-door.md): OBS publishes with a key OpenRestream does not know,
 // a fake Live says yes, and the ingest worker pushes the stream to Live's "RTMP server" (ffmpeg -listen, which writes
 // what it gets). That server is stopped for 8 s mid-stream and started again: OBS keeps its one connection, the new
-// server gets a decodable picture within 2 s, timestamps never go back, and the buffer stays bounded. A wrong key is
+// server gets a decodable picture within 3 s, timestamps never go back, and the buffer stays bounded. A wrong key is
 // refused in under 1 s; OBS leaving and Live's end are passed on within 1 s; a drain (an update of OpenRestream) keeps it.
 const assert = require('assert');
 const fs = require('fs');
@@ -156,7 +156,7 @@ t('Live\'s key: the stream goes on to Live\'s RTMP server as it is', async () =>
     await waitFor(async () => (await rt.store.workers.get(ingest.runtime.me.id)).endpoints.door_streams === 1, { what: 'the count in the worker row' });
 });
 
-t('Live restarts (its RTMP server away for 8 s): OBS stays connected, the stream comes back within 2 s', async () => {
+t('Live restarts (its RTMP server away for 8 s): OBS stays connected, the stream comes back within 3 s', async () => {
     const doorId = ingest.doorStreams()[0].door_id;
     first.kill('SIGKILL');
     await first.exited;
@@ -175,7 +175,8 @@ t('Live restarts (its RTMP server away for 8 s): OBS stays connected, the stream
     await waitFor(() => second.video().some(x => x.key), { what: 'a key frame at Live again', timeoutMs: 5000 });
     const back = second.video().find(x => x.key).at - second.startedAt;
     console.log(`  a key frame ${back} ms after Live's RTMP server was back`);
-    assert.ok(back < 2000, `picture ${back} ms after Live came back`);
+    // Each push tries again within 1.25 s of Live's return (a little apart for each stream): back within 3 s.
+    assert.ok(back < 3000, `picture ${back} ms after Live came back`);
     await waitFor(() => second.video().length > 30, { what: 'pictures after the comeback', timeoutMs: 10000 });
     assert.ok(second.audio().length > 30, 'and sound');
     assert.strictEqual(second.video()[0].key, true, 'it starts with a key frame');

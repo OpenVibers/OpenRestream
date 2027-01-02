@@ -252,7 +252,9 @@ encode (`workers/webrtc/live-feed.js`, switched by `OPENRE_LIVE_FEED=on`, off by
   answer is `{ feed: { session_id, video: { ip, port, rtcp_port }, audio } }`; the plane sends plain RTP there (it has
   `can: plain`). 409 `openre.feed_no_destination` while no destination is on: enabled, not held, with a stream key, on
   a stream that is not record-only (`store.outputs.canSend`, the coordinator's rule). Two announces at once get one
-  session and its ports. No recording is asked of Media for it: Live records its own stream.
+  session and its ports. No recording is asked of Media for it: Live records its own stream. 409 `openre.feed_in_door`
+  while the stream came in through the RTMP door with `OPENRE_RTMP_DOOR_PLACES` (docs/rtmp-door.md): the door feeds
+  its places, so Live's copy is not taken as well.
 - **Why plain RTP, not WHIP:** the plane's mediasoup is ICE-lite and cannot dial our ICE-lite SFU, so WHIP would need a
   new WebRTC client in Live. With plain RTP, one PlainRTP producer per kind goes into the WebRTC worker's router, and
   the stream is an ordinary WebRTC session: outputs, health, the circuit breaker, delivery receipts and thumbnails work

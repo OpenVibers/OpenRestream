@@ -120,7 +120,27 @@ function createRtmpDoor({ config, fetchImpl = globalThis.fetch, now = Date.now, 
         } catch (err) { log.warn(`[door] Live did not hear the refusal of ${streamRef} (${err.name || 'error'})`); return false; }
     }
 
-    return { enabled, ask, forget, refused };
+    // The stream's own places from the door's feed: only with the door itself on.
+    return { enabled, places: Boolean(enabled && c.places), ask, forget, refused };
 }
 
-module.exports = { createRtmpDoor, checkAnswer, REF };
+const SLOT_REF = /^live:managed_stream:([1-9][0-9]{0,19})$/;
+const USER_REF = /^live:user:([1-9][0-9]{0,19})$/;
+
+/**
+ * The OpenRestream stream of a door stream (OPENRE_RTMP_DOOR_PLACES): Live's stream_ref names its slot
+ * (live:managed_stream:<id>), the stream's own live:managed_stream ref. Only an active one, and when the stream names
+ * its Live user, only for that user (Live's user_ref): a slot id alone never feeds somebody else's places.
+ */
+async function definitionFor(store, answer) {
+    const slot = SLOT_REF.exec(String(answer && answer.stream_ref || ''));
+    if (!slot) return null;
+    const d = await store.definitions.findByRef('live', 'managed_stream', slot[1]);
+    if (!d || d.state !== 'active') return null;
+    const user = (d.external_refs || []).find(r => r.service === 'live' && r.type === 'user');
+    const named = USER_REF.exec(String(answer.user_ref || ''));
+    if (user && (!named || named[1] !== String(user.id))) return null;
+    return d;
+}
+
+module.exports = { createRtmpDoor, checkAnswer, definitionFor, REF };

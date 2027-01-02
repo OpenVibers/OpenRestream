@@ -124,12 +124,19 @@ function load(env = process.env) {
         // worker passes the stream on to Live's RTMP server on this machine, holding OBS while Live restarts.
         rtmpDoor: {
             enabled: bool(env.OPENRE_RTMP_DOOR, false),
+            // Off by default. On: a door stream's own OpenRestream places run from the door's feed (the stream found by
+            // Live's stream_ref), and Live's feed of it is refused: no place gets it twice.
+            places: bool(env.OPENRE_RTMP_DOOR_PLACES, false),
             liveUrl: trim(env.OV_LIVE_INTERNAL_URL || 'http://127.0.0.1:3000'),
             askTimeoutMs: 2000,
             cacheMs: 60000,
             staleMs: 600000,
             maxCached: 10000,
+            // Live away: tried again after retryMs, doubling to retryMaxMs, each stream with its own share of retrySpreadMs
+            // more, so 20 streams do not all reach Live in the same moment when it is back (and all are back within 3 s).
             retryMs: 500,
+            retryMaxMs: 750,
+            retrySpreadMs: 500,
             // OBS's own default is a key frame every 250 frames (8.3 s at 30 fps): 12 s keeps one. 20 streams at 6 Mb/s
             // keep about 125 MB (test/rtmp-door.test.js measures it); 16 MB a stream is the most, 320 MB for 20.
             bufferMs: 12000,

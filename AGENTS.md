@@ -60,7 +60,13 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   loopback RTMP server and keeps OBS connected while Live restarts (headers + frames since the key frame, at most 12 s and
   16 MB; HEVC and AV1 as enhanced RTMP with their FourCC; video Live's answer does not name, VP9 or no picture is refused,
   Live told at `POST /internal/openre/rtmp-door/refused` with the streamer's words); `server/api/rtmp-door.js` is Live's end (`POST /internal/rtmp-door/:stream_ref/end`) and the count in health.
-  Door streams are in the worker's memory only (`dor_` ids), never a session row; their own destinations are not served yet.
+  Door streams are in the worker's memory only (`dor_` ids). With `OPENRE_RTMP_DOOR_PLACES` (off) a door stream's own
+  destinations run from the door's feed: its stream found by Live's `stream_ref` (`live:managed_stream:<id>`, and Live's
+  `user_ref` when the stream names its Live user; `server/rtmp-door.js` `definitionFor`) gets an RTMP session with
+  `media_info.source` `door` (never recorded here: Live records it), read at `/live/<session>.flv` from the door stream;
+  an open session of Live's feed for it is asked to end, and `POST /api/v1/live-feeds` answers 409 `openre.feed_in_door`;
+  an end asked for ends the places only, OBS's push goes on. Live away: each push tries again 500 ms doubling to 750 ms,
+  plus up to 500 ms of its own (`retryIn`), so 20 streams come back apart (`test/rtmp-door-many.test.js`).
 - **Media:** `server/media-client.js` + `server/store/recordings.js` (Media records/finalises; Live
   wants the recording).
 - **Ops:** `deploy/` (systemd units, nginx `deploy/nginx/openre.stream.conf`, `deploy/scripts/deploy.sh`
