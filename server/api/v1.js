@@ -155,6 +155,7 @@ function createV1Router({ rt, auth, liveLink = null }) {
             stream_id: s.definition_id,
             protocol: s.protocol,
             state: s.state,
+            rerun: Boolean(s.rerun), // always on: a recording played again, never taken for live
             desired_state: s.desired_state,
             worker: s.worker_id ? { id: s.worker_id, kind: s.worker_kind, generation: s.worker_generation } : null,
             lease_expires_at: iso(s.lease_expires_at),
@@ -427,6 +428,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
         // What plays is the plan's own recordings looked up by id, not the picker's newest 100 (an old favourite stays).
         const chosen = await a.eligible(d.id, p.recordings);
         const where = alwaysOn.places(d, destinations);
+        // A rerun of this stream that plays now is not the streamer being live, and its own room is its to keep.
+        const rerun = open.find((s) => s.rerun) || null;
         return {
             stream_id: d.id,
             always_on: { ...p, updated_at: iso(p.updated_at) },
@@ -435,7 +438,8 @@ function createV1Router({ rt, auth, liveLink = null }) {
                 media: { app: r.media_app, vod_id: r.media_vod_id }, title: alwaysOn.label(d.title, r, p.time_zone),
             })),
             places: where,
-            now: alwaysOn.decide({ plan: p, definition: d, recordings: chosen, places: where, open, busy, room: config.alwaysOn.room, now: rt.clock.now() }),
+            now: alwaysOn.decide({ plan: p, definition: d, recordings: chosen, places: where, open: open.filter((s) => !s.rerun), busy: busy - (rerun ? 1 : 0), room: config.alwaysOn.room, now: rt.clock.now() }),
+            playing: rerun ? { session_id: rerun.id, state: rerun.state, rerun: true } : null,
         };
     }
     const alwaysOnOff = (req, res) => !config.alwaysOn.enabled && (fail(req, res, 404, 'openre.always_on_off', 'always on is not switched on here'), true);

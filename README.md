@@ -135,6 +135,10 @@ The ids were proposed in [docs/capabilities-proposal/](docs/capabilities-proposa
 - `[openre, media.object.upload, openvibe.media]` with namespace `live` (recording requests: VOD create, ingest, finalize and the delete of an empty shell; live thumbnails).
 - OAuth client `openre` (authorization code + client credentials) with redirect `https://openre.stream/auth/callback`.
 
+## Always on
+
+`OPENRE_ALWAYS_ON` (off by default, in `.env.example`): a stream's owner keeps a rerun plan (`GET/PUT /api/v1/streams/:id/always-on`: their own finished recordings in order, the hours, the time zone). With it on, the RTMP ingest worker (`workers/rerun-sessions.js`, every heartbeat) opens a **rerun session** for each plan that says a rerun plays now and plays the recordings from Media one after the other (`workers/rerun.js`). A rerun session says `rerun: true` in every session and output event and in the session API; it is not counted as live on the front page, is never recorded and never posted as live, and its outputs go only to the places whose catalogue entry allows reruns (OpenVibe.Live takes it when the stream mirrors there). It ends `streamer_live` when the streamer goes live on any protocol (in the admission itself, so at once; the live stream then goes to all their places), `rerun_hours` at the end of the plan's hours, `rerun_room` when more than `OPENRE_ALWAYS_ON_ROOM` sessions are open (the newest rerun first), `rerun_off` when the plan is switched off, `rerun_over` when no chosen recording may play any more (that stream then rests 10 minutes), and `drain` when its worker generation drains (the newest starts it again).
+
 ## Events
 
 Written to `event_outbox` in the same transaction as the change (openvibe-sdk `createPgOutbox`); the coordinator's relay publishes them with OpenRestream's service token. Envelopes validate against `events.event-envelope@1`; `visibility: internal`; no payload ever carries an ingest key or a destination key.
