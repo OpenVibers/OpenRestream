@@ -40,6 +40,14 @@ const CHAT_FROM = `ingest_sessions s JOIN destinations d ON d.definition_id = s.
     LEFT JOIN connected_accounts ca ON ca.owner_subject = sd.owner_subject AND ca.platform = d.platform AND d.platform IN ${KEY_PLATFORMS}`;
 const ROOM_OF_ACCOUNT = `COALESCE(NULLIF(d.channel_ref, ''), CASE d.platform WHEN 'youtube' THEN ca.account_id WHEN 'kick' THEN REPLACE(ca.login, '_', '-') ELSE ca.login END)`;
 const { RETRY_MS: KEY_RETRY_MS } = require('../accounts/stream-keys');
+// Always on (workers/rerun-sessions.js): the session `s` plays a recording again (media_info.source 'rerun').
+const RERUN = `COALESCE(NULLIF(s.media_info, '')::jsonb ->> 'source', '') = 'rerun'`;
+// Whether a row (platform, server_url, rerun) of a session may use its destination: a live stream anywhere, a rerun only
+// where the platform's catalogue entry allows reruns. The catalogue is read here, not at the top: it reads this file's
+// list of platforms.
+const carries = (r) => !r.rerun || require('../catalogue').rerunsOf(r).allowed;
+// The row as its callers knew it, without the columns carries() needed.
+const bare = ({ server_url: _u, rerun: _r, ...rest }) => rest;
 
 function createOutputs({ db, config, events, clock, box, definitions, sessions, accounts = null }) {
     const now = () => clock.now();
@@ -124,22 +132,25 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         // What the chat relay reads: each enabled destination with chat_read on, of a live session, and its room: the
         // channel it names, else (Twitch, Kick, YouTube) the owner's own connected account's channel (ROOM_OF_ACCOUNT).
         // Rumble's is its sealed Live Stream API address, never in a room: the room only says one is saved.
+        // A rerun reads and writes chat only where it goes (carries): a platform it does not go to shows the streamer offline.
         chatTargets: db.prepare(`SELECT * FROM (SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform,
-                CASE WHEN d.platform <> 'rumble' THEN ${ROOM_OF_ACCOUNT} WHEN d.chat_url_enc IS NOT NULL THEN '${RUMBLE_ROOM}' END AS room
+                d.server_url, ${RERUN} AS rerun, CASE WHEN d.platform <> 'rumble' THEN ${ROOM_OF_ACCOUNT} WHEN d.chat_url_enc IS NOT NULL THEN '${RUMBLE_ROOM}' END AS room
             FROM ${CHAT_FROM} WHERE s.state = 'live' AND d.enabled = 1 AND d.chat_read = 1) t WHERE room IS NOT NULL ORDER BY session_id, destination_id`),
         // Where one chat everywhere writes: each enabled destination of a live session with chat_write on, and every
         // Twitch, Kick and YouTube one (chat_write false there: only lines said on OpenVibe, which Chat sends only while the
         // streamer has one chat everywhere on). The room as above; null when neither names one (the relay then says
         // which account to connect, and writes nothing).
         chatWriteTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform,
-                ${ROOM_OF_ACCOUNT} AS room, d.chat_write
+                ${ROOM_OF_ACCOUNT} AS room, d.chat_write, d.server_url, ${RERUN} AS rerun
             FROM ${CHAT_FROM} WHERE s.state = 'live' AND d.enabled = 1 AND (d.chat_write = 1 OR d.platform IN ${KEY_PLATFORMS})
             ORDER BY s.id, d.id`),
         logsOfDest: db.prepare('SELECT output_id, level, message, at FROM output_logs WHERE destination_id = ? ORDER BY id DESC LIMIT ?'),
         // Whose key the owner's account gives at go-live: on, not held, of a live session, with no typed key; each go-live
         // once, and again after KEY_RETRY_MS while it still has none.
+        // A rerun asks only for the keys of the places it goes to (carries): no key is read, and no YouTube broadcast made,
+        // for a place that stays offline during it.
         keyTargets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, d.id AS destination_id, d.platform, d.channel_ref AS room,
-                sd.title, sd.playback_visibility AS privacy
+                sd.title, sd.playback_visibility AS privacy, d.server_url, ${RERUN} AS rerun
             FROM ingest_sessions s JOIN destinations d ON d.definition_id = s.definition_id JOIN stream_definitions sd ON sd.id = s.definition_id
             WHERE s.state = 'live' AND sd.record_to IS NULL AND d.enabled = 1 AND d.hold_reason IS NULL AND d.platform IN ${KEY_PLATFORMS}
               AND (d.stream_key_enc IS NULL OR d.key_source = 'account')
@@ -427,14 +438,13 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         // A record-only stream (record_to set) never goes out: its destinations wait until it is a normal stream again.
         // A rerun (media_info.source 'rerun') goes only where the platform's catalogue entry allows reruns.
         const rows = await db.prepare(`SELECT s.id AS session_id, d.id AS destination_id, d.platform, d.server_url,
-                COALESCE(NULLIF(s.media_info, '')::jsonb ->> 'source', '') = 'rerun' AS rerun FROM ingest_sessions s
+                ${RERUN} AS rerun FROM ingest_sessions s
             JOIN destinations d ON d.definition_id = s.definition_id
             JOIN stream_definitions sd ON sd.id = s.definition_id
             LEFT JOIN outputs o ON o.session_id = s.id AND o.destination_id = d.id
             WHERE s.state = 'live' AND sd.record_to IS NULL AND d.enabled = 1 AND d.auto_start = 1 AND d.hold_reason IS NULL
               AND d.stream_key_enc IS NOT NULL AND (d.cooldown_until IS NULL OR d.cooldown_until <= ?) AND o.id IS NULL`).all(now());
-        const { rerunsOf } = require('../catalogue'); // here: the catalogue reads this file's list of platforms
-        const going = rows.filter((r) => !r.rerun || rerunsOf(r).allowed);
+        const going = rows.filter(carries);
         for (const r of going) await q.insertOut.run(newId('output', now()), r.session_id, r.destination_id, now(), now());
         return going.length;
     }
@@ -459,7 +469,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
 
     /** The coordinator's key filler (server/accounts/stream-keys.js): what to fetch now, with the stream's title and privacy. */
     async function keyTargets() {
-        return keysOn() ? await q.keyTargets.all({ retry: now() - KEY_RETRY_MS }) : [];
+        return keysOn() ? (await q.keyTargets.all({ retry: now() - KEY_RETRY_MS })).filter(carries).map(bare) : [];
     }
 
     /**
@@ -498,6 +508,11 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         if (owner && owner.record_to) throw new StoreError(409, 'openre.record_only', 'this stream records only to your videos: nothing goes out');
         const session = (await sessions.list({ definition_id: d.definition_id, state: 'live', limit: 1 }))[0];
         if (!session) throw new StoreError(409, 'openre.not_live', 'the stream is not live');
+        // A rerun plays: it goes by hand only where it may go by itself (ensureAutoOutputs), never under the live title
+        // to a platform whose rules say nothing about reruns.
+        if (!carries({ platform: d.platform, server_url: d.server_url, rerun: session.rerun })) {
+            throw new StoreError(409, 'openre.rerun_not_here', `A rerun plays now, not you live. ${require('../catalogue').rerunsOf(d).why}`);
+        }
         return await db.tx(async () => {
             await clearDestinationCooldown(d.id);
             const existing = await q.outBySessionDest.get(session.id, d.id);
@@ -653,7 +668,7 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         getDestination: async (id) => (isId('destination', id) ? publicDest(await q.getDest.get(id)) : null),
         destinationRow: async (id) => await q.getDest.get(id),
         destinations: async (definitionId) => (await q.destsOf.all(definitionId)).map(publicDest),
-        chatTargets: async () => await q.chatTargets.all(),
+        chatTargets: async () => (await q.chatTargets.all()).filter(carries).map(bare),
         // What server/chat/writers.js writes in Owncast's chat as: the destination's own token, or null. Never logged.
         chatTokenOf: async (id) => {
             const r = await q.chatTokenOf.get(id);
@@ -664,7 +679,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             const r = await q.chatUrlOf.get(id);
             return r && r.chat_url_enc ? box.open(r.chat_url_enc) : null;
         },
-        chatWriteTargets: async () => (await q.chatWriteTargets.all()).map((r) => ({ ...r, chat_write: Boolean(r.chat_write) })),
+        chatWriteTargets: async () => (await q.chatWriteTargets.all()).filter(carries).map((r) => ({ ...bare(r), chat_write: Boolean(r.chat_write) })),
+        /** Whether a destination may take a session now: false only for a rerun where the catalogue allows none. */
+        carries: (d, session) => carries({ platform: d.platform, server_url: d.server_url, rerun: Boolean(session && session.rerun) }),
         createDestination,
         updateDestination,
         deleteDestination,

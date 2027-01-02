@@ -199,6 +199,113 @@ t('the streamer goes live on another worker: admission ends the rerun there, and
     assert.strictEqual(f.made.length, 1, 'no rerun while the streamer is live');
 });
 
+t('Start by hand during a rerun: only where reruns are allowed, on the page, in the API and in the store', async () => {
+    const s = await setup();
+    const f = fakePlayers();
+    await reruns(s, { createPlayer: f.createPlayer }).tick();
+    const ses = await open(s.rt, s.d.id);
+    assert.ok(ses && ses.rerun && ses.state === 'live');
+    const dests = await s.rt.store.outputs.destinations(s.d.id);
+    const youtube = dests.find((x) => x.platform === 'youtube');
+    const twitch = dests.find((x) => x.platform === 'twitch');
+
+    const api = await bootApi({ dir: s.rt.dir, clock: s.clock, env: { OPENRE_ALWAYS_ON: 'on', OPENRE_ALWAYS_ON_ROOM: '2' } });
+    try {
+        const page = (await request(api.base, 'GET', `/streams/${s.d.id}`, { cookie: `ov_token=${userToken({ subjectId: OWNER })}` })).text;
+        assert.ok(page.includes(`/destinations/${youtube.id}/start`), 'YouTube takes reruns: its Start stays');
+        assert.ok(!page.includes(`/destinations/${twitch.id}/start`), 'no Start for Twitch while a rerun plays');
+        assert.match(page, /say how a rerun has to be marked/, 'the page says why');
+
+        const token = userToken({ subjectId: OWNER });
+        const refused = await request(api.base, 'POST', `/api/v1/destinations/${twitch.id}/start`, { token });
+        assert.strictEqual(refused.status, 409);
+        assert.strictEqual(refused.body.code, 'openre.rerun_not_here');
+        assert.strictEqual((await request(api.base, 'POST', `/api/v1/destinations/${youtube.id}/start`, { token })).status, 200);
+    } finally { await api.close(); }
+    await assert.rejects(s.rt.store.outputs.startDestination(twitch.id), { code: 'openre.rerun_not_here' });
+    assert.deepStrictEqual((await s.rt.store.outputs.outputsOfSession(ses.id)).map((o) => o.destination_id), [youtube.id], 'nothing went to Twitch');
+
+    // The streamer goes live: Start works for Twitch again.
+    const a = await s.rt.store.sessions.admit({ definition: s.d, key: s.key, protocol: 'rtmp', worker: s.fakeRuntime.me });
+    await s.rt.store.sessions.transition(a.session.id, 'live', { reason: 'media_flowing' });
+    assert.strictEqual((await s.rt.store.outputs.startDestination(twitch.id)).session_id, a.session.id);
+});
+
+t('chat and keys from accounts during a rerun: only where it goes; all places again once the streamer is live', async () => {
+    const s = await setup({ env: { OPENRE_ACCOUNTS: 'on', OPENRE_ACCOUNT_KEYS: 'on', TWITCH_CLIENT_ID: 'tw_client', TWITCH_CLIENT_SECRET: 'tw_secret',
+        GOOGLE_CLIENT_ID: 'gg_client', GOOGLE_CLIENT_SECRET: 'gg_secret' } });
+    // Keyless places whose key the owner's account would give, each with its chat read.
+    await s.rt.store.outputs.createDestination(s.d.id, { platform: 'twitch', server_url: 'rtmps://live.twitch.tv/app', channel_ref: 'alexlive', chat_read: true, enabled: true, auto_start: true });
+    await s.rt.store.outputs.createDestination(s.d.id, { platform: 'youtube', server_url: 'rtmp://a.rtmp.youtube.com/live2', channel_ref: 'UCabcdefghijklmnopqrstuv', chat_read: true, enabled: true, auto_start: true });
+    const f = fakePlayers();
+    await reruns(s, { createPlayer: f.createPlayer }).tick();
+    assert.ok((await open(s.rt, s.d.id)).rerun);
+    const platforms = (rows) => [...new Set(rows.map((r) => r.platform))].sort();
+
+    const read = await s.rt.store.outputs.chatTargets();
+    const write = await s.rt.store.outputs.chatWriteTargets();
+    const keys = await s.rt.store.outputs.keyTargets();
+    assert.deepStrictEqual(platforms(read), ['youtube'], 'Twitch\'s chat is not read for a rerun that does not go there');
+    assert.deepStrictEqual(platforms(write), ['youtube'], 'nothing is written in Twitch\'s chat as the owner while they are offline there');
+    assert.deepStrictEqual(platforms(keys), ['youtube'], 'no Twitch key is asked for a rerun');
+    for (const r of [...read, ...write, ...keys]) assert.ok(!('rerun' in r) && !('server_url' in r), 'the rows keep their shape');
+
+    const a = await s.rt.store.sessions.admit({ definition: s.d, key: s.key, protocol: 'rtmp', worker: s.fakeRuntime.me });
+    await s.rt.store.sessions.transition(a.session.id, 'live', { reason: 'media_flowing' });
+    assert.deepStrictEqual(platforms(await s.rt.store.outputs.chatTargets()), ['twitch', 'youtube']);
+    assert.deepStrictEqual(platforms(await s.rt.store.outputs.chatWriteTargets()), ['twitch', 'youtube']);
+    assert.deepStrictEqual(platforms(await s.rt.store.outputs.keyTargets()), ['twitch', 'youtube']);
+});
+
+t('drain: a worker with only a rerun stays until that session is ended, then exits; ended, not failed', async () => {
+    const { createRtmpIngest } = require('../workers/rtmp-ingest');
+    const rtmpPort = await freePort();
+    const min = 20000 + Math.floor(Math.random() * 20000);
+    const t0 = Date.now();
+    // Beats only by hand: no timer beats (a long heartbeat), so each step below is one beat.
+    const s = await setup({ clock: { now: () => MONDAY_NIGHT + Date.now() - t0 }, env: {
+        OPENRE_RTMP_PORT: String(rtmpPort), OPENRE_RTMP_BIND: '127.0.0.1', OPENRE_WORKER_HEARTBEAT_MS: '600000',
+        OPENRE_RTMP_INTERNAL_PORT_MIN: String(min), OPENRE_RTMP_INTERNAL_PORT_MAX: String(min + 20),
+    } });
+    const f = fakePlayers();
+    let exited;
+    const exitedP = new Promise((ok) => { exited = ok; });
+    const ingest = createRtmpIngest({ rt: s.rt, log: silent, exit: (code) => exited(code), createPlayer: f.createPlayer, media: { configured: true } });
+    // The rerun's end is held until the test lets it go.
+    const finish = s.rt.store.sessions.finish;
+    let asked, release;
+    const askedP = new Promise((ok) => { asked = ok; });
+    const gate = new Promise((ok) => { release = ok; });
+    let done = null;
+    try {
+        await ingest.start();
+        await ingest.reruns().tick();
+        const rerun = await open(s.rt, s.d.id);
+        assert.ok(rerun && rerun.rerun && rerun.state === 'live', 'a rerun plays');
+        s.rt.store.sessions.finish = (...args) => { asked(); return (done = gate.then(() => finish(...args))); };
+
+        await ingest.drain('test');
+        await askedP; // the drain is ending the rerun
+        const row = await ingest.runtime.beat();
+        assert.ok(row && row.state === 'draining', 'the worker is still there while its rerun ends');
+        assert.strictEqual((await s.rt.store.workers.get(row.id)).state, 'draining');
+
+        release();
+        await done;
+        await ingest.runtime.beat();
+        assert.strictEqual(await exitedP, 0, 'then it goes');
+        const ended = await s.rt.store.sessions.get(rerun.id);
+        assert.strictEqual(ended.state, 'ended');
+        assert.strictEqual(ended.end_reason, 'drain');
+        assert.strictEqual(f.made[0].stopped, true);
+    } finally {
+        s.rt.store.sessions.finish = finish;
+        release();
+        await ingest.close();
+        ingest.runtime.stop();
+    }
+});
+
 t('take-over by a real RTMP stream: the rerun ends within 5 s and the live stream goes to the same places and more', async () => {
     if (!hasFfmpeg()) return console.log('  (skipped: no ffmpeg on PATH)');
     const { createRtmpIngest } = require('../workers/rtmp-ingest');

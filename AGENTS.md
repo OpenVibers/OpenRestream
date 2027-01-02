@@ -31,7 +31,8 @@ transport workers survive API deploys (hazard H1: "restarting Live drops live RT
   <day>" on the picture, encoded once at nice 19; the streamer's source takes over at its first keyframe and the
   recording stops. The sessions are `workers/rerun-sessions.js`, run by the RTMP ingest worker each heartbeat:
   `media_info.source` 'rerun' (`rerun: true` in answers and events, not recorded, not live-posted, outputs only where
-  `catalogue.rerunsOf` allows); `store.sessions.admit` of a real publisher ends an open rerun (`streamer_live`).
+  `catalogue.rerunsOf` allows, by hand too (`startDestination`: `openre.rerun_not_here`), and so its chat read and written
+  and keys from accounts; never raided from; a draining worker counts its reruns until each is ended); `store.sessions.admit` of a real publisher ends an open rerun (`streamer_live`).
 - **Store:** `server/store/` — `definitions.js` (streams/keys), `sessions.js`, `outputs.js`,
   `workers.js`, `recordings.js`, `index.js` (SERIALIZABLE transactions).
 - **Workers:** `workers/` — `coordinator.js` (leases, generations, drain, recording requests, event

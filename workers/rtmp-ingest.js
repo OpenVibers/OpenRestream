@@ -104,7 +104,8 @@ function createRtmpIngest({ rt, log = console, exit = (code) => process.exit(cod
             onEndRequested: async (s) => await endSession(s.id, 'end_requested'),
             onLost: async () => { for (const [nmsId] of publishers) await stopNms(nmsId); return closeAll(); },
             onHeartbeat: async () => { await refreshMediaInfo(); await reruns.tick(); },
-            activeCount: () => publishers.size + pendingEnds + held.size,
+            // Reruns too: a drain ends them without waiting (onDrain beside the beat), so the worker stays until each is ended.
+            activeCount: () => publishers.size + pendingEnds + held.size + reruns.active(),
             onExit: () => closeAll(),
         },
     });

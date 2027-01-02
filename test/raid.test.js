@@ -84,6 +84,18 @@ t('each platform in its own style: Twitch names no other service, a link only wh
     assert.deepStrictEqual(notConnected[1], { place: 'kick', destination_id: 'd2', does: 'nothing', why: 'not_connected' });
 });
 
+t('a rerun is not the streamer live: no raid from it, and Twitch is never asked', async () => {
+    const s = await setup();
+    // Always on (workers/rerun-sessions.js): the stream's open session plays a recording again.
+    await s.rt.db.prepare('UPDATE ingest_sessions SET media_info = ? WHERE id = ?').run(JSON.stringify({ source: 'rerun' }), s.session.id);
+    await s.rt.store.sessions.transition(s.session.id, 'live');
+    assert.strictEqual((await s.rt.store.sessions.get(s.session.id)).rerun, true);
+    await assert.rejects(s.raids.start(s.definition, { to: { place: 'twitch', channel: 'bob' }, countdown_s: 10 }), { code: 'openre.not_live' });
+    assert.deepStrictEqual(s.writers.twitch.raids, [], 'no raid asked of Twitch for a channel that is offline there');
+    assert.deepStrictEqual(await s.types(), [], 'no countdown, so nobody is moved');
+    assert.strictEqual(s.timers.length, 0);
+});
+
 t('the countdown comes first; nobody goes before it ended; then everybody goes', async () => {
     const s = await setup();
     await assert.rejects(s.raids.start(s.definition, { to: { place: 'openvibe', channel: 'bob' } }), { code: 'openre.not_live' });
