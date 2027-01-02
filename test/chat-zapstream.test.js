@@ -81,10 +81,10 @@ t('an naddr is read as NIP-19 says; saved with the public wss relays that fit 20
     }, 'only shortcodes with an emoji tag; places in code points');
 });
 
-t('a zap.stream destination keeps its naddr; its chat is read only when asked, never written', async () => {
+t('a zap.stream destination keeps its naddr; its chat is read only when asked, and may be written', async () => {
     assert.strictEqual(catalogue.can('zap-stream', 'chat_read'), true);
-    assert.strictEqual(catalogue.can('zap-stream', 'chat_write'), false, 'kind 1311 is a right live-post does not ask for');
-    assert.ok(CHAT_PLATFORMS.includes('zap-stream') && !WRITES.includes('zap-stream'));
+    assert.strictEqual(catalogue.can('zap-stream', 'chat_write'), true, 'with the Nostr signer\'s sign_event:1311 (chat-zapstream-write.test.js)');
+    assert.ok(CHAT_PLATFORMS.includes('zap-stream') && WRITES.includes('zap-stream'));
     assert.deepStrictEqual(Object.keys(driversFor(load({}).chat.platforms, silent)), ['twitch'], 'off by default');
     assert.deepStrictEqual(readsFor(load({ OPENRE_CHAT_PLATFORMS: 'zap-stream' })), ['zap-stream']);
     const rt = await runtime();

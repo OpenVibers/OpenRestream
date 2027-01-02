@@ -192,6 +192,11 @@ function load(env = process.env) {
             heartbeatMs: int(env.OPENRE_WORKER_HEARTBEAT_MS, 2000),
             // A worker (and every session it owns) is lost when it has not heartbeated this long.
             leaseMs: int(env.OPENRE_WORKER_LEASE_MS, 15000),
+            // A person's own machine silent for two beats is not given a new place, and does not make a place wait for
+            // it, whatever its lease says. Its lease stays leaseMs: OpenVibe.Link stops its senders itself at lease − 2
+            // beats (11 s) after its last answered heartbeat, so a shorter lease would let a 10 s hiccup at home end its
+            // places, and we may give them to another sender only after that.
+            ownFreshMs: 2 * int(env.OPENRE_WORKER_HEARTBEAT_MS, 2000),
             // A draining worker keeps its sessions at most this long, then ends them (the encoder
             // reconnects and lands on the newest generation). Plan §15.10 "explicit maximum-lifetime".
             drainMaxMs: int(env.OPENRE_DRAIN_MAX_MS, 24 * 60 * 60 * 1000),
@@ -256,6 +261,13 @@ function load(env = process.env) {
             platforms: list(env.OPENRE_CHAT_PLATFORMS, ['twitch']).map((p) => p.toLowerCase()),
             // TwitCasting's chat is read as this server's app (server/chat/twitcasting.js): without both, it is not offered.
             twitcasting: { clientId: env.TWITCASTING_CLIENT_ID || '', clientSecret: env.TWITCASTING_CLIENT_SECRET || '' },
+            // zap.stream destinations that name the streamer's npub (server/chat/zapstream.js): an npub alone is read on
+            // these relays (an nprofile brings its own; none: an npub alone is refused), and these publishers' live
+            // events may name the streamer Host without a NIP-53 proof (zap.stream's own key). Both empty by default.
+            zapStream: {
+                relays: list(env.OPENRE_CHAT_ZAPSTREAM_RELAYS, []),
+                publishers: list(env.OPENRE_CHAT_ZAPSTREAM_PUBLISHERS, []).map((k) => k.toLowerCase()).filter((k) => /^[0-9a-f]{64}$/.test(k)),
+            },
             // One chat everywhere (server/chat/relay-out.js): lines Chat cleared go to the stream's other platforms
             // whose destination has chat_write on. Off until Live's switch and Chat's answer are both there.
             relayOut: bool(env.OPENRE_CHAT_RELAY_OUT, false),
@@ -312,6 +324,9 @@ function load(env = process.env) {
         livePost: {
             enabled: bool(env.OPENRE_LIVE_POST, false),
             nostrRelays: list(env.OPENRE_LIVE_POST_NOSTR_RELAYS, []),
+            // Nostr connected with chat allowed (the signer asked for sign_event:1311 too): zap.stream chat is written as
+            // the streamer (server/chat/zapstream.js). Off until Live's Go live panel asks the person.
+            nostrChat: bool(env.OPENRE_LIVE_POST_NOSTR_CHAT, false),
             plcUrl: trim(env.OPENRE_LIVE_POST_PLC_URL || 'https://plc.directory'),
         },
 

@@ -40,6 +40,25 @@ const { REASONS: LIVE_REASONS } = require('../live-link');
 // A channel URL comes from Live's answer; only an http(s) URL becomes a link.
 const httpUrl = (u) => (/^https?:\/\/[^\s"'<>]+$/.test(String(u || '')) ? String(u) : null);
 const pill = (state) => `<span class="pill ${esc(state)}">${esc(state)}</span>`;
+const positive = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0;
+/**
+ * A place's progress in words. Frames and fps only when ffmpeg counts them (ffmpeg 6 with -c copy says 0 while the
+ * picture runs): else the time and bytes sent; nothing at all when it says none of these, never "0 fps" or "?".
+ */
+function progressWords(p) {
+    if (!p) return '';
+    const kbps = p.bitrate_kbps ?? p.kbps;
+    const t = Math.floor(p.out_ms / 1000);
+    const two = (n) => String(n).padStart(2, '0');
+    const h = Math.floor(t / 3600);
+    return [
+        positive(p.fps) && `${p.fps} fps`,
+        typeof kbps === 'number' && Number.isFinite(kbps) && `${kbps} kbit/s`,
+        positive(p.out_ms) && `${h ? `${h}:${two(Math.floor(t / 60) % 60)}` : Math.floor(t / 60)}:${two(t % 60)} sent`,
+        positive(p.bytes) && `${(p.bytes / 1e6).toFixed(1)} MB`,
+        positive(p.speed) && `speed ${p.speed}`,
+    ].filter(Boolean).map((x) => esc(x)).join(' · ');
+}
 
 // The front page's description reaches the <meta>, og:*/twitter:* and the softwareApp JSON-LD from
 // one place (server/ui/layout.js clips it to 160 for the meta tags).
@@ -72,7 +91,7 @@ const DESTINATIONS = [
     { id: 'owncast', name: 'Owncast', server: '', channel: 'web address (https://…)', text: 'Your own Owncast server: its RTMP address and key, and its web address to bring its chat into the one chat.' },
     { id: 'peertube', name: 'PeerTube', server: '', channel: 'watch address of the live (https://…/w/…)', text: 'A PeerTube live: its RTMP address and key, and its watch address to bring its chat into the one chat.' },
     { id: 'goodgame', name: 'GoodGame', server: 'rtmp://msk.goodgame.ru:1940/live', channel: 'channel name (goodgame.ru/<name>)', text: 'The stream key from your GoodGame channel settings, and your channel name to bring its chat into the one chat.' },
-    { id: 'zap-stream', name: 'zap.stream', server: '', channel: 'stream address (naddr1… or zap.stream/naddr1…)', text: 'The server and stream key from your zap.stream dashboard, and the address of your stream to bring its Nostr chat into the one chat.' },
+    { id: 'zap-stream', name: 'zap.stream', server: '', channel: 'stream address (naddr1…) or your npub', text: 'The server and stream key from your zap.stream dashboard, and your stream\'s address, or your npub to follow each new stream, to bring its Nostr chat into the one chat.' },
     { id: 'twitcasting', name: 'TwitCasting', server: '', channel: 'user id (twitcasting.tv/<id>)', text: 'The RTMP address and stream key from your TwitCasting broadcast settings, and your user id to bring its chat into the one chat.' },
     { id: 'custom', name: 'Any RTMP, RTMPS or SRT server', server: '', channel: null, text: 'Another platform, a friend\'s server or your own: a URL and a key or passphrase.' },
 ];
@@ -550,7 +569,7 @@ ${dests.length ? `<table data-ovk-scroll><tr><th>Destination</th><th>Output</th>
                 const o = await outFor(x.id);
                 return `<tr><td><strong>${esc(x.name || x.platform)}</strong> <span class="muted">${esc(x.platform)}</span><br><span class="mono">${esc(x.server_url)}</span><br><span class="muted">key ${esc(x.stream_key_hint || 'not set')}${x.stream_key_from === 'account' ? ` · from your ${esc(x.platform === 'youtube' ? 'YouTube' : x.platform === 'kick' ? 'Kick' : 'Twitch')} account` : ''}${x.enabled ? '' : ' · disabled'}${x.auto_start ? ' · auto-start' : ''}${SHAPE_WORDS[x.shape] ? ` · ${SHAPE_WORDS[x.shape]}` : ''}${x.hold_reason ? ` · held: ${esc(x.hold_reason)}` : ''}${x.cooldown_ms ? ` · cooling down until ${esc(x.cooldown_until)}` : ''}</span>${x.stream_key_note ? `<br><span class="muted" role="status">${esc(x.stream_key_note)}</span>` : ''}${oldRumble(x) ? `<br><span class="muted" role="status">${OLD_RUMBLE}</span>` : ''}</td>
 <td>${o ? pill(o.state) : '<span class="muted">—</span>'}</td>
-<td>${o && o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s · speed ${esc(o.progress.speed ?? '?')}` : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
+<td>${o ? progressWords(o.progress) : ''}${o && o.last_error ? `<br><span class="muted">${esc(o.last_error)}</span>` : ''}${!o && x.last_error ? `<span class="muted">${esc(x.last_error)}</span>` : ''}</td>
 <td>${form(req, `/destinations/${x.id}/test`, '<button type="submit" class="secondary">Test</button>', { cls: 'inline' })}${open && !d.record_to ? (o && ['pending', 'starting', 'live', 'error'].includes(o.state) ? form(req, `/destinations/${x.id}/stop`, '<button type="submit" class="secondary">Stop</button>', { cls: 'inline' }) : form(req, `/destinations/${x.id}/start`, '<button type="submit">Start</button>', { cls: 'inline' })) : ''}
 <a href="/destinations/${esc(x.id)}">Edit</a>${form(req, `/destinations/${x.id}/delete`, '<button type="submit" class="danger">Delete</button>', { cls: 'inline', confirm: 'Delete this destination?' })}</td></tr>`;
             }))).join('')}</table>` : kit.empty({ icon: 'link', text: 'Add the places this stream should go below.' })}
@@ -590,7 +609,9 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
     const STATE_WORDS = { connected: ['ok', 'Connected'], reconnecting: ['error', 'Reconnecting'], stopped: ['failed', 'Stopped'] };
     async function chatCard(req, d, dests) {
         const list = dests.filter((x) => CHAT_PLATFORMS.includes(x.platform));
-        if (!list.length) return '';
+        // Chat places (server/chat/places.js) go beside the destinations, with the same switch as their API.
+        const places = config.chat.enabled && config.chat.relayOut ? await store.chatPlaces.list(d.id) : [];
+        if (!list.length && !places.length) return '';
         // The coordinator writes each chat's status every second or so while it reads it; older means nobody reads it now.
         const seen = new Map((await chatQueue.statusOf(d.id)).filter((s) => rt.clock.now() - s.updated_at < 30000).map((s) => [s.destination_id, s]));
         const name = (x) => (PLATFORMS.find((p) => p.id === x.platform) || catalogue.entry(x.platform) || {}).name || x.platform;
@@ -604,16 +625,37 @@ ${form(req, `/streams/${d.id}/delete`, '<button type="submit" class="danger">Del
             const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter(Boolean).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
             const writeNote = x.platform === 'twitch' ? 'Lines from other chats go here, as your account. Twitch\'s simulcast guideline is reported to forbid bringing other platforms\' chat in.'
                 : x.platform === 'owncast' ? (x.has_chat_token ? 'Lines from other chats go here, with the access token you pasted on this destination.' : 'Lines from other chats go here once you paste an access token from Owncast\'s admin on this destination.')
-                    : 'Lines from other chats go here, as your account.';
+                    : x.platform === 'zap-stream' ? 'Lines from other chats go here, signed by your own Nostr signer once you connect Nostr in Go live with chat allowed.'
+                        : 'Lines from other chats go here, as your account.';
             const readNote = x.platform === 'rumble' && !x.has_chat_url ? 'This chat\'s lines show on OpenVibe once you paste its Live Stream API address on this destination.' : 'This chat\'s lines show on OpenVibe.';
             return `<div class="ore-chat-one"><p><strong>${esc(x.name || name(x))}</strong> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
 ${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}
 ${form(req, `/destinations/${x.id}/chat`, `<div class="ore-options">${option(x, 'chat_read', 'Read', readNote, readsFor(config).includes(x.platform))}${option(x, 'chat_write', 'Write', writeNote, WRITES.includes(x.platform))}</div><button type="submit">Save</button>`)}</div>`;
         });
+        const placeRows = places.map((x) => placeRow(x, seen.get(x.id) || {}));
         const off = [!config.chat.enabled && 'Reading chats', !config.chat.relayOut && 'writing into them'].filter(Boolean);
         const connect = config.chat.enabled && config.chat.relayOut ? connectLine([...seen.values()].filter((s) => s.write).map((s) => ({ platform: s.platform, connect: s.write.connect }))) : null;
         return `<div class="card ore-chat"><h2 class="ovk-titled" id="chat">${kit.icon('chat', { cls: 'ovk-heading-icon' })}Chat</h2>
-<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${connect ? `<div class="flash bad" role="status">${esc(connect)}</div>` : ''}${rows.join('')}</div>`;
+<p class="muted">One chat everywhere: each platform's chat can show on OpenVibe, and take the lines of the others.${off.length ? ` ${esc(off.join(' and '))} ${off.length > 1 ? 'are' : 'is'} off on this server for now.` : ''}</p>${connect ? `<div class="flash bad" role="status">${esc(connect)}</div>` : ''}${rows.join('')}${placeRows.length ? `<h3>Chat places</h3>${placeRows.join('')}` : ''}</div>`;
+    }
+
+    /**
+     * One chat place: whether it is read and written now, and its `read` line as the coordinator last saw it (a bot in
+     * privacy mode, another program reading the bot), or what to paste again. Never the secret: only its last 4.
+     */
+    function placeRow(x, s) {
+        const telegram = x.platform === 'telegram';
+        const [cls, word] = x.state === 'connect_again' ? ['error', 'Connect again'] : !x.on ? ['pending', 'Off']
+            : s.read ? STATE_WORDS[s.read.state] || ['pending', s.read.state]
+                : s.write && s.write.state === 'error' ? ['error', 'Not writing'] : s.write ? ['ok', 'Writing'] : ['pending', 'Not connected'];
+        const now = x.state === 'connect_again' ? x.message : s.read && s.read.error ? s.read.error : null;
+        const errors = [s.read && s.read.last_error, s.write && s.write.last_error].filter((e) => e && e.text !== now).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+        const secret = `${telegram ? 'Bot token' : 'Webhook'} …${x.hint || ''}${telegram && x.room ? ` · chat ${x.room}` : ''}`;
+        const note = telegram ? 'Lines from other chats go here as your bot, and this group\'s lines show on OpenVibe.'
+            : 'Lines from other chats go here through the channel\'s webhook.';
+        return `<div class="ore-chat-one"><p><strong>${esc(x.name)}</strong> <span class="muted">${telegram ? 'Telegram' : 'Discord'}</span> <span class="pill ${cls}">${esc(word)}</span>${s.read ? ` <span class="muted">${esc(s.read.lines_a_minute)} lines a minute</span>` : ''}</p>
+<p class="muted">${esc(secret)}. ${esc(note)}</p>${now ? `<p role="status">${esc(now)}</p>` : ''}
+${errors.length ? `<p class="muted">Last error: ${esc(errors[0].text)} (${esc(iso(Date.parse(errors[0].at)))})</p>` : ''}</div>`;
     }
 
     /** The stream page's OpenVibe Live line: where it shows, that it is off, or why switching it on failed. */
@@ -894,7 +936,7 @@ ${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</stro
 <tr><th>Recording</th><td>${rec ? `${pill(rec.state)} ${rec.media_vod_id ? `Media ${esc(rec.media_app)} VOD ${esc(rec.media_vod_id)}` : ''} ${esc(rec.last_error || '')}${rec.media_app === config.media.videosAppId ? `<br>Private, in <a href="${esc(config.videoUrl)}/me/videos">your videos on OpenVibe.Video</a> once it is ready.` : ''}` : '<span class="muted">none</span>'}</td></tr>
 <tr><th>Playback</th><td>${pb && pb.flv && pb.flv.public_url && s.state === 'live' ? `<a class="mono" href="${esc(pb.flv.public_url)}">${esc(pb.flv.public_url)}</a> (HTTP-FLV)` : '—'}</td></tr>
 </table>${open ? form(req, `/sessions/${s.id}/end`, '<button type="submit" class="danger">End session</button>', { confirm: 'Disconnect the encoder?' }) : ''}</div>
-<h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Outputs</h2>${outputs.length ? `<table data-ovk-scroll><tr><th>Output</th><th>State</th><th>Health</th><th>Restarts</th></tr>${(await outputs.map(o => `<tr><td class="mono">${esc(o.id)}<br><span class="muted">${esc(o.destination_id)}</span></td><td>${pill(o.state)}</td><td>${o.progress ? `${esc(o.progress.fps ?? '?')} fps · ${esc(o.progress.bitrate_kbps ?? '?')} kbit/s` : ''} ${esc(o.last_error || '')}</td><td>${esc(o.restart_attempts)}/${esc(o.max_restart_attempts)}</td></tr>`)).join('')}</table>` : kit.empty({ icon: 'link', text: 'Delivery health appears here when this session sends to a destination.' })}
+<h2 class="ovk-titled">${kit.icon('link', { cls: 'ovk-heading-icon' })}Outputs</h2>${outputs.length ? `<table data-ovk-scroll><tr><th>Output</th><th>State</th><th>Health</th><th>Restarts</th></tr>${(await outputs.map(o => `<tr><td class="mono">${esc(o.id)}<br><span class="muted">${esc(o.destination_id)}</span></td><td>${pill(o.state)}</td><td>${progressWords(o.progress)} ${esc(o.last_error || '')}</td><td>${esc(o.restart_attempts)}/${esc(o.max_restart_attempts)}</td></tr>`)).join('')}</table>` : kit.empty({ icon: 'link', text: 'Delivery health appears here when this session sends to a destination.' })}
 <h2 class="ovk-titled">${kit.icon('clock', { cls: 'ovk-heading-icon' })}Lifecycle</h2><table data-ovk-scroll>${(await store.sessions.transitions(s.id)).map(t => `<tr><td>${esc(iso(t.at))}</td><td>${esc(t.from_state || '·')} → ${pill(t.to_state)}</td><td>${esc(t.reason || '')}</td><td class="mono muted">${esc(t.actor || '')}</td></tr>`).join('')}</table>`,
         });
     });
@@ -910,4 +952,4 @@ ${oldRumble(x) ? '<div class="flash" role="status"><strong>Is this Rumble?</stro
     return router;
 }
 
-module.exports = { createUiRouter, csrfFor };
+module.exports = { progressWords, createUiRouter, csrfFor };

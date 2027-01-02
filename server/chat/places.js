@@ -12,7 +12,7 @@
  *
  *   createChatPlaces({ db, box, clock })     the store: list(stream), get(id), add(stream, input), change(id, input),
  *                                            remove(id), targets() (each place switched on of a live session, as
- *                                            relay-out targets), accountOf(id, { evenGone }) (what the writer writes
+ *                                            relay-out targets, with secret_tag: a new secret restarts its reader), accountOf(id, { evenGone }) (what the writer writes
  *                                            with), gone(id, yes, sealed) (for that secret only)
  *   egressFetch(request)                     a fetch over server/own-server.js ownRequest (openvibe-shared/egress), the
  *                                            only way writers.js reaches Discord and Telegram
@@ -24,6 +24,7 @@ const { newId, isId } = require('../ids');
 const { ownRequest } = require('../own-server');
 const { WEBHOOK, BOT_TOKEN, CHAT } = require('./writers');
 const catalogue = require('../catalogue');
+const crypto = require('crypto');
 
 const MAX_A_STREAM = 5;
 const PLATFORMS = Object.freeze(['discord', 'telegram']);
@@ -42,6 +43,9 @@ const PRIVACY_ON = 'The bot\'s privacy mode is on, so in a group it sees only co
  */
 const placeWrites = (platform) => !catalogue.entry(platform) || catalogue.can(platform, 'chat_write');
 const NOT_YET = 'OpenVibe does not write in Telegram chats yet: the place is kept, and its test works now.';
+
+/** A short name of one sealed secret, never the secret: it changes whenever a secret is pasted again. */
+const tagOf = (sealed) => (sealed ? crypto.createHash('sha256').update(String(sealed)).digest('hex').slice(0, 12) : null);
 
 /** What a place says while the platform no longer takes its secret. */
 const goneWords = (platform) => (platform === 'discord'
@@ -62,8 +66,8 @@ function createChatPlaces({ db, box, clock = { now: () => Date.now() } }) {
         // Only for the secret that was tried: one pasted meanwhile is not marked by an answer about the one before.
         gone: db.prepare('UPDATE chat_places SET gone_at = @at WHERE id = @id AND secret_enc = @sealed'),
         // The room is the place itself where the platform has none (Discord): each place is its own channel.
-        targets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, p.id AS destination_id, p.platform, COALESCE(p.room, p.id) AS room
-            FROM chat_places p JOIN ingest_sessions s ON s.definition_id = p.definition_id
+        targets: db.prepare(`SELECT s.id AS session_id, s.definition_id AS stream_id, p.id AS destination_id, p.platform, COALESCE(p.room, p.id) AS room,
+            p.secret_enc FROM chat_places p JOIN ingest_sessions s ON s.definition_id = p.definition_id
             WHERE s.state = 'live' AND p.enabled = 1 ORDER BY s.id, p.id`),
     };
     const iso = (ms) => new Date(Number(ms)).toISOString();
@@ -125,7 +129,8 @@ function createChatPlaces({ db, box, clock = { now: () => Date.now() } }) {
             return view(await q.get.get(id));
         },
         remove: async (id) => { await q.remove.run(id); },
-        targets: async () => (await q.targets.all()).map((r) => ({ ...r, chat_write: true, place: true })),
+        // secret_tag names the secret without holding it (a hash of the sealed box): a new one pasted restarts the reader.
+        targets: async () => (await q.targets.all()).map(({ secret_enc, ...r }) => ({ ...r, secret_tag: tagOf(secret_enc), chat_write: true, place: true })),
         /** What writers.js writes with (the opened secret), or null while the platform does not take it. Never logged. */
         async accountOf(id, { evenGone = false } = {}) {
             const r = await get(id);

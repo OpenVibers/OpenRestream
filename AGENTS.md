@@ -73,7 +73,11 @@ sent once the rant expires), and `watching_now` of the live ones is the relay's 
 is asked on its page and the stream page to pick Rumble again; the form's "Remove the saved address" clears `chat_url`;
 zap.stream: `zapstream.js`, NIP-53 kind 1311 from the relays of the stream's `naddr` (`channel_ref`, saved with the public wss relays
 that fit 200), each socket through openvibe-shared/egress, every signature checked, NIP-30 emoji places, kind 0 names, NIP-09 deletions (one that comes before its line keeps that line away; one naming more than 100 lines goes out
-as several `openre.chat.deleted` of at most 100) by the line's own author; not written: live-post's NIP-46 right is `sign_event:30311,sign_event:5` only;
+as several `openre.chat.deleted` of at most 100) by the line's own author; or the streamer's npub/nprofile (saved as an nprofile; an npub alone
+on `OPENRE_CHAT_ZAPSTREAM_RELAYS`), following their newest live kind 30311: their own, one naming them Host with its NIP-53 proof, or
+from a publisher in `OPENRE_CHAT_ZAPSTREAM_PUBLISHERS` (zap.stream's key; never a stranger's); written (`createZapStreamWriter`, with
+`OPENRE_LIVE_POST_NOSTR_CHAT`) as kind 1311 by the owner's live-post Nostr connected with `chat: true` (the signer asked for
+`sign_event:1311` too), only in a stream whose Host is that npub and whose newest kind 30311 says live (an ended one never; looked up again when the live session changes), copies deleted by NIP-09;
 TwitCasting: `twitcasting.js`, API v2 as this server's app, only with `TWITCASTING_CLIENT_ID` and `_SECRET` (else its Read
 switch is not offered), `channel_ref` the user id of twitcasting.tv/<id>, its `current_live` then its comments after `slice_id` (a full page is followed down to the last one by `offset`), every room
 through one gate, one request at a time after the last one's answer, within 60 requests / 60 s and `X-RateLimit-Reset`), Twitch alone by default; Kick's, TwitCasting's and Rumble's viewer counts go to the relay's status;
@@ -101,7 +105,10 @@ the catalogue, so it writes; Telegram as the catalogue's `chat_write` says, true
 places, in the coordinator only while it holds the lease; only the place's chat (id or @name), messages and channel posts,
 text or a caption, `reply_to`; line ids `<chat id>:<message id>`; what Telegram kept from before the poller started is
 dropped; privacy mode on, a 409 (another program polls the bot, or a webhook is set) and a refused token are said in plain
-words as the place's `read` in `GET …/chat-places` (from `chat_status`); a webhook or
+words as the place's `read` in `GET …/chat-places` (from `chat_status`) and under "Chat places" in the stream page's Chat
+card (each place, Connected/Off/Connect again, its secret's last 4 and that line); a new bot token pasted on a place being
+read is read with at the coordinator's next tick, not its next reconnect (targets carry `secret_tag`, a hash of the
+sealed secret, and the relay starts a bridge again when it changes); a webhook or
 token the platform refuses (401/404) marks the place `connect_again` (`place_gone`, not in `chat_connect`) until a new one
 is pasted or its test works. Discord and Telegram calls go only through `server/own-server.js` `ownRequest`
 (`egressFetch`). Connected accounts have no YouTube sign-in yet, so today Twitch, Kick, Owncast, Discord and Telegram places are written to.
@@ -126,7 +133,7 @@ a person connects their Mastodon (any server: our app registered once a server i
 `profile write:statuses write:media`), Bluesky (atproto OAuth: handle → DID → PDS → sign-in server, PAR + PKCE, DPoP-bound
 tokens with a key of ours a sign-in, create/delete posts and image blobs only; client metadata at
 `/live-post/bluesky/client-metadata.json`) or Nostr (a NIP-46 `bunker://` address, `POST /api/v1/live-post/nostr`: we hold only
-our own client key, the person's signer signs; NIP-44 v2), at `/live-post/<mastodon|bluesky>/connect?next=`; each place is off
+our own client key, the person's signer signs; NIP-44 v2; `chat: true` with `OPENRE_LIVE_POST_NOSTR_CHAT` asks for `sign_event:1311` too), at `/live-post/<mastodon|bluesky>/connect?next=`; each place is off
 until `PUT /api/v1/live-post/:place { on, words, end_words, at_end }` (words up to 250 characters, else the title; left out, they stay). The
 coordinator posts each public stream with a Live page (the link) that went live after the switch, once a session and place
 (`live_posts`, row first; retries are the same post: Mastodon's Idempotency-Key, Bluesky's record key from the session,
@@ -200,15 +207,22 @@ cookie; cookies are SameSite=Lax.
 **A person's own machine** (`OPENRE_OWN_MACHINES`, off by default; `server/api/own-machines.js`): an OpenVibe.Link
 machine signs in with its Network node token (`link:lnk_…`, audience `openvibe.openre`, `openre.output.write`,
 `on_behalf_of` its owner) and becomes a `restream-own` worker of that one person (never in the drain loop). A stream
-with `where: own` has its outputs given to that person's ready machines (the least loaded first), and has no
+with `where: own` has its outputs given to that person's ready machines heard from within two beats (`ownFreshMs`; one
+silent longer is not picked and makes no place wait, whatever its lease says; the least loaded first), and has no
 OPENRE_MAX_DESTINATIONS cap (`OPENRE_OWN_MAX_DESTINATIONS`, 500, only stops runaway writes); back to
 `where: server` is refused above the cap. Keys go out sealed to the machine's X25519 key for that run
 (`server/own-seal.js`), bound to machine, output and epoch. A machine that says stop or whose lease runs out releases
-its outputs with a new epoch; an older epoch's report changes nothing. If the machine goes away, OpenVibe's server takes
+its outputs with a new epoch; an older epoch's report changes nothing. Its lease stays `OPENRE_WORKER_LEASE_MS`: Link
+stops its senders itself at lease − 2 beats (11 s) after its last answered heartbeat, so a shorter lease would let a
+10 s hiccup at home end its places. A report's progress keeps `kbps`, `fps`, `frames`, `dropped`, `speed`, `out_ms` and
+`bytes`; fps and frames of 0 (ffmpeg 6 with -c copy) are left out, and the pages show the time and bytes sent instead. If the machine goes away, OpenVibe's server takes
 over (the stream's `own_fallback`, on by default, migration 0024; off: the places wait for a machine): a place with no
 worker that waited `OPENRE_OWN_TAKEOVER_MS` (10 s) since it became pending, with none of the owner's machines ready, goes
-to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write), at most
-OPENRE_MAX_DESTINATIONS places of a session in the order of the places. Such a place (`taken_at`) stays on our server until
+to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write; a place
+that was live waits for nothing, and the places a machine was sending when its lease ran out go to our server in that
+same tick, not to another machine of the person, `releaseSending`), at most
+OPENRE_MAX_DESTINATIONS places of a session in the order of the places (the machines lost in one tick together, not
+one machine after the other). Such a place (`taken_at`) stays on our server until
 the session ends; new places and the next session go to the machine again. Each output, and `places` in `GET
 /api/v1/own-machines`, says where it runs now (`runs_on`: `own` or `server`, `taken_over`). A place told `stop` in one
 answered heartbeat is closed (`stopped`, under that machine and epoch) at the machine's next heartbeat, as Link 0.98.0
