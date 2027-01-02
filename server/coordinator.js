@@ -79,18 +79,21 @@ function createCoordinator({ rt, media, lineage = null, chat = null, log = conso
     async function syncTick() {
         const out = { lost: 0, failed: 0, drained: 0, outputsCreated: 0, outputsAssigned: 0, keysRevoked: 0, recordingsCreated: 0 };
         // 2. liveness
+        const sending = [];
         for (const w of await store.workers.stale(now() - config.workers.leaseMs)) {
             if (await store.workers.lose(w.id, 'heartbeat_missed')) {
                 out.lost++;
                 out.failed += await failSessionsOf(w, 'worker_lost');
-                // A person's machine that went away: the places it was sending go to our server in this tick
-                // (own_fallback on), not to another of the person's machines; the rest wait as before.
-                const sending = w.kind === OWN_KIND ? await store.outputs.releaseSending(w.id) : (await store.outputs.release(w.id), []);
-                const server = sending.length && config.outputs.ownMachines ? await store.workers.newestReady('restream') : null;
-                if (server) out.outputsTakenOver = (out.outputsTakenOver || 0) + await store.outputs.takeOver(server, { failed: sending });
+                if (w.kind === OWN_KIND) sending.push(...await store.outputs.releaseSending(w.id));
+                else await store.outputs.release(w.id);
                 log.warn(`[coordinator] worker ${w.kind}#${w.generation} (${w.id}) lost; sessions failed, outputs released`);
             }
         }
+        // The person's machines that went away: the places they were sending go to our server in this tick (own_fallback
+        // on), not to another of the person's machines; the rest wait as before. All of this tick's machines together, so
+        // the cap keeps the first places of a session in its order, not the first machine's.
+        const server = sending.length && config.outputs.ownMachines ? await store.workers.newestReady('restream') : null;
+        if (server) out.outputsTakenOver = await store.outputs.takeOver(server, { failed: sending });
         // 3. orphans (lease expired, worker not alive)
         for (const s of await store.sessions.expiredLeases()) {
             const w = s.worker_id ? await store.workers.get(s.worker_id) : null;

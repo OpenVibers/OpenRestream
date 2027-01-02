@@ -100,6 +100,10 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
         // The places a machine was sending (it had started them), in the order of their session's places.
         sending: db.prepare(`SELECT o.id, o.session_id FROM outputs o JOIN destinations d ON d.id = o.destination_id
             WHERE o.worker_id = ? AND o.desired = 'run' AND o.state IN ('starting', 'live', 'error') ORDER BY o.session_id, d.created_at, d.id`),
+        // One session's places in their order (d.created_at, d.id, as placesOf): the failed rows of several machines
+        // are put back in this order before the cap is applied.
+        sessionOrder: db.prepare(`SELECT o.id FROM outputs o JOIN destinations d ON d.id = o.destination_id
+            WHERE o.session_id = ? ORDER BY d.created_at, d.id`),
         // What runs where for one person: the open places of their where: own streams' live sessions.
         placesOf: db.prepare(`SELECT o.*, s.definition_id AS stream_id, sd.run_where FROM outputs o JOIN ingest_sessions s ON s.id = o.session_id
             JOIN stream_definitions sd ON sd.id = s.definition_id JOIN destinations d ON d.id = o.destination_id
@@ -544,8 +548,9 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
      * in the order of its places. Only a row with no worker is given (the same shape as every assignment), so one holder
      * at a time stays true; a machine that comes back finds its old epoch gone. What our server took stays there until
      * the session ends (assignPending gives it again if our worker lets it go); the rest, and new places, wait for the
-     * machine. With failed (releaseSending's rows of a machine that went away), those are given at once, even while
-     * another machine of the person is ready.
+     * machine. With failed (releaseSending's rows of the machines that went away in one tick, all of them together),
+     * those are given at once, even while another machine of the person is ready, also the first maxPerStream of each
+     * session in the order of its places, whichever machine was sending them.
      */
     async function takeOver(worker, { failed = null } = {}) {
         let n = 0;
@@ -556,6 +561,12 @@ function createOutputs({ db, config, events, clock, box, definitions, sessions, 
             if (!failed && !Number(o.ever_live) && Number(o.updated_at) > since) continue;
             if (!sessions.has(o.session_id)) sessions.set(o.session_id, []);
             sessions.get(o.session_id).push(o);
+        }
+        if (failed) {
+            for (const [sessionId, rows] of sessions) {
+                const ids = new Set(rows.map((o) => o.id));
+                sessions.set(sessionId, (await q.sessionOrder.all(sessionId)).filter((o) => ids.has(o.id)));
+            }
         }
         for (const [sessionId, rows] of sessions) {
             // The count and the gifts in one SERIALIZABLE transaction: two coordinators cannot both fill the last place.

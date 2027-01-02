@@ -708,6 +708,38 @@ t('after one failed machine the next try is our server, not the person\'s other 
     }
 });
 
+t('two machines lost in one tick: our server takes the first 10 places of the session in their order, not the first machine\'s', async () => {
+    const clock = manualClock();
+    const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });
+    const { rt } = api;
+    try {
+        const { coordinator, me, dests, sessionId, ingestId } = await ownLive(api, 12, { clock });
+        const server = await rt.store.workers.register({ kind: 'restream' });
+        await rt.store.workers.ready(server.id);
+        const a = await register(api, LINK_A, OWNER, 'Home PC');
+        const b = await register(api, LINK_B, OWNER, 'Laptop');
+        await coordinator.syncTick();
+        const heldA = await sending(api, a);
+        const heldB = await sending(api, b);
+        assert.deepStrictEqual([heldA.length, heldB.length], [6, 6]);
+        // Each machine sends one of the last two places, so a cap spent machine by machine would keep one of them.
+        const destOf = new Map((await rt.store.outputs.outputsOfSession(sessionId)).map((o) => [o.id, o.destination_id]));
+        const last = new Set(dests.slice(10));
+        for (const held of [heldA, heldB]) assert.strictEqual(held.filter((o) => last.has(destOf.get(o.id))).length, 1);
+        // Both are cut off together; our worker and the ingest beat on.
+        const s = await secondsUntil(rt, clock, coordinator, [server.id, ingestId], async () => (await rt.store.workers.get(a.id)).state === 'lost');
+        assert.strictEqual(s, Math.floor(rt.config.workers.leaseMs / 1000) + 1);
+        assert.strictEqual((await rt.store.workers.get(b.id)).state, 'lost', 'in the same tick');
+        assert.deepStrictEqual(await where(rt, sessionId, [server.id], [a.id, b.id]), [10, 0, 2]);
+        const outs = (await request(api.base, 'GET', `/api/v1/sessions/${sessionId}/outputs`, { token: me })).body.outputs;
+        const runsOn = Object.fromEntries(outs.map((o) => [o.destination_id, o.runs_on]));
+        assert.deepStrictEqual(dests.map((d) => runsOn[d]), [...Array(10).fill('server'), 'own', 'own'], 'the first 10 in their order');
+        const places = (await request(api.base, 'GET', '/api/v1/own-machines', { token: me })).body.places;
+        assert.deepStrictEqual(places.map((p) => [p.destination_id, p.runs_on]), dests.map((d, i) => [d, i < 10 ? 'server' : 'own']));
+        assert.ok(places.slice(10).every((p) => p.machine === null), 'the last two wait without a sender');
+    } finally { await api.close(); }
+});
+
 t('a place that was live is taken over at once; one that never went live still waits OPENRE_OWN_TAKEOVER_MS', async () => {
     const clock = manualClock();
     const api = await bootApi({ env: { OPENRE_OWN_MACHINES: '1' }, clock });

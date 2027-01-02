@@ -212,7 +212,8 @@ worker that waited `OPENRE_OWN_TAKEOVER_MS` (10 s) since it became pending, with
 to our newest restream worker (`outputs.takeOver`, the same `worker_id IS NULL AND state = 'pending'` write; a place
 that was live waits for nothing, and the places a machine was sending when its lease ran out go to our server in that
 same tick, not to another machine of the person, `releaseSending`), at most
-OPENRE_MAX_DESTINATIONS places of a session in the order of the places. Such a place (`taken_at`) stays on our server until
+OPENRE_MAX_DESTINATIONS places of a session in the order of the places (the machines lost in one tick together, not
+one machine after the other). Such a place (`taken_at`) stays on our server until
 the session ends; new places and the next session go to the machine again. Each output, and `places` in `GET
 /api/v1/own-machines`, says where it runs now (`runs_on`: `own` or `server`, `taken_over`). A place told `stop` in one
 answered heartbeat is closed (`stopped`, under that machine and epoch) at the machine's next heartbeat, as Link 0.98.0
