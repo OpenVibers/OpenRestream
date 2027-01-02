@@ -134,6 +134,23 @@ function rtmpShapeArgs(flvUrl, destUrl, preset, { shape, cropX = null, cropY = n
     ];
 }
 
+/**
+ * One shape for every place that gets it (OPENRE_SHAPES): the session's source (RTMP's loopback FLV, JSMPEG's MPEG-TS
+ * tap) encoded once in the shape, as MPEG-TS on stdout with its tables again and again, so a place that joins later
+ * starts on them. restream/shape-encodes.js hands it on; each place copies it (shareCopyArgs).
+ */
+function shapeEncodeArgs(source, inputUrl, preset, { overrides = {}, shape, cropX = null, cropY = null, fit = 'crop' } = {}) {
+    const input = source === 'jsmpeg' ? ['-thread_queue_size', '1024', '-f', 'mpegts', '-i', inputUrl]
+        : ['-rw_timeout', '10000000', '-fflags', '+nobuffer+discardcorrupt', '-i', inputUrl];
+    return ['-hide_banner', '-loglevel', 'warning', ...input, ...encodingArgs(preset, { hasAudio: true, overrides, shape, cropX, cropY, fit }),
+        '-muxdelay', '0', '-flush_packets', '1', '-f', 'mpegts', '-mpegts_flags', '+resend_headers', 'pipe:1'];
+}
+
+/** A place of a shared shape: the shape's loopback MPEG-TS, passed on as it is (no second encode). */
+function shareCopyArgs(tsUrl, destUrl) {
+    return ['-hide_banner', '-loglevel', 'warning', '-rw_timeout', '10000000', '-f', 'mpegts', '-i', tsUrl, '-c', 'copy', ...outputArgs(destUrl)];
+}
+
 /** MPEG-TS source (JSMPEG data tap) → destination, re-encoded (Live's _startJsmpegRestream). */
 function jsmpegArgs(tsUrl, destUrl, preset, { overrides = {}, shape = 'as_is', cropX = null, cropY = null, fit = 'crop' } = {}) {
     return [
@@ -281,5 +298,5 @@ function redactUrl(value) {
 
 module.exports = {
     QUALITY_PRESETS, PLATFORM_DEFAULT_PRESET, ENCODER_PRESETS, SRT_DEFAULT_LATENCY_MS, SHAPES, FITS,
-    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
+    isSrtUrl, buildDestUrl, buildSrtUrl, pinDestUrl, outputArgs, rtmpCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeFilter, jsmpegArgs, webrtcArgs, rtpInputArgs, withProgress, resolvePreset, customOverrides, shapeOf, encodingArgs, friendlyError, redactUrl, redactText,
 };

@@ -9,7 +9,7 @@ const { bootApi, userToken, OWNER } = require('./helpers');
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('shape-hint-chrome: skipped (no Chrome; set CHROME_BIN)'); process.exit(0); }
 const state = `JSON.stringify((() => { const hint = document.querySelector('#dest-shape-hint'), b = hint.querySelector('button').getBoundingClientRect();
     return { shown: hint.checkVisibility(), text: hint.querySelector('span').textContent, button: hint.querySelector('button').textContent, tall: b.height >= 44,
-        shape: document.querySelector('input[name=shape]:checked').value, crop: document.querySelector('#dest-crop').checkVisibility(),
+        shape: document.querySelector('input[name=shape]:checked').value, crop: document.querySelector('.ore-frame').checkVisibility(),
         over: document.documentElement.scrollWidth - innerWidth }; })())`;
 const click = (p, sel) => p.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
 (async () => {

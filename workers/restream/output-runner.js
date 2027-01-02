@@ -13,8 +13,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const dgram = require('dgram');
-const { rtmpCopyArgs, rtmpShapeArgs, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
+const { rtmpCopyArgs, rtmpShapeArgs, shapeEncodeArgs, shareCopyArgs, shapeOf, jsmpegArgs, webrtcArgs, withProgress, buildDestUrl, pinDestUrl, resolvePreset, customOverrides, friendlyError, redactUrl, redactText } = require('./ffmpeg-args');
 const { validateDestinationUrl, checkResolvedHost } = require('../../server/destination-url');
+const { roomFullWords } = require('./shape-encodes');
 
 /** A free even UDP port (the WebRTC source's ffmpeg takes it and its +1 for RTCP). */
 function freeUdpPort() {
@@ -27,7 +28,7 @@ function freeUdpPort() {
 async function allocateUdpPortPair() { const p = await freeUdpPort(); return p % 2 === 0 ? p : await freeUdpPort(); }
 
 class OutputRunner {
-    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true }) {
+    constructor({ outputId, destinationId, inputUrl, source = 'rtmp', sessionId = null, egressBase = null, store, config, log = console, spawnImpl = spawn, lookup, workerId = null, workerGeneration = null, outputEpoch = null, fetchImpl = globalThis.fetch, clock = null, mayStart = () => true, shapes = null }) {
         this.outputId = outputId;
         this.workerId = workerId;
         this.workerGeneration = workerGeneration;
@@ -35,6 +36,9 @@ class OutputRunner {
         // The store's clock: a receipt carries the time this worker saw the progress, not when its write landed.
         this.clock = clock || { now: () => Date.now() };
         this.mayStart = mayStart;
+        // The worker's shape encodes (OPENRE_SHAPES), or null: then each place makes its own shape, as before.
+        this.shapes = shapes;
+        this.lease = null;
         this.delivery = null;
         this.deliveryWrites = Promise.resolve();
         this.secrets = [];
@@ -122,6 +126,17 @@ class OutputRunner {
         this.preset = resolvePreset(dest);
         this.overrides = customOverrides(dest);
         this.shape = { shape: dest.shape || 'as_is', cropX: dest.crop_x ?? null, cropY: dest.crop_y ?? null, fit: dest.shape_fit || 'crop' };
+        if (this.shapes && this.shape.shape !== 'as_is') {
+            this.releaseShape();
+            const webrtc = this.source === 'webrtc';
+            // The whole picture is the key: a place only ever joins an encode of exactly its own shape.
+            const lease = await this.shapes.acquire(webrtc ? `output:${this.outputId}` : `${this.sessionId}|${JSON.stringify(shapeOf(dest))}`,
+                webrtc ? null : shapeEncodeArgs(this.source, this.inputUrl, this.preset, { overrides: this.overrides, ...this.shape }));
+            if (!this.canStartOutput()) { lease?.release(); return; }
+            if (!lease) return this.waitForRoom();
+            this.lease = lease;
+            this.waiting = null;
+        }
         if (this.source === 'webrtc') {
             const prep = await this.prepareWebrtc();
             if (!this.canStartOutput()) return;
@@ -197,7 +212,7 @@ class OutputRunner {
         const preset = this.preset || resolvePreset({});
         const shape = this.shape || { shape: 'as_is', cropX: null };
         const overrides = this.overrides || {};
-        const args = withProgress(this.source === 'jsmpeg'
+        const args = withProgress(this.lease?.url ? shareCopyArgs(this.lease.url, pinned.url) : this.source === 'jsmpeg'
             ? jsmpegArgs(this.inputUrl, pinned.url, preset, { overrides, ...shape })
             : this.source === 'webrtc'
                 ? webrtcArgs(this.sdpPath, pinned.url, preset, { hasAudio: this.hasAudio, overrides, ...shape })
@@ -377,8 +392,27 @@ class OutputRunner {
             .finally(() => { this.liveWrite = null; });
     }
 
+    /** This place's share of a shape encode goes: the encode stops when it was the last place of that shape. */
+    releaseShape() {
+        const lease = this.lease;
+        this.lease = null;
+        lease?.release();
+    }
+
+    /** The room for shape encodes is full: say so, try again in a while, and never send another shape meanwhile. */
+    waitForRoom() {
+        const words = roomFullWords(this.o.shapesRoom);
+        const wait = this.o.shapesRoomRetryMs || 5000;
+        if (this.waiting !== words) this.note('warn', words);
+        this.waiting = words;
+        this.status = 'error';
+        this.report({ state: 'error', last_error: words, next_restart_at: Date.now() + wait });
+        this.timer(() => { this.start().catch(err => this.fail(err.message, { cooldown: false })); }, wait);
+    }
+
     onExit(code, raw) {
         this.proc = null;
+        this.releaseShape();
         this.endDelivery();
         if (this.stopped) return;
         const ran = Date.now() - (this.startedAt || Date.now());
@@ -428,6 +462,7 @@ class OutputRunner {
         this.stopped = true;
         this.endDelivery();
         this.clearTimers();
+        this.releaseShape();
         this.retire(null, async () => {
             let cooldownMinutes = null;
             if (cooldown) {
@@ -473,6 +508,7 @@ class OutputRunner {
         });
         // A delayed start may still finish setting up WebRTC egress. Only clean up and allow a
         // replacement after setup and process teardown finish; both use the same output's SDP path.
+        this.releaseShape();
         this.retire(exited, () => reportState && this.report({ state: 'stopped', ended_at: Date.now(), next_restart_at: null }, outputEpoch));
         this.status = 'stopped';
         this.note('info', `output stopped (${reason})`);
