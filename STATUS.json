@@ -10,7 +10,7 @@
   "domain": "openre.stream",
   "contracts": "openvibe-contracts v0.526.0",
   "sdk": "openvibe-sdk v0.274.0",
-  "shared": "openvibe-shared v4.600.0",
+  "shared": "openvibe-shared v4.601.0",
   "protocols": {
     "rtmp": "ingest ported (openre-rtmp-ingest)",
     "restream": "RTMP source to RTMP/RTMPS/SRT destinations ported (openre-restream-worker)",
@@ -53,5 +53,5 @@
     "ban once: a ban, time-out or lift carried to the streamer's Twitch and Kick as their connected account, the same name only as a suggestion, with an undo (OPENRE_CHAT_MODERATION, off by default)",
     "one title everywhere: one title, category (our one map) and tags sent to the connected Twitch and Kick (OPENRE_CHANNEL_INFO, off by default)"
   ],
-  "updated": "2027-01-01"
+  "updated": "2027-01-02"
 }
