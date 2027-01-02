@@ -18,7 +18,8 @@ const { createTwitchDriver } = require('../server/chat/twitch');
 const { createKickDriver } = require('../server/chat/kick');
 const { fromApi, fromPage } = require('../server/chat/youtube');
 const { linesOf } = require('../server/chat/rumble');
-const { minorDigits, fromMicros, fromShown, marksOf, paidWords } = require('../server/chat/paid');
+const { minorDigits, intlDigits, forChat, fromMicros, fromShown, marksOf, paidWords } = require('../server/chat/paid');
+const { digitsOf, read: readLines } = require('openvibe-shared/ov-relay-lines');
 
 const t = suite('chat-paid');
 const F = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'chat-paid.json'), 'utf8'));
@@ -63,6 +64,79 @@ t('the money rules: minor units by ISO 4217, micros cut to them, a shown amount 
     assert.deepStrictEqual(fromShown('SEK\u00a050.00'), { amount_minor: 5000, currency: 'SEK' });
     assert.deepStrictEqual(['kr 50,00', '5.00', '₿1', '¥10.5', 'XYZ 5.00', '$0.00', ''].map(fromShown), [null, null, null, null, null, null, null],
         'a currency the page does not name, a fraction the currency has not, or nothing: no paid');
+});
+
+t('every currency by ISO 4217, as Chat reads amount_minor (openvibe-shared digitsOf), never by Intl: IDR, HUF, PKR, COP have cents', () => {
+    const codes = ['IDR', 'HUF', 'PKR', 'COP', 'IQD', 'KWD', 'JPY', 'USD'];
+    assert.deepStrictEqual(codes.map(minorDigits), [2, 2, 2, 2, 3, 3, 0, 2]);
+    assert.deepStrictEqual(codes.map(minorDigits), codes.map(digitsOf), 'the same digits Chat reads the amount with');
+    // YouTube's amountMicros: Rp50.000, Ft1.000, Rs 500, COL$20.000, IQD 25.000, KWD 1.500, ¥1,000, $5.00.
+    const superChat = (amountMicros, currency) => {
+        const y = F.youtubeApi.superChatJpy;
+        return fromApi({ ...y, snippet: { ...y.snippet, superChatDetails: { ...y.snippet.superChatDetails, amountMicros, currency } } }).line.paid.amount_minor;
+    };
+    assert.deepStrictEqual([['50000000000', 'IDR'], ['1000000000', 'HUF'], ['500000000', 'PKR'], ['20000000000', 'COP'], ['25000000000', 'IQD'],
+        ['1500000', 'KWD'], ['1000000000', 'JPY'], ['5000000', 'USD']].map(([m, c]) => superChat(m, c)),
+    [5000000, 100000, 50000, 2000000, 25000000, 1500, 1000, 500], 'IDR 50,000 is 5000000, not 50000');
+    assert.deepStrictEqual(fromMicros('1234567', 'IDR'), { amount_minor: 123, currency: 'IDR' }, 'a part of a cent is cut');
+    // An amount as the page shows it, with and without decimals.
+    assert.deepStrictEqual(['IDR 50,000', 'IDR\u00a050,000.50', 'HUF 1,000.00', 'PKR 500', 'KWD 1.500', '¥1,000', '$5'].map(fromShown), [
+        { amount_minor: 5000000, currency: 'IDR' }, { amount_minor: 5000050, currency: 'IDR' }, { amount_minor: 100000, currency: 'HUF' },
+        { amount_minor: 50000, currency: 'PKR' }, { amount_minor: 1500, currency: 'KWD' }, { amount_minor: 1000, currency: 'JPY' },
+        { amount_minor: 500, currency: 'USD' }]);
+    assert.deepStrictEqual(['Rp50,000', 'Rp 50,000.00', 'IDR 5.001', '¥1,000.5'].map(fromShown), [null, null, null, null],
+        '"Rp" names no single currency here, and no more digits than the currency has');
+    // Written in another platform's chat, the amount says what Chat shows for it.
+    assert.deepStrictEqual([{ kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' }, { kind: 'rant', amount_minor: 25000000, currency: 'IQD' },
+        { kind: 'tip', amount_minor: 123456, currency: 'HUF' }].map(paidWords),
+    ['IDR 50,000.00 Super Chat', 'IQD 25,000.000 rant', 'HUF 1,234.56 tip']);
+    assert.strictEqual(paidWords({ kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' }), `${readLines({ paid: { kind: 'super_chat', amount_minor: 5000000, currency: 'IDR' } }).chip.replace(/\s/g, ' ')} Super Chat`);
+});
+
+// Chat main (OpenVibe.Chat 7aea242c public/web/paid-lines.js amount()), the reader every line has met until now: Intl's
+// digits ('en'). Chat #1367 reads with openvibe-shared ov-relay-lines (readLines, ISO 4217's digits) instead.
+function chatMainChip(p) {
+    const money = new Intl.NumberFormat('en', { style: 'currency', currency: p.currency });
+    const digits = money.resolvedOptions().maximumFractionDigits;
+    let s = String(p.amount_minor);
+    if (digits > 0) { s = s.length > digits ? s : '0'.repeat(digits - s.length + 1) + s; s = `${s.slice(0, -digits)}.${s.slice(-digits)}`; }
+    return money.format(s).replace(/\s/g, ' ');
+}
+
+t('reader-cutover: Chat main reads every amount as it did (IDR 50,000 is 50000) until OPENRE_CHAT_PAID_ISO4217, whose lines say version 2', async () => {
+    const y = F.youtubeApi.superChatJpy;
+    const item = (amountMicros, currency) => ({ ...y, id: `${y.id}-${currency}`, snippet: { ...y.snippet, superChatDetails: { ...y.snippet.superChatDetails, amountMicros, currency } } });
+    const read = async (env) => {
+        const events = [];
+        const kept = [];
+        const out = { isEcho: () => false, paid: (id, p) => kept.push(p) };
+        const relay = createChatRelay({ config: load(env), events: { enqueue: async (e) => { events.push(e); } }, log: silent, out,
+            drivers: { youtube: { connect: (room, on) => { setImmediate(() => { on.open(); for (const [m, c] of [['50000000000', 'IDR'], ['5000000', 'USD']]) on.line(fromApi(item(m, c)).line); }); return { close() {} }; } } } });
+        relay.sync([target('youtube', 'UCsomeone')]);
+        await waitFor(() => events.filter((e) => e.event_type === 'openre.chat.message').length >= 2, { what: 'two lines' });
+        relay.stopAll();
+        return { got: events.filter((e) => e.event_type === 'openre.chat.message'), kept };
+    };
+    const off = await read({});
+    assert.deepStrictEqual(off.got.map((e) => chatMainChip(e.payload.paid)), ['IDR 50,000', '$5.00'], 'Chat main: IDR 50,000, not IDR 5,000,000');
+    assert.deepStrictEqual(off.got.map((e) => [e.version === undefined ? 1 : e.version, e.payload.paid.amount_minor, e.payload.paid.currency]),
+        [[1, 50000, 'IDR'], [1, 500, 'USD']], 'as base f228b738 sent it: version 1, Intl\'s digits');
+    assert.strictEqual(load({}).chat.paidIso4217, false, 'off by default');
+    for (const e of off.got) assert.ok(schema(e.payload), JSON.stringify(schema.errors));
+    const on = await read({ OPENRE_CHAT_PAID_ISO4217: 'on' });
+    assert.deepStrictEqual(on.got.map((e) => [e.version, e.payload.paid.amount_minor, e.payload.paid.currency]), [[2, 5000000, 'IDR'], [2, 500, 'USD']]);
+    assert.deepStrictEqual(on.got.map((e) => readLines({ paid: e.payload.paid }).chip.replace(/\s/g, ' ')), ['IDR 50,000.00', '$5.00'], 'Chat #1367: the same amounts');
+    // A reader of both tells an old amount from a new one by the version, on replay too: the same money either way.
+    const either = (e) => (e.version >= 2 ? readLines({ paid: e.payload.paid }).chip.replace(/\s/g, ' ') : chatMainChip(e.payload.paid)).replace(/\.00$/, '');
+    assert.deepStrictEqual([...off.got, ...on.got].map(either), ['IDR 50,000', '$5', 'IDR 50,000', '$5']);
+    // Written into another platform's chat, the words are by ISO 4217 whatever Chat reads.
+    assert.deepStrictEqual([...off.kept, ...on.kept].map(paidWords), ['IDR 50,000.00 Super Chat', '$5.00 Super Chat', 'IDR 50,000.00 Super Chat', '$5.00 Super Chat']);
+    // Lines with no money stay version 1; a part of Chat main's unit is cut, less than one is no paid (the line goes).
+    assert.deepStrictEqual([forChat({ kind: 'bits', bits: 5 }, true).version, forChat(undefined, true).version], [1, 1]);
+    assert.deepStrictEqual(['IDR', 'HUF', 'JPY', 'KWD', 'USD'].map(intlDigits), [0, 0, 0, 3, 2]);
+    assert.deepStrictEqual(forChat({ kind: 'tip', amount_minor: 5000050, currency: 'IDR' }, false), { paid: { kind: 'tip', amount_minor: 50000, currency: 'IDR' }, version: 1 });
+    assert.deepStrictEqual(forChat({ kind: 'tip', amount_minor: 50, currency: 'IDR' }, false), { paid: undefined, version: 1 });
+    assert.strictEqual(cleanLine({ id: 'a', text: 'hi', writer: { name: 'a' }, paid: { kind: 'tip', amount_minor: 50, currency: 'IDR' } }, Date.now()).paid, undefined);
 });
 
 t('Twitch: bits are paid in bits with the cheer tier, subs and resubs their months, a gift of many one line', async () => {

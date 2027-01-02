@@ -26,14 +26,17 @@
  */
 const catalogue = require('../catalogue');   // may this platform's chat be read: the one list says so
 const { TYPES } = require('../events');
-const { marksOf } = require('./paid');
+const { marksOf, forChat } = require('./paid');
 
 const TEXT_MAX = 500;
 const LIST_MAX = 100;
 const str = (v, max) => (typeof v === 'string' && v ? v.slice(0, max) : null);
 
-/** A driver's line as the event carries it: bounded strings and lists, a born_at in ISO. Null when it has no text. */
-function cleanLine(l, at) {
+/**
+ * A driver's line as the event carries it: bounded strings and lists, a born_at in ISO. Null when it has no text.
+ * iso (OPENRE_CHAT_PAID_ISO4217): a paid amount in ISO 4217's digits; else in those Chat main reads (paid.js forChat).
+ */
+function cleanLine(l, at, { iso = false } = {}) {
     const text = str(l && l.text, TEXT_MAX);
     if (!text || !str(l.id, 100)) return null;
     const w = l.writer || {};
@@ -41,6 +44,10 @@ function cleanLine(l, at) {
     // toISOString inside the socket's handler and end the coordinator; the line is then dated when it came in.
     const born = Number(l.born_at);
     const bornOk = Number.isFinite(born) && born > 0 && !Number.isNaN(new Date(born).getTime());
+    const marks = marksOf(l);
+    const paid = forChat(marks.paid, iso).paid;
+    if (paid) marks.paid = paid;
+    else delete marks.paid;
     return {
         id: str(l.id, 100),
         text,
@@ -55,13 +62,15 @@ function cleanLine(l, at) {
         reply_to: str(l.reply_to, 100),
         born_at: new Date(bornOk ? born : at).toISOString(),
         // paid, gift and member_months only when the platform said them and they are whole; left out otherwise.
-        ...marksOf(l),
+        ...marks,
     };
 }
 
 function createChatRelay({ config, events, drivers = {}, out = null, votes = null, clock = { now: () => Date.now() }, log = console }) {
     let audience = null;   // who came from where (server/audience.js): counts of the lines read, set by the coordinator
     const { reconnectBaseMs, reconnectMaxMs, maxLinesPerMinute } = config.chat;
+    // amount_minor by ISO 4217 only with Chat's reader of the same digits (OPENRE_CHAT_PAID_ISO4217, off): paid.js forChat.
+    const iso = config.chat.paidIso4217 === true;
     const bridges = new Map(); // "<session id>:<destination id>" -> bridge
     const now = () => clock.now();
     const writing = new Set();
@@ -71,10 +80,10 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
     const holding = () => now() < holdUntil;
 
     // One chain a bridge: its events are written in the order the platform sent them.
-    function emit(b, type, subject, payload, priority = 'low') {
+    function emit(b, type, subject, payload, priority = 'low', version = 1) {
         const t = b.target;
         b.chain = b.chain.then(() => holding() && events.enqueue({
-            event_type: type, actor: { type: 'service', id: 'openre' }, subject, visibility: 'internal', priority,
+            event_type: type, ...(version === 1 ? {} : { version }), actor: { type: 'service', id: 'openre' }, subject, visibility: 'internal', priority,
             payload: { session_id: t.session_id, stream_id: t.stream_id, destination_id: t.destination_id, platform: t.platform, room: t.room, ...payload },
         })).catch((err) => log.warn(`[chat] ${t.platform} ${t.destination_id}: event not written (${err && err.message})`));
         const p = b.chain;
@@ -95,14 +104,17 @@ function createChatRelay({ config, events, drivers = {}, out = null, votes = nul
         const t = now();
         if (t - b.window.start >= 60000) b.window = { start: t, n: 0 };
         if (b.window.n >= maxLinesPerMinute) { b.heldBack++; return; }
-        const line = cleanLine(raw, t);
+        const line = cleanLine(raw, t, { iso });
         if (!line) return;
         b.window.n++;
         // Our own copy coming back (server/chat/relay-out.js): Chat hides it and it never goes out again.
         const echo = Boolean(out && out.isEcho(b.target, line));
-        // Chat clears the line by its id alone: relay-out keeps what was paid to name it where it writes the line.
-        if (out && !echo && line.paid) out.paid(`${b.target.platform}:${line.id}`, line.paid);
-        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo });
+        // Chat clears the line by its id alone: relay-out keeps what was paid to name it where it writes the line, in
+        // ISO 4217's digits whatever Chat reads (paidWords).
+        const paid = marksOf(raw).paid;
+        if (out && !echo && paid) out.paid(`${b.target.platform}:${line.id}`, paid);
+        // Version 2: the amount is by ISO 4217, so a reader tells it from one sent before the switch (paid.js ISO_VERSION).
+        emit(b, TYPES.chatMessage, { type: 'chat_line', id: `${b.target.platform}:${line.id}` }, { ...line, echo }, 'low', forChat(line.paid, iso).version);
         // A vote in a running poll (server/polls.js) counts from every chat; our own copies never do.
         if (votes && !echo && holding()) votes.line(b.target, line);
         if (audience && !echo && holding()) audience.line(b.target, line);
